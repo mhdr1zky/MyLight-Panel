@@ -294,7 +294,10 @@ export function requireAuth(req: Request, res: Response, next: NextFunction): vo
 }
 
 function isSecureRequest(req: Request): boolean {
-  const proto = String(req.headers['x-forwarded-proto'] || '').toLowerCase();
+  const proto = String(req.headers['x-forwarded-proto'] || '')
+    .split(',')[0]
+    .trim()
+    .toLowerCase();
   return req.secure || proto === 'https';
 }
 

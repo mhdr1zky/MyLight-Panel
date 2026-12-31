@@ -174,6 +174,18 @@ export const api = {
       message: string;
     }>('/api/updates/apply', { method: 'POST' }),
   listDevices: () => request<DeviceProfile[]>('/api/devices'),
+  getLocalInfo: () =>
+    request<{
+      isLinux: boolean;
+      hostname: string;
+      ips: string[];
+      sshPort: number;
+      currentUser: string;
+      canAutoRegister: boolean;
+      hasLocalDevice: boolean;
+    }>('/api/devices/local-info'),
+  registerLocalDevice: () =>
+    request<DeviceProfile>('/api/devices/register-local', { method: 'POST' }),
   createDevice: (payload: DeviceFormPayload) =>
     request<DeviceProfile>('/api/devices', { method: 'POST', body: JSON.stringify(payload) }),
   updateDevice: (id: string, payload: Partial<DeviceFormPayload>) =>

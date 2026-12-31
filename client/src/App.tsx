@@ -70,6 +70,24 @@ export default function App() {
 
   const [deviceModalOpen, setDeviceModalOpen] = useState(false);
   const [editingDevice, setEditingDevice] = useState<DeviceProfile | null>(null);
+  const [deviceModalDefaults, setDeviceModalDefaults] = useState<{
+    name?: string;
+    host?: string;
+    port?: number;
+    username?: string;
+    group?: string;
+    notes?: string;
+  } | null>(null);
+  const [localInfo, setLocalInfo] = useState<{
+    isLinux: boolean;
+    hostname: string;
+    ips: string[];
+    sshPort: number;
+    currentUser: string;
+    canAutoRegister: boolean;
+    hasLocalDevice: boolean;
+  } | null>(null);
+  const [registeringLocal, setRegisteringLocal] = useState(false);
   const [logTargetUnit, setLogTargetUnit] = useState<string | null>(null);
   const [confirmState, setConfirmState] = useState<{
     title: string;
@@ -132,6 +150,12 @@ export default function App() {
     if (!authReady || !authenticated) return;
     void refreshDevices();
     api
+      .getLocalInfo()
+      .then((info) => setLocalInfo(info))
+      .catch(() => {
+        setLocalInfo(null);
+      });
+    api
       .getUpdateStatus()
       .then((st) => {
         setAppVersion(st.currentVersion);
@@ -141,6 +165,46 @@ export default function App() {
         // ignore
       });
   }, [authReady, authenticated, refreshDevices]);
+
+  const handleRegisterLocal = useCallback(async () => {
+    if (!localInfo) return;
+    const defaults = {
+      name: `${localInfo.hostname} (Local)`,
+      host: '127.0.0.1',
+      port: localInfo.sshPort || 22,
+      username: localInfo.currentUser || 'root',
+      group: 'Local',
+      notes: 'Server lokal tempat MyLight Panel berjalan',
+    };
+
+    if (!localInfo.canAutoRegister) {
+      setEditingDevice(null);
+      setDeviceModalDefaults(defaults);
+      setDeviceModalOpen(true);
+      return;
+    }
+
+    setRegisteringLocal(true);
+    try {
+      const created = await api.registerLocalDevice();
+      notify('success', `Server lokal ${created.name} berhasil dihubungkan`);
+      setActiveDeviceId(created.id);
+      await refreshDevices();
+      setLocalInfo((prev) => (prev ? { ...prev, hasLocalDevice: true } : prev));
+    } catch (err) {
+      notify(
+        'error',
+        err instanceof Error
+          ? err.message
+          : 'Gagal menghubungkan server lokal secara otomatis'
+      );
+      setEditingDevice(null);
+      setDeviceModalDefaults(defaults);
+      setDeviceModalOpen(true);
+    } finally {
+      setRegisteringLocal(false);
+    }
+  }, [localInfo, notify, refreshDevices]);
 
   const handleLoginSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -476,19 +540,71 @@ export default function App() {
                 Selamat Datang di MyLight Panel
               </h2>
               <p className="mt-2 text-sm leading-relaxed text-slate-400">
-                Panel pengendali STB bergaya <strong>aaPanel</strong> di sisi client via SSH &amp;
-                SFTP tanpa memasang agent apa pun di STB Anda.
+                Panel pengendali server &amp; STB bergaya <strong>aaPanel</strong> via SSH &amp;
+                SFTP tanpa memasang agent tambahan.
               </p>
-              <button
-                onClick={() => {
-                  setEditingDevice(null);
-                  setDeviceModalOpen(true);
-                }}
-                className="mt-6 inline-flex items-center gap-2 rounded-xl bg-cyan-600 px-5 py-2.5 text-sm font-semibold text-white shadow-lg shadow-cyan-600/20 transition hover:bg-cyan-500"
-              >
-                <Plus className="h-4 w-4" />
-                Tambah Server STB Pertama
-              </button>
+              {localInfo?.isLinux && !localInfo.hasLocalDevice ? (
+                <>
+                  <div className="mt-5 rounded-2xl border border-slate-800 bg-slate-950/60 px-4 py-3 text-left text-xs text-slate-300">
+                    <div className="font-semibold text-cyan-300">
+                      Server lokal terdeteksi
+                    </div>
+                    <div className="mt-1 flex flex-wrap gap-x-4 gap-y-1 text-slate-400">
+                      <span>
+                        Host: <code className="text-slate-200">{localInfo.hostname}</code>
+                      </span>
+                      <span>
+                        Loopback:{' '}
+                        <code className="text-slate-200">
+                          127.0.0.1:{localInfo.sshPort}
+                        </code>
+                      </span>
+                      {localInfo.ips[0] && (
+                        <span>
+                          IP: <code className="text-slate-200">{localInfo.ips[0]}</code>
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                  <div className="mt-6 flex flex-wrap items-center justify-center gap-3">
+                    <button
+                      onClick={() => void handleRegisterLocal()}
+                      disabled={registeringLocal}
+                      className="inline-flex items-center gap-2 rounded-xl bg-cyan-600 px-5 py-2.5 text-sm font-semibold text-white shadow-lg shadow-cyan-600/20 transition hover:bg-cyan-500 disabled:cursor-not-allowed disabled:opacity-60"
+                    >
+                      <Server className="h-4 w-4" />
+                      {registeringLocal
+                        ? 'Menghubungkan Server Lokal...'
+                        : localInfo.canAutoRegister
+                          ? 'Hubungkan Server Lokal Ini'
+                          : 'Tambahkan Server Lokal (127.0.0.1)'}
+                    </button>
+                    <button
+                      onClick={() => {
+                        setEditingDevice(null);
+                        setDeviceModalDefaults(null);
+                        setDeviceModalOpen(true);
+                      }}
+                      className="inline-flex items-center gap-2 rounded-xl border border-slate-700 bg-slate-800/80 px-4 py-2.5 text-sm font-medium text-slate-200 transition hover:bg-slate-700"
+                    >
+                      <Plus className="h-4 w-4" />
+                      Tambah Server STB Lain
+                    </button>
+                  </div>
+                </>
+              ) : (
+                <button
+                  onClick={() => {
+                    setEditingDevice(null);
+                    setDeviceModalDefaults(null);
+                    setDeviceModalOpen(true);
+                  }}
+                  className="mt-6 inline-flex items-center gap-2 rounded-xl bg-cyan-600 px-5 py-2.5 text-sm font-semibold text-white shadow-lg shadow-cyan-600/20 transition hover:bg-cyan-500"
+                >
+                  <Plus className="h-4 w-4" />
+                  Tambah Server STB Pertama
+                </button>
+              )}
               <div className="mt-6 flex items-center justify-center gap-2 text-xs text-slate-500">
                 <ShieldCheck className="h-4 w-4 text-emerald-400" />
                 Kredensial dienkripsi lokal dengan AES-256-GCM
@@ -654,10 +770,15 @@ export default function App() {
       <DeviceModal
         open={deviceModalOpen}
         editingDevice={editingDevice}
-        onClose={() => setDeviceModalOpen(false)}
+        initialValues={deviceModalDefaults}
+        onClose={() => {
+          setDeviceModalOpen(false);
+          setDeviceModalDefaults(null);
+        }}
         onSaved={(saved) => {
           notify('success', `Server ${saved.name} disimpan`);
           setActiveDeviceId(saved.id);
+          setDeviceModalDefaults(null);
           void refreshDevices();
         }}
         onBulkSaved={(count) => {

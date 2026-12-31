@@ -32,7 +32,10 @@ import updatesRouter from './routes/updates';
 import { startWatchdog } from './alerts/watchdog';
 import { startBackupScheduler } from './backups/runner';
 import { startDeployPoller } from './deploy/poller';
+import { sshPool } from './ssh/sshPool';
+import { deviceStore } from './store/deviceStore';
 import { startUpdateChecker } from './updater';
+import { getLocalServerInfo, registerLocalDevice } from './utils/localServer';
 import { attachWebSocketServer } from './ws/wsServer';
 
 const PORT = Number(process.env.PORT) || 4100;
@@ -61,9 +64,16 @@ app.use(
     const matchesAllowedList = ALLOWED_ORIGINS.includes(lowerOrigin);
     let isSameHost = false;
     try {
+      const forwardedHost = String(req.headers['x-forwarded-host'] || '')
+        .split(',')[0]
+        .trim()
+        .toLowerCase();
       const reqHost = String(req.headers.host || '').toLowerCase();
       const originHost = new URL(origin).host.toLowerCase();
-      isSameHost = Boolean(reqHost && originHost && reqHost === originHost);
+      isSameHost = Boolean(
+        originHost &&
+          ((reqHost && reqHost === originHost) || (forwardedHost && forwardedHost === originHost))
+      );
     } catch {
       isSameHost = false;
     }
@@ -145,5 +155,28 @@ server.listen(PORT, HOST, () => {
   }
   if (process.env.DISABLE_UPDATE_CHECK !== '1') {
     startUpdateChecker();
+  }
+  if (process.env.DISABLE_AUTO_LOCAL_DEVICE !== '1') {
+    const statusFn = (id: string) => sshPool.getStatus(id);
+    if (deviceStore.listPublic(statusFn).length === 0) {
+      const localInfo = getLocalServerInfo(statusFn);
+      if (localInfo.canAutoRegister) {
+        registerLocalDevice(statusFn)
+          .then(({ device, created }) => {
+            if (created) {
+              console.log(
+                `[MyLight Panel] Local server auto-registered: ${device.name} (${device.host}:${device.port})`
+              );
+            }
+          })
+          .catch((err) => {
+            console.warn(
+              `[MyLight Panel] Local server auto-detect skipped: ${
+                err instanceof Error ? err.message : String(err)
+              }`
+            );
+          });
+      }
+    }
   }
 });

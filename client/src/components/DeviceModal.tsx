@@ -17,9 +17,19 @@ import type {
   TestConnectionResponse,
 } from '../types';
 
+interface DeviceModalInitialValues {
+  name?: string;
+  host?: string;
+  port?: number;
+  username?: string;
+  group?: string;
+  notes?: string;
+}
+
 interface DeviceModalProps {
   open: boolean;
   editingDevice?: DeviceProfile | null;
+  initialValues?: DeviceModalInitialValues | null;
   onClose: () => void;
   onSaved: (device: DeviceProfile) => void;
   onBulkSaved?: (count: number) => void;
@@ -70,6 +80,7 @@ const PRESETS: Array<{
 export function DeviceModal({
   open,
   editingDevice,
+  initialValues,
   onClose,
   onSaved,
   onBulkSaved,
@@ -114,18 +125,19 @@ export function DeviceModal({
       setSecret('');
       setPassphrase('');
     } else {
-      setName('');
-      setHost('');
-      setPort('22');
-      setUsername('root');
-      setUseSudo(false);
-      setGroup('');
-      setNotes('');
+      setMode('single');
+      setName(initialValues?.name || '');
+      setHost(initialValues?.host || '');
+      setPort(initialValues?.port ? String(initialValues.port) : '22');
+      setUsername(initialValues?.username || 'root');
+      setUseSudo(Boolean(initialValues?.username && initialValues.username !== 'root'));
+      setGroup(initialValues?.group || '');
+      setNotes(initialValues?.notes || '');
       setAuthType('password');
       setSecret('');
       setPassphrase('');
     }
-  }, [open, editingDevice]);
+  }, [open, editingDevice, initialValues]);
 
   if (!open) return null;
 

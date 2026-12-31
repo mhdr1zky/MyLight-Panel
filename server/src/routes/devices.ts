@@ -1,6 +1,7 @@
 import { Router } from 'express';
 import { deviceStore } from '../store/deviceStore';
 import { sshPool } from '../ssh/sshPool';
+import { getLocalServerInfo, registerLocalDevice } from '../utils/localServer';
 import { assertValidServiceName } from '../utils/sanitize';
 
 const router = Router();
@@ -8,6 +9,21 @@ const statusFn = (id: string) => sshPool.getStatus(id);
 
 router.get('/', (_req, res) => {
   res.json(deviceStore.listPublic(statusFn));
+});
+
+router.get('/local-info', (_req, res) => {
+  res.json(getLocalServerInfo(statusFn));
+});
+
+router.post('/register-local', async (_req, res) => {
+  try {
+    const result = await registerLocalDevice(statusFn);
+    res.status(result.created ? 201 : 200).json(result.device);
+  } catch (err) {
+    res.status(400).json({
+      error: err instanceof Error ? err.message : 'Gagal mendaftarkan server lokal',
+    });
+  }
 });
 
 router.post('/test', async (req, res) => {
