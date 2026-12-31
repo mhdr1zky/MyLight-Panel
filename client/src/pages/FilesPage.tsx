@@ -203,15 +203,15 @@ export function FilesPage({ deviceId, initialPath, onNotify }: FilesPageProps) {
           </div>
         </div>
 
-        <div className="flex flex-wrap items-center gap-1.5">
-          <span className="mr-1 text-[10px] font-semibold uppercase tracking-wider text-slate-500">
+        <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5 [-ms-overflow-style:none] [scrollbar-width:none] sm:flex-wrap">
+          <span className="mr-1 shrink-0 text-[10px] font-semibold uppercase tracking-wider text-slate-500">
             Shortcuts:
           </span>
           {BOOKMARKS.map((bm) => (
             <button
               key={bm}
               onClick={() => loadDir(bm)}
-              className={`rounded-md px-2 py-0.5 font-mono text-[11px] transition ${
+              className={`shrink-0 rounded-md px-2.5 py-1 font-mono text-[11px] transition ${
                 currentPath === bm
                   ? 'bg-cyan-500/20 text-cyan-300'
                   : 'bg-slate-800/80 text-slate-400 hover:bg-slate-700 hover:text-slate-200'
@@ -223,7 +223,108 @@ export function FilesPage({ deviceId, initialPath, onNotify }: FilesPageProps) {
         </div>
       </div>
 
-      <div className="overflow-hidden rounded-2xl border border-slate-800/90 bg-[#0f172a]/90">
+      {/* Mobile-first card list (no horizontal scroll!) */}
+      <div className="space-y-2 md:hidden">
+        {loading && entries.length === 0 ? (
+          <div className="rounded-2xl border border-slate-800/90 bg-[#0f172a]/90 px-4 py-8 text-center text-xs text-slate-400">
+            Memuat direktori via SFTP...
+          </div>
+        ) : entries.length === 0 ? (
+          <div className="rounded-2xl border border-slate-800/90 bg-[#0f172a]/90 px-4 py-8 text-center text-xs text-slate-500">
+            Folder kosong.
+          </div>
+        ) : (
+          entries.map((item) => (
+            <div
+              key={item.path}
+              className="rounded-2xl border border-slate-800/90 bg-[#0f172a]/90 p-3"
+            >
+              <button
+                onClick={() => (item.isDir ? loadDir(item.path) : openEditor(item.path))}
+                className="flex w-full items-start gap-2.5 text-left"
+              >
+                {item.isDir ? (
+                  <Folder className="mt-0.5 h-5 w-5 shrink-0 text-amber-400" />
+                ) : (
+                  <File className="mt-0.5 h-5 w-5 shrink-0 text-slate-400" />
+                )}
+                <div className="min-w-0 flex-1">
+                  <div className="break-all font-mono text-[13px] font-medium text-slate-100">
+                    {item.name}
+                    {item.isSymlink && (
+                      <span className="ml-1.5 rounded bg-slate-800 px-1 py-0.5 text-[9px] text-cyan-400">
+                        link
+                      </span>
+                    )}
+                  </div>
+                  <div className="mt-0.5 flex flex-wrap items-center gap-2 text-[11px] text-slate-400">
+                    <span>{item.isDir ? 'Folder' : formatBytes(item.sizeBytes)}</span>
+                    <span>•</span>
+                    <span className="font-mono">{item.mode}</span>
+                    {item.modifiedAt && (
+                      <>
+                        <span>•</span>
+                        <span>{new Date(item.modifiedAt).toLocaleDateString('id-ID')}</span>
+                      </>
+                    )}
+                  </div>
+                </div>
+              </button>
+
+              <div className="mt-2.5 flex flex-wrap items-center gap-1.5 border-t border-slate-800/80 pt-2.5">
+                {!item.isDir && (
+                  <>
+                    <button
+                      onClick={() => openEditor(item.path)}
+                      className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-lg border border-cyan-500/30 bg-cyan-500/10 px-2.5 py-2 text-[11px] font-semibold text-cyan-200 active:bg-cyan-500/25"
+                    >
+                      <Edit3 className="h-3.5 w-3.5" />
+                      Edit
+                    </button>
+                    <a
+                      href={api.getFileDownloadUrl(deviceId, item.path)}
+                      className="inline-flex items-center justify-center gap-1 rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-2 text-[11px] font-semibold text-emerald-200 active:bg-emerald-500/25"
+                      title="Download"
+                    >
+                      <Download className="h-3.5 w-3.5" />
+                    </a>
+                  </>
+                )}
+                <button
+                  onClick={() => {
+                    setChmodTarget(item);
+                    setChmodMode(item.mode);
+                  }}
+                  className="inline-flex items-center justify-center gap-1 rounded-lg border border-slate-700 bg-slate-800 px-2.5 py-2 font-mono text-[11px] font-medium text-slate-300 active:bg-slate-700"
+                  title="Ubah Izin (chmod)"
+                >
+                  {item.mode}
+                </button>
+                <button
+                  onClick={() => {
+                    setRenameTarget(item);
+                    setRenameValue(item.name);
+                  }}
+                  className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-lg border border-amber-500/30 bg-amber-500/10 px-2.5 py-2 text-[11px] font-semibold text-amber-200 active:bg-amber-500/25"
+                >
+                  <TextCursorInput className="h-3.5 w-3.5" />
+                  Rename
+                </button>
+                <button
+                  onClick={() => setDeleteTarget(item)}
+                  className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-lg border border-rose-500/30 bg-rose-500/10 px-2.5 py-2 text-[11px] font-semibold text-rose-200 active:bg-rose-500/25"
+                >
+                  <Trash2 className="h-3.5 w-3.5" />
+                  Hapus
+                </button>
+              </div>
+            </div>
+          ))
+        )}
+      </div>
+
+      {/* Desktop table */}
+      <div className="hidden overflow-hidden rounded-2xl border border-slate-800/90 bg-[#0f172a]/90 md:block">
         <div className="overflow-x-auto">
           <table className="w-full text-left text-xs">
             <thead className="border-b border-slate-800 bg-slate-900/70 text-[11px] uppercase tracking-wider text-slate-400">
@@ -333,19 +434,19 @@ export function FilesPage({ deviceId, initialPath, onNotify }: FilesPageProps) {
         </div>
       </div>
 
-      {/* Inline Code Editor */}
+      {/* Inline Code Editor (full-screen on mobile) */}
       {editorPath && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/80 p-4 backdrop-blur-sm">
-          <div className="flex max-h-[90vh] w-full max-w-6xl flex-col overflow-hidden rounded-2xl border border-slate-700 bg-[#0f172a] shadow-2xl">
-            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 px-5 py-3">
-              <h3 className="truncate font-mono text-sm font-semibold text-cyan-300">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/85 p-0 backdrop-blur-sm sm:p-4">
+          <div className="flex h-dvh w-full max-w-6xl flex-col overflow-hidden rounded-none border border-slate-700 bg-[#0f172a] shadow-2xl sm:h-auto sm:max-h-[90vh] sm:rounded-2xl">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 px-3.5 py-2.5 sm:px-5 sm:py-3">
+              <h3 className="min-w-0 flex-1 truncate font-mono text-xs font-semibold text-cyan-300 sm:text-sm">
                 {editorPath}
               </h3>
-              <div className="flex items-center gap-2">
+              <div className="flex shrink-0 items-center gap-2">
                 <select
                   value={editorLang}
                   onChange={(e) => setEditorLang(e.target.value as CodeLangId)}
-                  className="rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1 text-xs text-slate-200 outline-none focus:border-cyan-500"
+                  className="rounded-lg border border-slate-700 bg-slate-900 px-2 py-1 text-xs text-slate-200 outline-none focus:border-cyan-500 sm:px-2.5"
                   title="Pilih syntax highlighting"
                 >
                   {CODE_LANG_OPTIONS.map((opt) => (
@@ -365,23 +466,25 @@ export function FilesPage({ deviceId, initialPath, onNotify }: FilesPageProps) {
                 </button>
               </div>
             </div>
-            <CodeEditor
-              value={editorContent}
-              onChange={setEditorContent}
-              language={editorLang}
-              onSaveShortcut={handleSaveEditor}
-            />
-            <div className="flex justify-end gap-2 border-t border-slate-800 px-5 py-3">
+            <div className="min-h-0 flex-1 overflow-auto">
+              <CodeEditor
+                value={editorContent}
+                onChange={setEditorContent}
+                language={editorLang}
+                onSaveShortcut={handleSaveEditor}
+              />
+            </div>
+            <div className="flex items-center justify-end gap-2 border-t border-slate-800 px-3.5 py-2.5 sm:px-5 sm:py-3">
               <button
                 onClick={() => setEditorPath(null)}
-                className="rounded-lg border border-slate-700 px-4 py-2 text-xs text-slate-300 hover:bg-slate-800"
+                className="flex-1 rounded-lg border border-slate-700 px-4 py-2.5 text-xs font-medium text-slate-300 hover:bg-slate-800 sm:flex-none sm:py-2"
               >
                 Tutup
               </button>
               <button
                 onClick={handleSaveEditor}
                 disabled={savingFile}
-                className="inline-flex items-center gap-1.5 rounded-lg bg-cyan-600 px-4 py-2 text-xs font-semibold text-white hover:bg-cyan-500 disabled:opacity-50"
+                className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-lg bg-cyan-600 px-4 py-2.5 text-xs font-semibold text-white hover:bg-cyan-500 disabled:opacity-50 sm:flex-none sm:py-2"
               >
                 <Save className="h-3.5 w-3.5" />
                 {savingFile ? 'Menyimpan...' : 'Simpan File'}

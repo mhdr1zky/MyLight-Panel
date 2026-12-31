@@ -40,6 +40,25 @@ interface Toast {
 
 const MAX_HISTORY = 30;
 const ACTIVE_DEVICE_KEY = 'mylight_active_device_id';
+const ACTIVE_TAB_KEY = 'mylight_active_tab';
+const VALID_TABS = new Set<NavTab>([
+  'fleet',
+  'home',
+  'websites',
+  'deploy',
+  'databases',
+  'backups',
+  'health',
+  'files',
+  'docker',
+  'plugins',
+  'services',
+  'network',
+  'storage',
+  'cron',
+  'terminal',
+  'settings',
+]);
 
 export default function App() {
   const [authReady, setAuthReady] = useState(false);
@@ -56,7 +75,22 @@ export default function App() {
   const [devices, setDevices] = useState<DeviceProfile[]>([]);
   const [loadingDevices, setLoadingDevices] = useState(true);
   const [activeDeviceId, setActiveDeviceId] = useState<string | null>(null);
-  const [activeTab, setActiveTab] = useState<NavTab>('home');
+  const [activeTab, setActiveTab] = useState<NavTab>(() => {
+    try {
+      const saved = localStorage.getItem(ACTIVE_TAB_KEY) as NavTab | null;
+      return saved && VALID_TABS.has(saved) ? saved : 'home';
+    } catch {
+      return 'home';
+    }
+  });
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(ACTIVE_TAB_KEY, activeTab);
+    } catch {
+      // ignore storage errors
+    }
+  }, [activeTab]);
   const [filesInitialPath, setFilesInitialPath] = useState<string | null>(null);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
