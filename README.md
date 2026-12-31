@@ -29,8 +29,8 @@ Cocok dijalankan di **komputer desktop pribadi** (Windows / macOS / Linux) maupu
 
 | Pilihan | Cocok Untuk | Cara Jalan | Login Dashboard |
 | :--- | :--- | :--- | :--- |
-| **Desktop (Windows / macOS / Linux)** | Pengguna pribadi yang ingin mengontrol server dari PC/laptop sendiri | Klik ganda / 1 perintah → buka `http://127.0.0.1:4100` | Tidak perlu (hanya lokal) |
-| **Server / VPS / STB Linux** | Ingin akses dashboard kapan saja dari HP/laptop/browser lain | 1 perintah installer otomatis → jalan terus 24/7 via `systemd` | Aktif otomatis (dibuat saat install) |
+| **Desktop (Windows / macOS / Linux)** | Pengguna pribadi yang ingin mengontrol server dari PC/laptop sendiri | Klik ganda / 1 perintah → buka `http://127.0.0.1:4100` | Aktif (default: `admin` / `admin123`) |
+| **Server / VPS / STB Linux** | Ingin akses dashboard kapan saja dari HP/laptop/browser lain | 1 perintah installer otomatis → jalan terus 24/7 via `systemd` | Aktif (default: `admin` / `admin123`, bisa diubah saat install) |
 
 ---
 
@@ -109,7 +109,7 @@ curl -fsSL https://raw.githubusercontent.com/mhdr1zky/MyLight-Panel/main/deploy/
      - `1` = Langsung buka lewat IP server/LAN/Tailscale (`http://IP-SERVER:4100`)
      - `2` = Hanya localhost (paling aman jika Anda akan memakai domain Nginx atau Tailscale Serve)
    - **Username login** (default: `admin`)
-   - **Password login** (kosongkan agar otomatis dibuatkan password acak yang kuat)
+   - **Password login** (default: `admin123`, sangat disarankan segera diubah)
    - **Mode hemat RAM STB** (otomatis disarankan `y` jika RAM < 2 GB)
 5. Memasang & menyalakan layanan otomatis **`systemd` (`mylight-panel.service`)** sehingga panel **langsung aktif dan otomatis menyala lagi setelah server reboot**.
 6. Membuka port firewall `UFW` secara otomatis (jika UFW aktif dan Anda memilih mode akses `1`).
@@ -199,7 +199,7 @@ sudo tailscale serve --bg 4100
 1. Buka alamat MyLight Panel di browser:
    - Desktop: `http://127.0.0.1:4100`
    - Server: `http://IP-SERVER:4100` (atau domain Anda)
-2. *(Khusus mode Server)* Masukkan **Username** dan **Password** yang tampil di akhir instalasi.
+2. Masukkan **Username** dan **Password** login (default: `admin` / `admin123`, atau yang Anda atur saat instalasi).
 3. Klik tombol **`Add Server`** (atau **`+ Add`** di sidebar kiri).
 4. Isi data server/STB yang ingin dikelola:
    - **Nama:** bebas (contoh: `STB-Rumah` atau `VPS-Utama`)
@@ -248,7 +248,7 @@ Buka menu **Servers & Settings** di dalam dashboard → masukkan passphrase mini
 
 - Folder **`server/data/`** menyimpan kunci enkripsi `.master.key` dan data server Anda — sudah otomatis dilindungi `.gitignore` dan permission `700` di Linux.
 - File **`.env`** di server otomatis diberi permission `600` (hanya bisa dibaca `root`).
-- **Jangan pernah** mengatur `HOST=0.0.0.0` di server publik tanpa mengisi `MYLIGHT_PASSWORD`.
+- **Segera ganti password default (`admin123`)** melalui menu **Servers & Settings** atau `MYLIGHT_PASSWORD` jika mengatur `HOST=0.0.0.0` di server publik.
 - Fitur **phpMyAdmin tanpa login** hanya berjalan lewat **SSH loopback tunnel lokal (`127.0.0.1`)** dan tidak pernah diekspos ke publik.
 
 ---

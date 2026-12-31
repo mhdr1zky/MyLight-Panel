@@ -44,14 +44,6 @@ ask() {
   fi
 }
 
-gen_password() {
-  if command -v openssl >/dev/null 2>&1; then
-    openssl rand -base64 12 | tr -d '/+=' | head -c 14
-  else
-    tr -dc 'A-Za-z0-9' </dev/urandom | head -c 14
-  fi
-}
-
 echo ""
 echo "================================================================"
 echo "   MyLight Panel — Installer Otomatis Server / VPS / STB"
@@ -208,8 +200,8 @@ else
   fi
   echo ""
   PANEL_USER="$(ask "  3) Username login dashboard [admin]: " "admin")"
-  DEFAULT_PASS="$(gen_password)"
-  PANEL_PASS="$(ask "  4) Password login (kosongkan untuk acak otomatis): " "$DEFAULT_PASS")"
+  DEFAULT_PASS="admin123"
+  PANEL_PASS="$(ask "  4) Password login [admin123]: " "$DEFAULT_PASS")"
   echo ""
   LOW_RAM_DEFAULT="n"
   if [ "$TOTAL_RAM_MB" -gt 0 ] && [ "$TOTAL_RAM_MB" -lt 2048 ]; then

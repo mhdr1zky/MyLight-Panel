@@ -10,6 +10,8 @@ const SESSION_COOKIE = 'mylight_session';
 const GATE_COOKIE = 'mylight_gate';
 const SESSION_TTL_SEC = 7 * 24 * 60 * 60; // 7 days
 const GATE_TTL_SEC = 30 * 24 * 60 * 60; // 30 days
+const DEFAULT_USER = 'admin';
+const DEFAULT_PASSWORD = 'admin123';
 
 const GATE_CODE_REGEX = /^[a-zA-Z0-9_-]{3,48}$/;
 const RESERVED_GATE_CODES = new Set([
@@ -124,15 +126,19 @@ function getTokenVersion(): number {
 }
 
 export function isAuthEnabled(): boolean {
+  return true;
+}
+
+export function isUsingDefaultPassword(): boolean {
   const cfg = loadAuthConfig();
-  if (cfg.passwordHash) return true;
-  return Boolean(getEnvPassword());
+  if (cfg.passwordHash) return false;
+  return !getEnvPassword();
 }
 
 export function getConfiguredUser(): string {
   const cfg = loadAuthConfig();
   if (cfg.username && cfg.username.trim()) return cfg.username.trim();
-  return (process.env.MYLIGHT_USER || process.env.STBPANEL_USER || 'admin').trim() || 'admin';
+  return (process.env.MYLIGHT_USER || process.env.STBPANEL_USER || DEFAULT_USER).trim() || DEFAULT_USER;
 }
 
 function verifyPassword(password: string): boolean {
@@ -140,9 +146,8 @@ function verifyPassword(password: string): boolean {
   if (cfg.passwordHash) {
     return verifyPasswordHash(password, cfg.passwordHash);
   }
-  const envPass = getEnvPassword();
-  if (!envPass) return true;
-  return safeEqualString(password, envPass);
+  const configuredPass = getEnvPassword() || DEFAULT_PASSWORD;
+  return safeEqualString(password, configuredPass);
 }
 
 export function getActiveGateCode(): string {

@@ -8,6 +8,7 @@ import {
   handleGateEntry,
   isAuthEnabled,
   isGateEnabled,
+  isUsingDefaultPassword,
   requireAuth,
   requireGateForFrontend,
 } from './auth';
@@ -117,10 +118,12 @@ server.listen(PORT, HOST, () => {
   console.log(`[MyLight Panel] Listening on http://${HOST}:${PORT}`);
   if (isAuthEnabled()) {
     console.log('[MyLight Panel] Dashboard login auth: ENABLED');
-  } else if (!isLoopbackHost(HOST)) {
-    console.warn(
-      '[MyLight Panel] WARNING: HOST is non-loopback and MYLIGHT_PASSWORD is NOT set! Anyone who can reach this port has full control over your servers.'
-    );
+    if (isUsingDefaultPassword()) {
+      const prefix = !isLoopbackHost(HOST) ? 'WARNING: ' : '';
+      console.warn(
+        `[MyLight Panel] ${prefix}Using default password (admin123). Please change it in Servers & Settings or set MYLIGHT_PASSWORD.`
+      );
+    }
   }
   if (isGateEnabled()) {
     console.log('[MyLight Panel] Security access gate: ENABLED');
