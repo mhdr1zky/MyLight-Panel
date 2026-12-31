@@ -58,15 +58,44 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 }
 
 export const api = {
-  // Dashboard Auth (optional, enabled via MYLIGHT_PASSWORD env)
+  // Dashboard Auth & Security Gate
   getAuthStatus: () =>
-    request<{ enabled: boolean; authenticated: boolean; user: string | null }>('/api/auth/status'),
+    request<{
+      enabled: boolean;
+      authenticated: boolean;
+      user: string | null;
+      gateEnabled?: boolean;
+      gatePassed?: boolean;
+    }>('/api/auth/status'),
   login: (username: string, password: string) =>
     request<{ ok: true; enabled: boolean; user: string | null }>('/api/auth/login', {
       method: 'POST',
       body: JSON.stringify({ username, password }),
     }),
   logout: () => request<{ ok: true }>('/api/auth/logout', { method: 'POST' }),
+  getSecuritySettings: () =>
+    request<{
+      authEnabled: boolean;
+      username: string;
+      hasCustomPassword: boolean;
+      gateEnabled: boolean;
+      gateCode: string;
+      updatedAt: string | null;
+    }>('/api/auth/security'),
+  changePassword: (payload: {
+    currentPassword: string;
+    newUsername?: string;
+    newPassword: string;
+  }) =>
+    request<{ ok: true; authEnabled: boolean; username: string; message: string }>(
+      '/api/auth/change-password',
+      { method: 'POST', body: JSON.stringify(payload) }
+    ),
+  updateGateSettings: (payload: { enabled: boolean; gateCode: string }) =>
+    request<{ ok: true; gateEnabled: boolean; gateCode: string; message: string }>(
+      '/api/auth/gate',
+      { method: 'PUT', body: JSON.stringify(payload) }
+    ),
   listDevices: () => request<DeviceProfile[]>('/api/devices'),
   createDevice: (payload: DeviceFormPayload) =>
     request<DeviceProfile>('/api/devices', { method: 'POST', body: JSON.stringify(payload) }),

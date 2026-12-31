@@ -3,7 +3,14 @@ import express from 'express';
 import fs from 'fs';
 import http from 'http';
 import path from 'path';
-import { authRouter, isAuthEnabled, requireAuth } from './auth';
+import {
+  authRouter,
+  handleGateEntry,
+  isAuthEnabled,
+  isGateEnabled,
+  requireAuth,
+  requireGateForFrontend,
+} from './auth';
 import alertsRouter from './routes/alerts';
 import backupsRouter from './routes/backups';
 import databasesRouter from './routes/databases';
@@ -91,6 +98,8 @@ app.use('/api/config', requireAuth, exportImportRouter);
 
 const clientDistPath = path.resolve(__dirname, '..', '..', 'client', 'dist');
 if (fs.existsSync(clientDistPath)) {
+  app.use(handleGateEntry);
+  app.use(requireGateForFrontend);
   app.use(express.static(clientDistPath));
   app.get('*', (req, res, next) => {
     if (req.path.startsWith('/api') || req.path.startsWith('/ws')) return next();
@@ -109,6 +118,9 @@ server.listen(PORT, HOST, () => {
     console.warn(
       '[MyLight Panel] WARNING: HOST is non-loopback and MYLIGHT_PASSWORD is NOT set! Anyone who can reach this port has full control over your servers.'
     );
+  }
+  if (isGateEnabled()) {
+    console.log('[MyLight Panel] Security access gate: ENABLED');
   }
   if (process.env.DISABLE_DEPLOY_POLLER !== '1') {
     startDeployPoller();

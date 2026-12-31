@@ -1,12 +1,18 @@
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
+  Check,
   CheckCircle2,
+  Copy,
+  DoorClosed,
   Download,
   Edit3,
+  Eye,
+  EyeOff,
   KeyRound,
   Lock,
   Plus,
   Plug,
+  RefreshCw,
   Server,
   ShieldCheck,
   Trash2,
@@ -25,6 +31,14 @@ interface SettingsPageProps {
   onDeleteDevice: (device: DeviceProfile) => void;
   onConnect: (device: DeviceProfile) => void;
   onDisconnect: (device: DeviceProfile) => void;
+  onAuthChanged?: (enabled: boolean, user: string) => void;
+}
+
+function randomGateCode(): string {
+  const chars = 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789';
+  const buf = new Uint8Array(12);
+  crypto.getRandomValues(buf);
+  return Array.from(buf, (b) => chars[b % chars.length]).join('');
 }
 
 export function SettingsPage({
@@ -36,11 +50,123 @@ export function SettingsPage({
   onDeleteDevice,
   onConnect,
   onDisconnect,
+  onAuthChanged,
 }: SettingsPageProps) {
   const [passphrase, setPassphrase] = useState('');
   const [portMsg, setPortMsg] = useState<string | null>(null);
   const [portBusy, setPortBusy] = useState(false);
   const fileRef = useRef<HTMLInputElement | null>(null);
+
+  // Dashboard login password & security gate state
+  const [secLoaded, setSecLoaded] = useState(false);
+  const [authEnabled, setAuthEnabled] = useState(false);
+  const [username, setUsername] = useState('admin');
+  const [currentPassword, setCurrentPassword] = useState('');
+  const [newPassword, setNewPassword] = useState('');
+  const [confirmPassword, setConfirmPassword] = useState('');
+  const [showPass, setShowPass] = useState(false);
+  const [pwBusy, setPwBusy] = useState(false);
+  const [pwMsg, setPwMsg] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+
+  const [gateEnabled, setGateEnabled] = useState(false);
+  const [gateCode, setGateCode] = useState('');
+  const [savedGateCode, setSavedGateCode] = useState('');
+  const [gateBusy, setGateBusy] = useState(false);
+  const [gateMsg, setGateMsg] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+  const [copiedGate, setCopiedGate] = useState(false);
+
+  useEffect(() => {
+    let active = true;
+    (async () => {
+      try {
+        const st = await api.getSecuritySettings();
+        if (!active) return;
+        setAuthEnabled(st.authEnabled);
+        setUsername(st.username || 'admin');
+        setGateEnabled(st.gateEnabled);
+        setGateCode(st.gateCode || '');
+        setSavedGateCode(st.gateEnabled ? st.gateCode : '');
+      } catch {
+        // ignore
+      } finally {
+        if (active) setSecLoaded(true);
+      }
+    })();
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const handleSavePassword = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setPwMsg(null);
+    if (newPassword.length < 6) {
+      setPwMsg({ type: 'err', text: 'Password baru minimal 6 karakter.' });
+      return;
+    }
+    if (newPassword !== confirmPassword) {
+      setPwMsg({ type: 'err', text: 'Konfirmasi password tidak cocok.' });
+      return;
+    }
+    setPwBusy(true);
+    try {
+      const res = await api.changePassword({
+        currentPassword,
+        newUsername: username.trim(),
+        newPassword,
+      });
+      setAuthEnabled(res.authEnabled);
+      setUsername(res.username);
+      setCurrentPassword('');
+      setNewPassword('');
+      setConfirmPassword('');
+      setPwMsg({ type: 'ok', text: res.message });
+      onAuthChanged?.(res.authEnabled, res.username);
+    } catch (err) {
+      setPwMsg({ type: 'err', text: err instanceof Error ? err.message : 'Gagal mengubah password.' });
+    } finally {
+      setPwBusy(false);
+    }
+  };
+
+  const handleSaveGate = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setGateMsg(null);
+    const cleaned = gateCode.trim().replace(/^\/+|\/+$/g, '');
+    if (gateEnabled && !cleaned) {
+      setGateMsg({ type: 'err', text: 'Masukkan kode gerbang atau klik tombol Acak.' });
+      return;
+    }
+    setGateBusy(true);
+    try {
+      const res = await api.updateGateSettings({ enabled: gateEnabled, gateCode: cleaned });
+      setGateEnabled(res.gateEnabled);
+      setGateCode(res.gateCode);
+      setSavedGateCode(res.gateEnabled ? res.gateCode : '');
+      setGateMsg({ type: 'ok', text: res.message });
+    } catch (err) {
+      setGateMsg({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Gagal menyimpan kode gerbang.',
+      });
+    } finally {
+      setGateBusy(false);
+    }
+  };
+
+  const cleanedGatePreview = gateCode.trim().replace(/^\/+|\/+$/g, '');
+  const gatePreviewUrl = `${window.location.origin}/${cleanedGatePreview || 'kodeakses'}`;
+
+  const handleCopyGate = async () => {
+    const url = `${window.location.origin}/${cleanedGatePreview || savedGateCode}`;
+    try {
+      await navigator.clipboard.writeText(url);
+      setCopiedGate(true);
+      setTimeout(() => setCopiedGate(false), 2000);
+    } catch {
+      // ignore
+    }
+  };
 
   const handleExport = async () => {
     setPortBusy(true);
@@ -198,6 +324,244 @@ export function SettingsPage({
         })}
       </div>
 
+      {/* Keamanan Login & Gerbang Akses */}
+      <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+        {/* Ubah Username & Password Login */}
+        <form
+          onSubmit={handleSavePassword}
+          className="rounded-2xl border border-slate-800/90 bg-[#0f172a] p-5"
+        >
+          <div className="flex items-center gap-2.5">
+            <div className="rounded-xl bg-cyan-500/10 p-2 text-cyan-400">
+              <Lock className="h-4 w-4" />
+            </div>
+            <div>
+              <h3 className="text-sm font-semibold text-slate-100">Ubah Password Login Panel</h3>
+              <p className="text-[11px] text-slate-400">
+                {authEnabled
+                  ? 'Disimpan ter-hash aman (scrypt) di server/data/auth.json.'
+                  : 'Login saat ini nonaktif. Isi password di bawah untuk mengaktifkannya.'}
+              </p>
+            </div>
+          </div>
+
+          <div className="mt-4 space-y-3">
+            <div>
+              <label className="mb-1 block text-[11px] font-medium text-slate-300">Username</label>
+              <input
+                type="text"
+                required
+                value={username}
+                onChange={(e) => setUsername(e.target.value)}
+                disabled={!secLoaded}
+                placeholder="admin"
+                className="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-xs text-slate-100 outline-none focus:border-cyan-500"
+              />
+            </div>
+
+            {authEnabled && (
+              <div>
+                <label className="mb-1 block text-[11px] font-medium text-slate-300">
+                  Password Saat Ini
+                </label>
+                <div className="relative">
+                  <input
+                    type={showPass ? 'text' : 'password'}
+                    required
+                    value={currentPassword}
+                    onChange={(e) => setCurrentPassword(e.target.value)}
+                    placeholder="Masukkan password lama"
+                    className="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 pr-9 text-xs text-slate-100 outline-none focus:border-cyan-500"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowPass((v) => !v)}
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-200"
+                    title={showPass ? 'Sembunyikan' : 'Tampilkan'}
+                  >
+                    {showPass ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
+                  </button>
+                </div>
+              </div>
+            )}
+
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <div>
+                <label className="mb-1 block text-[11px] font-medium text-slate-300">
+                  Password Baru
+                </label>
+                <input
+                  type={showPass ? 'text' : 'password'}
+                  required
+                  minLength={6}
+                  value={newPassword}
+                  onChange={(e) => setNewPassword(e.target.value)}
+                  placeholder="Min. 6 karakter"
+                  className="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-xs text-slate-100 outline-none focus:border-cyan-500"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-[11px] font-medium text-slate-300">
+                  Ulangi Password Baru
+                </label>
+                <input
+                  type={showPass ? 'text' : 'password'}
+                  required
+                  minLength={6}
+                  value={confirmPassword}
+                  onChange={(e) => setConfirmPassword(e.target.value)}
+                  placeholder="Ulangi password baru"
+                  className="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-xs text-slate-100 outline-none focus:border-cyan-500"
+                />
+              </div>
+            </div>
+          </div>
+
+          {pwMsg && (
+            <p
+              className={`mt-3 rounded-lg border px-3 py-2 text-xs ${
+                pwMsg.type === 'ok'
+                  ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-200'
+                  : 'border-rose-500/30 bg-rose-500/10 text-rose-200'
+              }`}
+            >
+              {pwMsg.text}
+            </p>
+          )}
+
+          <button
+            type="submit"
+            disabled={pwBusy || !secLoaded}
+            className="mt-4 inline-flex items-center gap-1.5 rounded-lg bg-cyan-600 px-4 py-2 text-xs font-semibold text-white transition hover:bg-cyan-500 disabled:opacity-50"
+          >
+            <Lock className="h-3.5 w-3.5" />
+            {pwBusy ? 'Menyimpan...' : authEnabled ? 'Simpan Password Baru' : 'Aktifkan Login'}
+          </button>
+        </form>
+
+        {/* Kode Gerbang Akses (Security Entrance) */}
+        <form
+          onSubmit={handleSaveGate}
+          className="rounded-2xl border border-slate-800/90 bg-[#0f172a] p-5"
+        >
+          <div className="flex items-start justify-between gap-3">
+            <div className="flex items-center gap-2.5">
+              <div className="rounded-xl bg-amber-500/10 p-2 text-amber-400">
+                <DoorClosed className="h-4 w-4" />
+              </div>
+              <div>
+                <h3 className="text-sm font-semibold text-slate-100">Kode Gerbang Akses</h3>
+                <p className="text-[11px] text-slate-400">
+                  Sembunyikan halaman login di balik URL rahasia (seperti aaPanel).
+                </p>
+              </div>
+            </div>
+            <label className="inline-flex cursor-pointer items-center gap-2 text-xs text-slate-300">
+              <input
+                type="checkbox"
+                checked={gateEnabled}
+                onChange={(e) => setGateEnabled(e.target.checked)}
+                disabled={!secLoaded}
+                className="h-4 w-4 rounded border-slate-600 bg-slate-900 accent-cyan-500"
+              />
+              <span>Aktif</span>
+            </label>
+          </div>
+
+          <div className="mt-4 space-y-3">
+            <div>
+              <label className="mb-1 block text-[11px] font-medium text-slate-300">
+                Kode Gerbang (3–48 karakter: huruf, angka, <code>-</code>, <code>_</code>)
+              </label>
+              <div className="flex items-center gap-2">
+                <div className="flex flex-1 items-center rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 focus-within:border-cyan-500">
+                  <span className="select-none font-mono text-xs text-slate-500">/</span>
+                  <input
+                    type="text"
+                    value={gateCode}
+                    onChange={(e) => setGateCode(e.target.value.replace(/^\/+/, ''))}
+                    disabled={!gateEnabled || !secLoaded}
+                    placeholder="kodeakses"
+                    className="w-full bg-transparent font-mono text-xs text-slate-100 outline-none disabled:opacity-50"
+                  />
+                </div>
+                <button
+                  type="button"
+                  disabled={!gateEnabled || !secLoaded}
+                  onClick={() => setGateCode(randomGateCode())}
+                  title="Buat kode acak"
+                  className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-800 px-3 py-2 text-xs font-medium text-slate-200 hover:bg-slate-700 disabled:opacity-40"
+                >
+                  <RefreshCw className="h-3.5 w-3.5" />
+                  Acak
+                </button>
+              </div>
+            </div>
+
+            <div className="rounded-lg border border-slate-800 bg-slate-950/70 p-3">
+              <div className="flex items-center justify-between gap-2">
+                <div className="min-w-0">
+                  <div className="text-[10px] font-semibold uppercase tracking-wider text-slate-500">
+                    {gateEnabled ? 'Link Gerbang Akses' : 'Akses Normal (Tanpa Gerbang)'}
+                  </div>
+                  <div className="mt-0.5 truncate font-mono text-xs text-cyan-300">
+                    {gateEnabled ? gatePreviewUrl : `${window.location.origin}/`}
+                  </div>
+                </div>
+                {gateEnabled && (
+                  <button
+                    type="button"
+                    onClick={() => void handleCopyGate()}
+                    className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-slate-700 bg-slate-800 px-2.5 py-1.5 text-[11px] font-medium text-slate-200 hover:bg-slate-700"
+                  >
+                    {copiedGate ? (
+                      <>
+                        <Check className="h-3.5 w-3.5 text-emerald-400" />
+                        Tersalin
+                      </>
+                    ) : (
+                      <>
+                        <Copy className="h-3.5 w-3.5" />
+                        Salin
+                      </>
+                    )}
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {gateEnabled && (
+              <p className="text-[11px] leading-relaxed text-amber-300/90">
+                Catat atau bookmark link ini sebelum keluar. Jika pengunjung membuka{' '}
+                <code>/</code> langsung tanpa lewat kode gerbang, server menampilkan{' '}
+                <strong>404 Not Found</strong>.
+              </p>
+            )}
+          </div>
+
+          {gateMsg && (
+            <p
+              className={`mt-3 rounded-lg border px-3 py-2 text-xs ${
+                gateMsg.type === 'ok'
+                  ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-200'
+                  : 'border-rose-500/30 bg-rose-500/10 text-rose-200'
+              }`}
+            >
+              {gateMsg.text}
+            </p>
+          )}
+
+          <button
+            type="submit"
+            disabled={gateBusy || !secLoaded}
+            className="mt-4 inline-flex items-center gap-1.5 rounded-lg bg-amber-600 px-4 py-2 text-xs font-semibold text-white transition hover:bg-amber-500 disabled:opacity-50"
+          >
+            <DoorClosed className="h-3.5 w-3.5" />
+            {gateBusy ? 'Menyimpan...' : 'Simpan Gerbang Akses'}
+          </button>
+        </form>
+      </div>
+
       <div className="rounded-2xl border border-slate-800/90 bg-[#0f172a] p-5">
         <h3 className="text-sm font-semibold text-slate-100">
           Export / Import Konfigurasi Terenkripsi
@@ -254,8 +618,8 @@ export function SettingsPage({
               Password &amp; SSH Private Key dienkripsi menggunakan <strong>AES-256-GCM</strong>{' '}
               di <code>server/data/devices.json</code> dengan kunci acak lokal di{' '}
               <code>server/data/.master.key</code> (tidak pernah di-commit ke Git dan tidak pernah
-              dikirim balik ke browser). Server backend hanya mengikat ke{' '}
-              <code>127.0.0.1:4100</code>.
+              dikirim balik ke browser). Password login panel di-hash menggunakan{' '}
+              <strong>scrypt</strong> di <code>server/data/auth.json</code>.
             </p>
           </div>
         </div>

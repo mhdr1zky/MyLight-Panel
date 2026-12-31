@@ -20,7 +20,7 @@ Cocok dijalankan di **komputer desktop pribadi** (Windows / macOS / Linux) maupu
 - **Plugins** — manajemen stack populer seperti **Web Stack**, **CasaOS**, **WiFi Manager (`nmcli`)**, **Samba NAS**, **Docker**, dan **Tunnel Helper** (Tailscale Serve/Funnel).
 - **Backups, Alerts & Health** — backup terjadwal ke USB / `rclone` (Google Drive, dll.), notifikasi **Telegram / Discord**, Process Manager, ZRAM guard, Services Manager, Cron & Security, Web Terminal (`xterm.js`).
 - **Export / Import Konfigurasi Terenkripsi** — pindahkan seluruh daftar server dalam 1 file `.mylight.enc` (kompatibel juga dengan `.stbpanel.enc` lama).
-- **Login Dashboard Opsional** — otomatis aktif saat `MYLIGHT_PASSWORD` diisi (disarankan saat dijalankan di server/VPS).
+- **Login Dashboard & Kode Gerbang Akses** — ubah username/password login (di-hash `scrypt`) langsung dari menu **Servers & Settings**, dan sembunyikan halaman login di balik URL gerbang kustom (contoh: `http://IP:4100/kodeakses`, mirip aaPanel; akses langsung ke `/` menampilkan `404`).
 
 ---
 
@@ -236,7 +236,8 @@ Buka menu **Servers & Settings** di dalam dashboard → masukkan passphrase mini
 | **Port `4100` sudah dipakai aplikasi lain** | Buat file `.env` di folder proyek berisi `PORT=4200` (di server edit `/opt/mylight-panel/.env` lalu restart service). |
 | **Tidak bisa dibuka dari HP/laptop lain (Server)** | Pastikan `HOST=0.0.0.0` di `/opt/mylight-panel/.env`, cek firewall (`sudo ufw allow 4100/tcp`), dan cek firewall panel cloud VPS (Security Group / AWS / Oracle / dll.). |
 | **Build gagal kehabisan RAM di STB** | Tambahkan swap sementara atau gunakan **Cara 3 (Prebuilt)** di atas. |
-| **Lupa password login dashboard** | Di server jalankan `sudo cat /opt/mylight-panel/.env` untuk melihat/mengubah `MYLIGHT_PASSWORD`, lalu `sudo systemctl restart mylight-panel`. |
+| **Lupa password login dashboard / kode gerbang** | Hapus override UI dengan `sudo rm -f /opt/mylight-panel/server/data/auth.json && sudo systemctl restart mylight-panel` (kembali ke nilai di `/opt/mylight-panel/.env`). Cek password awal di `sudo cat /opt/mylight-panel/.env`. |
+| **Muncul `404 Not Found` saat buka IP panel** | Fitur **Kode Gerbang Akses** sedang aktif. Buka link lengkapnya, misalnya `http://IP-SERVER:4100/kodeakses`. |
 | **Terminal / grafik live tidak mau konek lewat Nginx** | Pastikan config Nginx memuat `proxy_http_version 1.1;`, `Upgrade`, dan `Connection "upgrade";` seperti di `deploy/nginx-reverse-proxy.conf.example`. |
 | **Error `npm` execution policy di PowerShell** | Gunakan `start-windows.bat` atau ketik `npm.cmd` sebagai pengganti `npm`. |
 

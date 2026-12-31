@@ -622,6 +622,10 @@ export default function App() {
                 notify('success', `Koneksi ${device.name} diputus`);
                 await refreshDevices();
               }}
+              onAuthChanged={(enabled, user) => {
+                setAuthEnabled(enabled);
+                setAuthUser(user);
+              }}
             />
           ) : (
             <ComingSoonPage tab={activeTab} />
