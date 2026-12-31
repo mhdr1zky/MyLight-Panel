@@ -38,6 +38,13 @@ import { startDeployPoller } from './deploy/poller';
 import { sshPool } from './ssh/sshPool';
 import { deviceStore } from './store/deviceStore';
 import { startUpdateChecker } from './updater';
+import {
+  getConfiguredBasePath,
+  getConfiguredBasePathRaw,
+  getEffectiveBasePath,
+  injectBasePathIntoHtml,
+  stripBasePathFromUrl,
+} from './utils/basePath';
 import { getLocalServerInfo, registerLocalDevice } from './utils/localServer';
 import {
   ensurePanelPortOpenInUfw,
@@ -48,6 +55,8 @@ import { attachWebSocketServer } from './ws/wsServer';
 
 const PORT = Number(process.env.PORT) || 4100;
 const HOST = process.env.HOST || '127.0.0.1';
+const CONFIGURED_BASE_PATH_RAW = getConfiguredBasePathRaw();
+const CONFIGURED_BASE_PATH = getConfiguredBasePath();
 const ALLOWED_ORIGINS = (process.env.MYLIGHT_ALLOWED_ORIGINS || process.env.STBPANEL_ALLOWED_ORIGINS || '')
   .split(',')
   .map((s) => s.trim().toLowerCase())
@@ -59,6 +68,26 @@ function isLoopbackHost(host: string): boolean {
 
 const app = express();
 app.set('trust proxy', 1);
+
+// Support subpath hosting (e.g. MYLIGHT_BASE_PATH=/panel or X-Forwarded-Prefix: /panel).
+// Also allows prefix-stripping proxies (e.g. `tailscale serve --set-path=/panel`) seamlessly.
+app.use((req, res, next) => {
+  const effectiveBasePath = getEffectiveBasePath(req);
+  if (effectiveBasePath) {
+    const stripped = stripBasePathFromUrl(req.url, effectiveBasePath);
+    if (stripped.matched) {
+      if (stripped.needsTrailingSlashRedirect && (req.method === 'GET' || req.method === 'HEAD')) {
+        const qIdx = req.url.indexOf('?');
+        const search = qIdx >= 0 ? req.url.slice(qIdx) : '';
+        res.redirect(302, `${effectiveBasePath}/${search}`);
+        return;
+      }
+      req.url = stripped.strippedUrl;
+    }
+  }
+  next();
+});
+
 app.use(express.json({ limit: '15mb' }));
 app.use(
   cors((req, cb) => {
@@ -121,12 +150,33 @@ app.use('/api/panel', requireAuth, panelSettingsRouter);
 
 const clientDistPath = path.resolve(__dirname, '..', '..', 'client', 'dist');
 if (fs.existsSync(clientDistPath)) {
+  const indexHtmlPath = path.join(clientDistPath, 'index.html');
+  let cachedIndexHtml = '';
+  let cachedIndexMtimeMs = -1;
+
+  const sendIndexHtml = (req: express.Request, res: express.Response) => {
+    try {
+      const stat = fs.statSync(indexHtmlPath);
+      if (!cachedIndexHtml || cachedIndexMtimeMs !== stat.mtimeMs) {
+        cachedIndexHtml = fs.readFileSync(indexHtmlPath, 'utf8');
+        cachedIndexMtimeMs = stat.mtimeMs;
+      }
+      const effectiveBasePath = getEffectiveBasePath(req);
+      const html = injectBasePathIntoHtml(cachedIndexHtml, effectiveBasePath);
+      res.setHeader('Cache-Control', 'no-store');
+      res.type('html').send(html);
+    } catch {
+      res.status(500).send('Failed to load index.html');
+    }
+  };
+
   app.use(handleGateEntry);
   app.use(requireGateForFrontend);
-  app.use(express.static(clientDistPath));
+  app.get(['/', '/index.html'], sendIndexHtml);
+  app.use(express.static(clientDistPath, { index: false }));
   app.get('*', (req, res, next) => {
     if (req.path.startsWith('/api') || req.path.startsWith('/ws')) return next();
-    res.sendFile(path.join(clientDistPath, 'index.html'));
+    sendIndexHtml(req, res);
   });
 }
 
@@ -136,8 +186,16 @@ attachWebSocketServer(server);
 server.listen(PORT, HOST, () => {
   const autoGate = ensureAutoGateIfEnabled();
   const activeGate = getActiveGateCode();
-  const urls = getSuggestedPanelUrls(PORT, HOST, activeGate);
+  const urls = getSuggestedPanelUrls(PORT, HOST, activeGate, CONFIGURED_BASE_PATH);
   console.log(`[MyLight Panel] Listening on http://${HOST}:${PORT}`);
+  if (CONFIGURED_BASE_PATH_RAW && !CONFIGURED_BASE_PATH && CONFIGURED_BASE_PATH_RAW !== '/') {
+    console.warn(
+      `[MyLight Panel] WARNING: MYLIGHT_BASE_PATH="${CONFIGURED_BASE_PATH_RAW}" tidak valid dan diabaikan. Gunakan format seperti /panel.`
+    );
+  }
+  if (CONFIGURED_BASE_PATH) {
+    console.log(`[MyLight Panel] Base path: ENABLED (${CONFIGURED_BASE_PATH})`);
+  }
   if (autoGate.created) {
     console.log(`[MyLight Panel] Auto-generated security gate code: /${autoGate.gateCode}`);
   }

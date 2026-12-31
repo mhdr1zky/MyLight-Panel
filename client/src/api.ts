@@ -20,6 +20,7 @@ import type {
   GitCommitInfo,
   MigrationMode,
   NetworkInsights,
+  NginxEnvironment,
   NginxSiteSource,
   NginxSiteSummary,
   NginxWwwrootDir,
@@ -45,8 +46,29 @@ import type {
   WifiNetworkItem,
 } from './types';
 
+declare global {
+  interface Window {
+    __MYLIGHT_BASE_PATH__?: string;
+  }
+}
+
+export function getBasePath(): string {
+  if (typeof window === 'undefined') return '';
+  const raw = window.__MYLIGHT_BASE_PATH__;
+  if (!raw || typeof raw !== 'string') return '';
+  const cleaned = raw.trim().replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
+  if (!cleaned) return '';
+  return `/${cleaned}`;
+}
+
+export function withBasePath(path: string): string {
+  const base = getBasePath();
+  const normalizedPath = path.startsWith('/') ? path : `/${path}`;
+  return base ? `${base}${normalizedPath}` : normalizedPath;
+}
+
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(path, {
+  const res = await fetch(withBasePath(path), {
     credentials: 'same-origin',
     ...init,
     headers: {
@@ -298,9 +320,12 @@ export const api = {
     ),
   // Nginx Websites
   listNginxSites: (id: string) =>
-    request<{ nginxStatus: string; sites: NginxSiteSummary[]; wwwrootDirs?: NginxWwwrootDir[] }>(
-      `/api/devices/${encodeURIComponent(id)}/nginx/sites`
-    ),
+    request<{
+      nginxStatus: string;
+      sites: NginxSiteSummary[];
+      wwwrootDirs?: NginxWwwrootDir[];
+      env?: NginxEnvironment;
+    }>(`/api/devices/${encodeURIComponent(id)}/nginx/sites`),
   getNginxSite: (id: string, name: string, source?: NginxSiteSource) => {
     const qs = source ? `?source=${encodeURIComponent(source)}` : '';
     return request<{ name: string; source?: NginxSiteSource; configPath?: string; enabled: boolean; content: string }>(
@@ -318,12 +343,22 @@ export const api = {
       createRootDir?: boolean;
       proxyPass?: string;
       enabled?: boolean;
+      source?: 'auto' | NginxSiteSource;
+      phpHandler?: string;
+      replaceStopped?: boolean;
     }
   ) =>
-    request<{ ok: true; name: string; enabled: boolean; testOutput: string }>(
-      `/api/devices/${encodeURIComponent(id)}/nginx/sites`,
-      { method: 'POST', body: JSON.stringify(payload) }
-    ),
+    request<{
+      ok: true;
+      name: string;
+      source?: NginxSiteSource;
+      configPath?: string;
+      enabled: boolean;
+      testOutput: string;
+    }>(`/api/devices/${encodeURIComponent(id)}/nginx/sites`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
   updateNginxSite: (id: string, name: string, content: string, source?: NginxSiteSource) => {
     const qs = source ? `?source=${encodeURIComponent(source)}` : '';
     return request<{ ok: true; name: string; testOutput: string }>(
@@ -402,7 +437,7 @@ export const api = {
       { method: 'POST', body: JSON.stringify({ sql }) }
     ),
   getDatabaseBackupUrl: (id: string, dbName: string) =>
-    `/api/devices/${encodeURIComponent(id)}/databases/${encodeURIComponent(dbName)}/backup`,
+    withBasePath(`/api/devices/${encodeURIComponent(id)}/databases/${encodeURIComponent(dbName)}/backup`),
   getPhpMyAdminStatus: (id: string) =>
     request<{
       installed: boolean;
@@ -701,7 +736,7 @@ export const api = {
       { method: 'POST', body: JSON.stringify({ dir, name, contentBase64 }) }
     ),
   getFileDownloadUrl: (id: string, filePath: string) =>
-    `/api/devices/${encodeURIComponent(id)}/files/download?path=${encodeURIComponent(filePath)}`,
+    withBasePath(`/api/devices/${encodeURIComponent(id)}/files/download?path=${encodeURIComponent(filePath)}`),
   mkdir: (id: string, path: string) =>
     request<{ ok: true; path: string }>(
       `/api/devices/${encodeURIComponent(id)}/files/mkdir`,
@@ -919,7 +954,7 @@ export function buildWsUrl(params: Record<string, string | number>): string {
   const qs = new URLSearchParams(
     Object.entries(params).map(([k, v]) => [k, String(v)])
   ).toString();
-  return `${protocol}//${window.location.host}/ws?${qs}`;
+  return `${protocol}//${window.location.host}${withBasePath('/ws')}?${qs}`;
 }
 
 export function formatBytes(bytes: number, decimals = 1): string {

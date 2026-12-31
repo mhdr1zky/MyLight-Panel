@@ -3,6 +3,7 @@ import fs from 'fs';
 import path from 'path';
 import type { IncomingMessage } from 'http';
 import { Router, type NextFunction, type Request, type Response } from 'express';
+import { getEffectiveBasePath, withBasePath } from './utils/basePath';
 import { DATA_DIR, getSigningKey } from './utils/crypto';
 
 const AUTH_FILE_PATH = path.join(DATA_DIR, 'auth.json');
@@ -343,37 +344,45 @@ function appendCookie(res: Response, cookieStr: string): void {
   }
 }
 
+function getCookiePath(req: Request): string {
+  return getEffectiveBasePath(req) || '/';
+}
+
 export function setGateCookie(req: Request, res: Response, gateCode: string): void {
   const secureFlag = isSecureRequest(req) ? '; Secure' : '';
+  const cookiePath = getCookiePath(req);
   const token = createGateToken(gateCode);
   appendCookie(
     res,
-    `${GATE_COOKIE}=${encodeURIComponent(token)}; HttpOnly; SameSite=Lax; Path=/; Max-Age=${GATE_TTL_SEC}${secureFlag}`
+    `${GATE_COOKIE}=${encodeURIComponent(token)}; HttpOnly; SameSite=Lax; Path=${cookiePath}; Max-Age=${GATE_TTL_SEC}${secureFlag}`
   );
 }
 
 function clearGateCookie(req: Request, res: Response): void {
   const secureFlag = isSecureRequest(req) ? '; Secure' : '';
+  const cookiePath = getCookiePath(req);
   appendCookie(
     res,
-    `${GATE_COOKIE}=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0${secureFlag}`
+    `${GATE_COOKIE}=; HttpOnly; SameSite=Lax; Path=${cookiePath}; Max-Age=0${secureFlag}`
   );
 }
 
 function setSessionCookie(req: Request, res: Response, username: string): void {
   const secureFlag = isSecureRequest(req) ? '; Secure' : '';
+  const cookiePath = getCookiePath(req);
   const token = createSessionToken(username);
   appendCookie(
     res,
-    `${SESSION_COOKIE}=${encodeURIComponent(token)}; HttpOnly; SameSite=Lax; Path=/; Max-Age=${SESSION_TTL_SEC}${secureFlag}`
+    `${SESSION_COOKIE}=${encodeURIComponent(token)}; HttpOnly; SameSite=Lax; Path=${cookiePath}; Max-Age=${SESSION_TTL_SEC}${secureFlag}`
   );
 }
 
 function clearSessionCookie(req: Request, res: Response): void {
   const secureFlag = isSecureRequest(req) ? '; Secure' : '';
+  const cookiePath = getCookiePath(req);
   appendCookie(
     res,
-    `${SESSION_COOKIE}=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0${secureFlag}`
+    `${SESSION_COOKIE}=; HttpOnly; SameSite=Lax; Path=${cookiePath}; Max-Age=0${secureFlag}`
   );
 }
 
@@ -390,7 +399,7 @@ export function handleGateEntry(req: Request, res: Response, next: NextFunction)
   const normalizedPath = req.path.replace(/^\/+|\/+$/g, '');
   if (normalizedPath && safeEqualString(normalizedPath, activeCode)) {
     setGateCookie(req, res, activeCode);
-    res.redirect(302, '/');
+    res.redirect(302, withBasePath(getEffectiveBasePath(req), '/'));
     return;
   }
   next();

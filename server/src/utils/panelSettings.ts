@@ -3,6 +3,7 @@ import fs from 'fs';
 import net from 'net';
 import path from 'path';
 import { promisify } from 'util';
+import { getConfiguredBasePath, normalizeBasePath } from './basePath';
 import { detectLocalIps, detectLocalSshPort } from './localServer';
 
 const execFileAsync = promisify(execFile);
@@ -529,8 +530,19 @@ export async function ensurePanelPortOpenInUfw(
   }
 }
 
-export function getSuggestedPanelUrls(port: number, host: string, gateCode: string): string[] {
-  const suffix = gateCode ? `/${gateCode}` : '';
+export function getSuggestedPanelUrls(
+  port: number,
+  host: string,
+  gateCode: string,
+  basePath?: string
+): string[] {
+  const normalizedBase =
+    basePath !== undefined ? normalizeBasePath(basePath) : getConfiguredBasePath();
+  const suffix = gateCode
+    ? `${normalizedBase}/${gateCode}`
+    : normalizedBase
+      ? `${normalizedBase}/`
+      : '';
   if (host === '127.0.0.1' || host === 'localhost' || host === '::1') {
     return [`http://127.0.0.1:${port}${suffix}`];
   }

@@ -6,6 +6,7 @@ import { isRequestAuthenticated } from '../auth';
 import { collectMetrics } from '../metrics/collector';
 import { deviceStore } from '../store/deviceStore';
 import { sshPool } from '../ssh/sshPool';
+import { getEffectiveBasePath } from '../utils/basePath';
 
 const rawInterval = Number(process.env.METRICS_INTERVAL_MS);
 const METRICS_INTERVAL_MS =
@@ -20,7 +21,25 @@ function safeSend(ws: WebSocket, payload: unknown): void {
 }
 
 export function attachWebSocketServer(server: HttpServer): void {
-  const wss = new WebSocketServer({ server, path: '/ws' });
+  const wss = new WebSocketServer({ noServer: true });
+
+  server.on('upgrade', (req, socket, head) => {
+    try {
+      const reqUrl = new URL(req.url || '/', 'http://127.0.0.1');
+      const basePath = getEffectiveBasePath(req);
+      const isWsPath =
+        reqUrl.pathname === '/ws' || Boolean(basePath && reqUrl.pathname === `${basePath}/ws`);
+      if (!isWsPath) {
+        socket.destroy();
+        return;
+      }
+      wss.handleUpgrade(req, socket, head, (ws) => {
+        wss.emit('connection', ws, req);
+      });
+    } catch {
+      socket.destroy();
+    }
+  });
 
   wss.on('connection', async (ws, req) => {
     if (!isRequestAuthenticated(req)) {

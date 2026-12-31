@@ -196,6 +196,27 @@ Jika server sudah terhubung ke Tailscale (tanpa perlu buka port publik):
 sudo tailscale serve --bg 4100
 ```
 
+### Opsional: Akses di Subpath (`http://domain/panel` atau `https://host.ts.net/panel`)
+
+1. Tambahkan di `/opt/mylight-panel/.env` lalu restart panel:
+   ```env
+   MYLIGHT_BASE_PATH=/panel
+   ```
+   ```bash
+   sudo systemctl restart mylight-panel
+   ```
+2. Arahkan reverse proxy ke port panel (misalnya `4100` atau port dari `.env`):
+   - **Nginx:** gunakan contoh **Opsi B** di `deploy/nginx-reverse-proxy.conf.example`.
+   - **Tailscale Serve (privat):**
+     ```bash
+     sudo tailscale serve --bg --set-path=/panel http://127.0.0.1:4100
+     ```
+   - **Tailscale Funnel (publik):**
+     ```bash
+     sudo tailscale funnel --bg --set-path=/panel http://127.0.0.1:4100
+     ```
+3. Buka di browser: `https://host.ts.net/panel/` (atau `https://host.ts.net/panel/<KODE_GERBANG>` jika kode gerbang aktif).
+
 ---
 
 ## C. Panduan Pertama Kali Pakai

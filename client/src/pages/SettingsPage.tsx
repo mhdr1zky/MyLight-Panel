@@ -24,7 +24,7 @@ import {
   Unplug,
   Upload,
 } from 'lucide-react';
-import { api, formatBytes } from '../api';
+import { api, formatBytes, getBasePath, withBasePath } from '../api';
 import type { DeviceProfile, PanelSettingsResponse, UfwStatusResponse } from '../types';
 
 interface SettingsPageProps {
@@ -220,7 +220,7 @@ export function SettingsPage({
             return;
           }
           try {
-            const h = await fetch('/api/health', { cache: 'no-store' });
+            const h = await fetch(withBasePath('/api/health'), { cache: 'no-store' });
             if (h.ok) {
               const data = await h.json().catch(() => null);
               if (data?.ok) {
@@ -316,14 +316,22 @@ export function SettingsPage({
         removeOldUfw: removeOldUfwOnSave,
         restartNow: true,
       });
+      const basePath = getBasePath();
       const targetUrl = (() => {
-        const suffix = savedGateCode ? `/${savedGateCode}` : '';
+        const suffix = savedGateCode
+          ? `${basePath}/${savedGateCode}`
+          : basePath
+            ? `${basePath}/`
+            : '';
         return `${window.location.protocol}//${window.location.hostname}:${res.port}${suffix}`;
       })();
       setPanelNetMsg({
         type: res.restarting ? 'info' : 'ok',
         text: res.message,
-        newUrl: res.host === '127.0.0.1' ? 'http://127.0.0.1:' + res.port + (savedGateCode ? `/${savedGateCode}` : '') : targetUrl,
+        newUrl:
+          res.host === '127.0.0.1'
+            ? `http://127.0.0.1:${res.port}${savedGateCode ? `${basePath}/${savedGateCode}` : basePath ? `${basePath}/` : ''}`
+            : targetUrl,
       });
       if (!res.restarting) {
         await loadPanelSettings();
@@ -506,11 +514,12 @@ export function SettingsPage({
     }
   };
 
+  const basePath = getBasePath();
   const cleanedGatePreview = gateCode.trim().replace(/^\/+|\/+$/g, '');
-  const gatePreviewUrl = `${window.location.origin}/${cleanedGatePreview || 'kodeakses'}`;
+  const gatePreviewUrl = `${window.location.origin}${basePath}/${cleanedGatePreview || 'kodeakses'}`;
 
   const handleCopyGate = async () => {
-    const url = `${window.location.origin}/${cleanedGatePreview || savedGateCode}`;
+    const url = `${window.location.origin}${basePath}/${cleanedGatePreview || savedGateCode}`;
     try {
       await navigator.clipboard.writeText(url);
       setCopiedGate(true);
@@ -771,13 +780,13 @@ export function SettingsPage({
                   URL Akses Panel Aktif
                 </div>
                 <div className="mt-0.5 truncate font-mono text-xs text-cyan-300">
-                  {`${window.location.protocol}//${window.location.hostname}:${panelPortInput || panelSettings.configuredPort}${savedGateCode ? `/${savedGateCode}` : ''}`}
+                  {`${window.location.protocol}//${window.location.hostname}:${panelPortInput || panelSettings.configuredPort}${savedGateCode ? `${basePath}/${savedGateCode}` : basePath ? `${basePath}/` : ''}`}
                 </div>
               </div>
               <button
                 type="button"
                 onClick={() => {
-                  const u = `${window.location.protocol}//${window.location.hostname}:${panelPortInput || panelSettings.configuredPort}${savedGateCode ? `/${savedGateCode}` : ''}`;
+                  const u = `${window.location.protocol}//${window.location.hostname}:${panelPortInput || panelSettings.configuredPort}${savedGateCode ? `${basePath}/${savedGateCode}` : basePath ? `${basePath}/` : ''}`;
                   navigator.clipboard
                     .writeText(u)
                     .then(() => {
@@ -1258,7 +1267,7 @@ export function SettingsPage({
                     {gateEnabled ? 'Link Gerbang Akses' : 'Akses Normal (Tanpa Gerbang)'}
                   </div>
                   <div className="mt-0.5 truncate font-mono text-xs text-cyan-300">
-                    {gateEnabled ? gatePreviewUrl : `${window.location.origin}/`}
+                    {gateEnabled ? gatePreviewUrl : `${window.location.origin}${basePath}/`}
                   </div>
                 </div>
                 {gateEnabled && (
