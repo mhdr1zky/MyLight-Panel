@@ -963,7 +963,14 @@ export const api = {
     ),
   saveSambaShare: (
     id: string,
-    payload: { name: string; path: string; comment?: string; readOnly?: boolean; guestOk?: boolean }
+    payload: {
+      name: string;
+      path: string;
+      comment?: string;
+      readOnly?: boolean;
+      guestOk?: boolean;
+      ownerUser?: string;
+    }
   ) =>
     request<{ ok: true; output: string }>(
       `/api/devices/${encodeURIComponent(id)}/plugins/samba-nas/shares`,

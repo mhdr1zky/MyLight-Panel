@@ -89,6 +89,7 @@ export default function App() {
   } | null>(null);
   const [registeringLocal, setRegisteringLocal] = useState(false);
   const [logTargetUnit, setLogTargetUnit] = useState<string | null>(null);
+  const [pendingPluginOpenId, setPendingPluginOpenId] = useState<string | null>(null);
   const [confirmState, setConfirmState] = useState<{
     title: string;
     message: string;
@@ -244,7 +245,7 @@ export default function App() {
 
   const activeDevice = devices.find((d) => d.id === activeDeviceId) || null;
 
-  // Live metrics WebSocket stream
+  // Live metrics WebSocket stream with lightweight auto-reconnect
   useEffect(() => {
     setMetrics(null);
     setHistory([]);
@@ -255,64 +256,131 @@ export default function App() {
       return;
     }
 
-    setWsState('connecting');
-    const ws = new WebSocket(buildWsUrl({ type: 'metrics', deviceId: activeDeviceId }));
+    let disposed = false;
+    let ws: WebSocket | null = null;
+    let retryTimer: number | null = null;
+    let attempt = 0;
+    const BACKOFF_MS = [2000, 4000, 8000, 15000];
 
-    ws.onmessage = (event) => {
-      try {
-        const msg = JSON.parse(event.data);
-        if (msg.type === 'metrics') {
-          const data = msg.data as SystemMetrics;
-          setWsState('connected');
-          setMetricsError(null);
-          setMetrics(data);
-
-          const label = new Date(data.timestamp).toLocaleTimeString('id-ID', {
-            hour: '2-digit',
-            minute: '2-digit',
-            second: '2-digit',
-          });
-          const ramPct =
-            data.memory.totalBytes > 0
-              ? Math.round((data.memory.usedBytes / data.memory.totalBytes) * 1000) / 10
-              : 0;
-          const netByIface: Record<string, { rxKB: number; txKB: number }> = {};
-          for (const iface of data.network.interfaces) {
-            netByIface[iface.name] = {
-              rxKB: Math.round((iface.rxBytesPerSec / 1024) * 10) / 10,
-              txKB: Math.round((iface.txBytesPerSec / 1024) * 10) / 10,
-            };
-          }
-
-          setHistory((prev) => [
-            ...prev.slice(-(MAX_HISTORY - 1)),
-            {
-              time: label,
-              cpu: data.cpu.totalPercent,
-              temp: data.thermal[0]?.tempC ?? 0,
-              ram: ramPct,
-              netByIface,
-            },
-          ]);
-        } else if (msg.type === 'error') {
-          setWsState('error');
-          setMetricsError(msg.message || 'Gagal membaca metrik STB');
-        }
-      } catch {
-        // ignore malformed frames
+    const clearRetry = () => {
+      if (retryTimer !== null) {
+        window.clearTimeout(retryTimer);
+        retryTimer = null;
       }
     };
 
-    ws.onerror = () => {
-      setWsState('error');
+    const scheduleReconnect = (immediate = false) => {
+      if (disposed) return;
+      // Hemat sumber daya: jangan reconnect terus-menerus saat tab di background
+      if (document.visibilityState === 'hidden') return;
+      clearRetry();
+      const delay = immediate ? 0 : BACKOFF_MS[Math.min(attempt, BACKOFF_MS.length - 1)];
+      if (!immediate) attempt = Math.min(attempt + 1, BACKOFF_MS.length - 1);
+      retryTimer = window.setTimeout(() => {
+        retryTimer = null;
+        connect();
+      }, delay);
     };
 
-    ws.onclose = () => {
-      setWsState((prev) => (prev === 'error' ? 'error' : 'disconnected'));
+    const connect = () => {
+      if (disposed) return;
+      if (ws && (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING)) {
+        return;
+      }
+      setWsState('connecting');
+      const socket = new WebSocket(buildWsUrl({ type: 'metrics', deviceId: activeDeviceId }));
+      ws = socket;
+
+      socket.onmessage = (event) => {
+        if (disposed || ws !== socket) return;
+        try {
+          const msg = JSON.parse(event.data);
+          if (msg.type === 'metrics') {
+            const data = msg.data as SystemMetrics;
+            attempt = 0;
+            setWsState('connected');
+            setMetricsError(null);
+            setMetrics(data);
+
+            const label = new Date(data.timestamp).toLocaleTimeString('id-ID', {
+              hour: '2-digit',
+              minute: '2-digit',
+              second: '2-digit',
+            });
+            const ramPct =
+              data.memory.totalBytes > 0
+                ? Math.round((data.memory.usedBytes / data.memory.totalBytes) * 1000) / 10
+                : 0;
+            const netByIface: Record<string, { rxKB: number; txKB: number }> = {};
+            for (const iface of data.network.interfaces) {
+              netByIface[iface.name] = {
+                rxKB: Math.round((iface.rxBytesPerSec / 1024) * 10) / 10,
+                txKB: Math.round((iface.txBytesPerSec / 1024) * 10) / 10,
+              };
+            }
+
+            setHistory((prev) => [
+              ...prev.slice(-(MAX_HISTORY - 1)),
+              {
+                time: label,
+                cpu: data.cpu.totalPercent,
+                temp: data.thermal[0]?.tempC ?? 0,
+                ram: ramPct,
+                netByIface,
+              },
+            ]);
+          } else if (msg.type === 'error') {
+            setWsState('error');
+            setMetricsError(msg.message || 'Gagal membaca metrik STB');
+          }
+        } catch {
+          // ignore malformed frames
+        }
+      };
+
+      socket.onerror = () => {
+        if (disposed || ws !== socket) return;
+        setWsState('error');
+      };
+
+      socket.onclose = () => {
+        if (disposed || ws !== socket) return;
+        ws = null;
+        setWsState((prev) => (prev === 'error' ? 'error' : 'disconnected'));
+        scheduleReconnect(false);
+      };
     };
+
+    const handleVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        if (!ws || ws.readyState === WebSocket.CLOSED || ws.readyState === WebSocket.CLOSING) {
+          attempt = 0;
+          scheduleReconnect(true);
+        }
+      }
+    };
+
+    const handleOnline = () => {
+      attempt = 0;
+      if (!ws || ws.readyState === WebSocket.CLOSED || ws.readyState === WebSocket.CLOSING) {
+        scheduleReconnect(true);
+      }
+    };
+
+    document.addEventListener('visibilitychange', handleVisibility);
+    window.addEventListener('online', handleOnline);
+    connect();
 
     return () => {
-      ws.close();
+      disposed = true;
+      clearRetry();
+      document.removeEventListener('visibilitychange', handleVisibility);
+      window.removeEventListener('online', handleOnline);
+      if (ws) {
+        const s = ws;
+        ws = null;
+        s.close();
+      }
     };
   }, [authReady, authenticated, activeDeviceId]);
 
@@ -634,6 +702,10 @@ export default function App() {
               onServiceAction={handleServiceAction}
               onOpenLogs={(unit) => setLogTargetUnit(unit)}
               onNavigate={setActiveTab}
+              onOpenPlugin={(pluginId) => {
+                setPendingPluginOpenId(pluginId);
+                setActiveTab('plugins');
+              }}
               onNotify={notify}
             />
           ) : activeTab === 'websites' && activeDevice ? (
@@ -684,6 +756,8 @@ export default function App() {
             <PluginsPage
               deviceId={activeDevice.id}
               onNotify={notify}
+              initialOpenPluginId={pendingPluginOpenId}
+              onConsumeInitialOpen={() => setPendingPluginOpenId(null)}
             />
           ) : activeTab === 'cron' && activeDevice ? (
             <CronPage

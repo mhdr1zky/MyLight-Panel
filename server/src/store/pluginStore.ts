@@ -49,11 +49,11 @@ const PLUGINS_FILE = path.join(DATA_DIR, 'plugins.json');
 export const DEFAULT_WEB_SERVICES = ['nginx', 'php8.2-fpm', 'mariadb'];
 export const DEFAULT_DOCKER_SERVICES = ['docker', 'docker.socket', 'containerd'];
 export const DEFAULT_CASAOS_SERVICES = [
+  'casaos-gateway',
   'casaos-message-bus',
   'casaos-local-storage',
   'casaos-user-service',
   'casaos-app-management',
-  'casaos-gateway',
   'casaos',
 ];
 

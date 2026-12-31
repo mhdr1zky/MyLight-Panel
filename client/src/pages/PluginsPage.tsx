@@ -43,6 +43,8 @@ import type {
 interface PluginsPageProps {
   deviceId: string;
   onNotify: (type: 'success' | 'error', msg: string) => void;
+  initialOpenPluginId?: string | null;
+  onConsumeInitialOpen?: () => void;
 }
 
 type FilterTab = 'all' | 'installed' | 'active';
@@ -125,7 +127,12 @@ function isAaPanelLive(live: PluginItem['live']): live is AaPanelLiveProbe {
   return Boolean(live && 'aapanelDetected' in live);
 }
 
-export function PluginsPage({ deviceId, onNotify }: PluginsPageProps) {
+export function PluginsPage({
+  deviceId,
+  onNotify,
+  initialOpenPluginId,
+  onConsumeInitialOpen,
+}: PluginsPageProps) {
   const [plugins, setPlugins] = useState<PluginItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [filter, setFilter] = useState<FilterTab>('all');
@@ -183,6 +190,7 @@ export function PluginsPage({ deviceId, onNotify }: PluginsPageProps) {
   const [shareComment, setShareComment] = useState('');
   const [shareReadOnly, setShareReadOnly] = useState(false);
   const [shareGuestOk, setShareGuestOk] = useState(true);
+  const [shareOwnerUser, setShareOwnerUser] = useState('');
   const [smbUser, setSmbUser] = useState('');
   const [smbPass, setSmbPass] = useState('');
 
@@ -208,6 +216,57 @@ export function PluginsPage({ deviceId, onNotify }: PluginsPageProps) {
   useEffect(() => {
     void loadPlugins();
   }, [loadPlugins]);
+
+  useEffect(() => {
+    if (loading || !initialOpenPluginId || plugins.length === 0) return;
+    const target = plugins.find((p) => p.id === initialOpenPluginId);
+    onConsumeInitialOpen?.();
+    if (!target) return;
+    if (!target.installed) {
+      void openInstallModal(target);
+      return;
+    }
+    if (target.id === 'wifi-nmcli' && isWifiLive(target.live) && target.live.nmcliInstalled) {
+      setWifiOpen(true);
+      setWifiSelected(null);
+      setWifiPassword('');
+      setWifiAutoConnectNew(true);
+      void api.getWifiStatus(deviceId).then(setWifiStatus).catch((err) => {
+        setWifiError(err instanceof Error ? err.message : 'Gagal membaca status WiFi');
+      });
+      void api.scanWifiNetworks(deviceId).then((r) => setWifiNetworks(r.networks)).catch((err) => {
+        setWifiError(err instanceof Error ? err.message : 'Gagal memindai WiFi');
+      });
+    } else if (target.id === 'samba-nas' && isSambaLive(target.live) && target.live.sambaInstalled) {
+      setSambaOpen(true);
+      void api.listSambaShares(deviceId).then((r) => setSambaShares(r.shares)).catch((err) => {
+        onNotify('error', err instanceof Error ? err.message : 'Gagal membaca daftar share Samba');
+      });
+    } else if (
+      target.id === 'tunnel-helper' &&
+      isTunnelLive(target.live) &&
+      (target.live.tailscaleInstalled || target.live.cloudflaredInstalled)
+    ) {
+      setTunnelOpen(true);
+      void api.getTunnelStatus(deviceId).then(setTunnelStatus).catch((err) => {
+        onNotify('error', err instanceof Error ? err.message : 'Gagal membaca status Tunnel');
+      });
+    } else if (target.id === 'aapanel-legacy') {
+      setAapanelOpen(true);
+    } else if (target.id === 'casaos' || target.id === 'docker') {
+      setConfigTarget(target);
+      if (target.id === 'casaos') {
+        const cfg = target.config as CasaOsConfig;
+        const live = isCasaOsLive(target.live) ? target.live : null;
+        setCfgPort(cfg?.casaosPort || live?.casaosPort || 81);
+        setCfgAutomountUsb(Boolean(cfg?.automountUsb));
+      } else {
+        const cfg = target.config as DockerConfig;
+        setCfgRemember(cfg?.rememberContainers !== false);
+      }
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [loading, initialOpenPluginId, plugins]);
 
   const openInstallModal = async (plugin: PluginItem) => {
     setInstallTarget(plugin);
@@ -537,6 +596,7 @@ export function PluginsPage({ deviceId, onNotify }: PluginsPageProps) {
         comment: shareComment.trim() || undefined,
         readOnly: shareReadOnly,
         guestOk: shareGuestOk,
+        ownerUser: !shareGuestOk && shareOwnerUser.trim() ? shareOwnerUser.trim() : undefined,
       });
       onNotify('success', `Share [${shareName.trim()}] disimpan`);
       setLastLog({ title: `Log Samba Share (${shareName.trim()})`, output: res.output });
@@ -1652,6 +1712,21 @@ export function PluginsPage({ deviceId, onNotify }: PluginsPageProps) {
                     </button>
                   </div>
                 </div>
+
+                {!shareGuestOk && (
+                  <label className="block space-y-1">
+                    <span className="block text-[10px] font-medium text-slate-300">
+                      Username Samba pemilik folder (opsional — otomatis diatur <code className="font-mono text-cyan-300">chown</code> &amp; izin tulis)
+                    </span>
+                    <input
+                      type="text"
+                      value={shareOwnerUser}
+                      onChange={(e) => setShareOwnerUser(e.target.value)}
+                      placeholder="contoh: stbuser (buat dulu di Akun Login Samba)"
+                      className="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs text-slate-100 outline-none focus:border-cyan-500"
+                    />
+                  </label>
+                )}
 
                 {shareName.trim() && (
                   <div className="rounded-lg border border-emerald-500/20 bg-emerald-500/5 px-2.5 py-2 text-[10px] text-emerald-200">

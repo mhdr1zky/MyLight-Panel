@@ -105,7 +105,7 @@ async function probeHost(deviceId: string) {
     'echo "===CONTAINERS==="',
     'if command -v docker >/dev/null 2>&1 && [ "$(svc_state docker)" = "active" ]; then timeout 4 docker ps --format "{{.Names}}" 2>/dev/null || true; fi',
     'echo "===CASAOS_UNITS==="',
-    'for u in casaos-message-bus casaos-local-storage casaos-user-service casaos-app-management casaos-gateway casaos; do',
+    'for u in casaos-gateway casaos-message-bus casaos-local-storage casaos-user-service casaos-app-management casaos; do',
     '  if [ -f "/lib/systemd/system/${u}.service" ] || [ -f "/etc/systemd/system/${u}.service" ]; then echo "$u"; fi',
     'done',
   ].join('\n');
@@ -1278,6 +1278,12 @@ router.post('/:id/plugins/samba-nas/shares', async (req, res) => {
   const comment = String(req.body?.comment || '').trim().replace(/[\r\n]/g, ' ');
   const readOnly = Boolean(req.body?.readOnly);
   const guestOk = req.body?.guestOk !== false;
+  const ownerUser = String(req.body?.ownerUser || '').trim();
+
+  if (ownerUser && !/^[a-zA-Z0-9._-]{1,32}$/.test(ownerUser)) {
+    res.status(400).json({ error: 'Username pemilik tidak valid (hanya huruf, angka, ., _, -).' });
+    return;
+  }
 
   if (!/^[a-zA-Z0-9_-]{1,32}$/.test(name)) {
     res.status(400).json({ error: 'Nama share hanya boleh huruf, angka, _ atau - (maks 32 karakter).' });
@@ -1300,8 +1306,10 @@ router.post('/:id/plugins/samba-nas/shares', async (req, res) => {
       `   browseable = yes`,
       `   read only = ${readOnly ? 'yes' : 'no'}`,
       `   guest ok = ${guestOk ? 'yes' : 'no'}`,
-      `   create mask = 0775`,
-      `   directory mask = 0775`,
+      ...(guestOk && !readOnly ? [`   force user = root`] : []),
+      ...(!guestOk && ownerUser ? [`   valid users = ${ownerUser}`, `   force user = ${ownerUser}`] : []),
+      `   create mask = ${guestOk && !readOnly ? '0777' : '0775'}`,
+      `   directory mask = ${guestOk && !readOnly ? '0777' : '0775'}`,
     ].join('\n');
     const blockB64 = Buffer.from(block + '\n', 'utf8').toString('base64');
 
@@ -1326,6 +1334,15 @@ router.post('/:id/plugins/samba-nas/shares', async (req, res) => {
 
     const cmd = [
       `mkdir -p ${shellQuote(sharePath)}`,
+      ...(guestOk && !readOnly ? [`chmod 0777 ${shellQuote(sharePath)} 2>/dev/null || true`] : []),
+      ...(!guestOk && ownerUser
+        ? [
+            `chown ${shellQuote(ownerUser)}:${shellQuote(ownerUser)} ${shellQuote(sharePath)} 2>/dev/null || chown ${shellQuote(ownerUser)} ${shellQuote(sharePath)} 2>/dev/null || true`,
+            `chmod 0775 ${shellQuote(sharePath)} 2>/dev/null || true`,
+          ]
+        : !guestOk && !readOnly
+        ? [`chmod 0775 ${shellQuote(sharePath)} 2>/dev/null || true`]
+        : []),
       'mkdir -p /etc/samba',
       'if [ -f /etc/samba/smb.conf ] && [ ! -f /etc/samba/smb.conf.stbpanel.bak ]; then cp /etc/samba/smb.conf /etc/samba/smb.conf.stbpanel.bak; fi',
       `echo ${shellQuote(pyB64)} | base64 -d | python3 -`,
@@ -1969,7 +1986,11 @@ router.post('/:id/plugins/:pluginId/enable', async (req, res) => {
       logs.push('Web Stack diaktifkan.');
     } else if (pluginId === 'casaos') {
       const cfg = sanitizeCasaOsConfig(saved.config as Partial<CasaOsConfig>);
-      const sRes = await sshPool.exec(deviceId, buildServiceCommand('start', cfg.casaosServices), 60000);
+      // Pastikan casaos-gateway jalan paling awal agar /var/run/casaos/management.url tersedia tanpa timeout
+      const orderedCasaOsServices = [...cfg.casaosServices].sort((a, b) =>
+        a === 'casaos-gateway' ? -1 : b === 'casaos-gateway' ? 1 : 0
+      );
+      const sRes = await sshPool.exec(deviceId, buildServiceCommand('start', orderedCasaOsServices), 60000);
       if (sRes.stdout.trim()) logs.push(sRes.stdout.trim());
       if (cfg.automountUsb) {
         const dRes = await sshPool.exec(deviceId, buildDevmonCommand('start'), 15000);

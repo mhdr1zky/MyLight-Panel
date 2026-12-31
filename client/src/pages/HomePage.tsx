@@ -51,6 +51,7 @@ interface HomePageProps {
   onServiceAction: (unit: string, action: ServiceAction) => void;
   onOpenLogs: (unit: string) => void;
   onNavigate: (tab: NavTab) => void;
+  onOpenPlugin: (pluginId: string) => void;
   onNotify: (type: 'success' | 'error', msg: string) => void;
 }
 
@@ -65,6 +66,7 @@ export function HomePage({
   onServiceAction,
   onOpenLogs,
   onNavigate,
+  onOpenPlugin,
   onNotify,
 }: HomePageProps) {
   const [selectedIface, setSelectedIface] = useState<string>('eth0');
@@ -445,9 +447,9 @@ export function HomePage({
                   }`}
                 >
                   <button
-                    onClick={() => onNavigate('plugins')}
+                    onClick={() => onOpenPlugin(plugin.id)}
                     className="flex min-w-0 items-center gap-2.5 text-left"
-                    title={plugin.name}
+                    title={`Kelola ${plugin.name}`}
                   >
                     <div
                       className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border ${
