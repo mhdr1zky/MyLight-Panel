@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import {
+  AlertTriangle,
   Check,
   CheckCircle2,
   Copy,
@@ -9,8 +10,10 @@ import {
   ExternalLink,
   Eye,
   EyeOff,
+  Flame,
   KeyRound,
   Lock,
+  Network,
   Plus,
   Plug,
   RefreshCw,
@@ -22,7 +25,7 @@ import {
   Upload,
 } from 'lucide-react';
 import { api, formatBytes } from '../api';
-import type { DeviceProfile } from '../types';
+import type { DeviceProfile, PanelSettingsResponse, UfwStatusResponse } from '../types';
 
 interface SettingsPageProps {
   devices: DeviceProfile[];
@@ -78,6 +81,28 @@ export function SettingsPage({
   const [gateBusy, setGateBusy] = useState(false);
   const [gateMsg, setGateMsg] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
   const [copiedGate, setCopiedGate] = useState(false);
+
+  // Panel port, bind host & UFW firewall state
+  const [panelSettings, setPanelSettings] = useState<PanelSettingsResponse | null>(null);
+  const [panelPortInput, setPanelPortInput] = useState('');
+  const [panelHostInput, setPanelHostInput] = useState<'0.0.0.0' | '127.0.0.1'>('0.0.0.0');
+  const [openUfwOnSave, setOpenUfwOnSave] = useState(true);
+  const [removeOldUfwOnSave, setRemoveOldUfwOnSave] = useState(false);
+  const [panelNetBusy, setPanelNetBusy] = useState(false);
+  const [panelNetMsg, setPanelNetMsg] = useState<{
+    type: 'ok' | 'err' | 'info';
+    text: string;
+    newUrl?: string;
+  } | null>(null);
+  const [ufwBusy, setUfwBusy] = useState(false);
+  const [ufwMsg, setUfwMsg] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+  const [ufwPortInput, setUfwPortInput] = useState('');
+  const [ufwProtoInput, setUfwProtoInput] = useState<'tcp' | 'udp' | 'any'>('tcp');
+  const [ufwActionInput, setUfwActionInput] = useState<'allow' | 'deny'>('allow');
+  const [ufwFromInput, setUfwFromInput] = useState('');
+  const [ufwCommentInput, setUfwCommentInput] = useState('');
+  const [showUfwRules, setShowUfwRules] = useState(false);
+  const [copiedPanelUrl, setCopiedPanelUrl] = useState(false);
 
   // Version & GitHub Releases auto-update state
   const [updVersion, setUpdVersion] = useState<string>('');
@@ -216,17 +241,36 @@ export function SettingsPage({
     }
   };
 
+  const loadPanelSettings = async () => {
+    try {
+      const ps = await api.getPanelSettings();
+      setPanelSettings(ps);
+      setPanelPortInput(String(ps.configuredPort));
+      setPanelHostInput(ps.configuredHost === '127.0.0.1' ? '127.0.0.1' : '0.0.0.0');
+    } catch {
+      // ignore if unavailable
+    }
+  };
+
   useEffect(() => {
     let active = true;
     (async () => {
       try {
-        const st = await api.getSecuritySettings();
+        const [st, ps] = await Promise.all([
+          api.getSecuritySettings(),
+          api.getPanelSettings().catch(() => null),
+        ]);
         if (!active) return;
         setAuthEnabled(st.authEnabled);
         setUsername(st.username || 'admin');
         setGateEnabled(st.gateEnabled);
         setGateCode(st.gateCode || '');
         setSavedGateCode(st.gateEnabled ? st.gateCode : '');
+        if (ps) {
+          setPanelSettings(ps);
+          setPanelPortInput(String(ps.configuredPort));
+          setPanelHostInput(ps.configuredHost === '127.0.0.1' ? '127.0.0.1' : '0.0.0.0');
+        }
       } catch {
         // ignore
       } finally {
@@ -237,6 +281,173 @@ export function SettingsPage({
       active = false;
     };
   }, []);
+
+  const syncUfwState = (ufw: UfwStatusResponse) => {
+    setPanelSettings((prev) => (prev ? { ...prev, ufw } : prev));
+  };
+
+  const handleSuggestFreePort = async () => {
+    setPanelNetMsg(null);
+    try {
+      const res = await api.suggestPanelPort(panelHostInput);
+      setPanelPortInput(String(res.port));
+    } catch (err) {
+      setPanelNetMsg({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Gagal mencari port kosong.',
+      });
+    }
+  };
+
+  const handleSavePanelNetwork = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setPanelNetMsg(null);
+    const parsedPort = Number(panelPortInput);
+    if (!Number.isInteger(parsedPort) || parsedPort < 1 || parsedPort > 65535) {
+      setPanelNetMsg({ type: 'err', text: 'Port harus berupa angka antara 1 sampai 65535.' });
+      return;
+    }
+    setPanelNetBusy(true);
+    try {
+      const res = await api.updatePanelNetwork({
+        port: parsedPort,
+        host: panelHostInput,
+        openUfw: openUfwOnSave,
+        removeOldUfw: removeOldUfwOnSave,
+        restartNow: true,
+      });
+      const targetUrl = (() => {
+        const suffix = savedGateCode ? `/${savedGateCode}` : '';
+        return `${window.location.protocol}//${window.location.hostname}:${res.port}${suffix}`;
+      })();
+      setPanelNetMsg({
+        type: res.restarting ? 'info' : 'ok',
+        text: res.message,
+        newUrl: res.host === '127.0.0.1' ? 'http://127.0.0.1:' + res.port + (savedGateCode ? `/${savedGateCode}` : '') : targetUrl,
+      });
+      if (!res.restarting) {
+        await loadPanelSettings();
+      }
+    } catch (err) {
+      setPanelNetMsg({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Gagal menyimpan pengaturan port panel.',
+      });
+    } finally {
+      setPanelNetBusy(false);
+    }
+  };
+
+  const handleRefreshUfw = async () => {
+    setUfwBusy(true);
+    setUfwMsg(null);
+    try {
+      const ufw = await api.getPanelUfw();
+      syncUfwState(ufw);
+    } catch (err) {
+      setUfwMsg({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Gagal memuat status UFW.',
+      });
+    } finally {
+      setUfwBusy(false);
+    }
+  };
+
+  const handleQuickOpenPanelPort = async () => {
+    if (!panelSettings) return;
+    setUfwBusy(true);
+    setUfwMsg(null);
+    try {
+      const res = await api.allowPanelUfw({
+        port: String(panelSettings.configuredPort),
+        proto: 'tcp',
+        comment: 'MyLight Panel',
+      });
+      syncUfwState(res.ufw);
+      setUfwMsg({
+        type: 'ok',
+        text: `Port ${panelSettings.configuredPort}/tcp berhasil dibuka di UFW.`,
+      });
+    } catch (err) {
+      setUfwMsg({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Gagal membuka port di UFW.',
+      });
+    } finally {
+      setUfwBusy(false);
+    }
+  };
+
+  const handleAddUfwRule = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!ufwPortInput.trim()) return;
+    setUfwBusy(true);
+    setUfwMsg(null);
+    try {
+      const payload = {
+        port: ufwPortInput.trim(),
+        proto: ufwProtoInput,
+        from: ufwFromInput.trim() || undefined,
+        comment: ufwCommentInput.trim() || undefined,
+      };
+      const res =
+        ufwActionInput === 'deny'
+          ? await api.denyPanelUfw(payload)
+          : await api.allowPanelUfw(payload);
+      syncUfwState(res.ufw);
+      setUfwPortInput('');
+      setUfwFromInput('');
+      setUfwCommentInput('');
+      setUfwMsg({ type: 'ok', text: res.message || 'Rule UFW berhasil ditambahkan.' });
+    } catch (err) {
+      setUfwMsg({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Gagal menambahkan rule UFW.',
+      });
+    } finally {
+      setUfwBusy(false);
+    }
+  };
+
+  const handleDeleteUfwRule = async (index: number) => {
+    setUfwBusy(true);
+    setUfwMsg(null);
+    try {
+      const res = await api.deletePanelUfwRule(index);
+      syncUfwState(res.ufw);
+      setUfwMsg({ type: 'ok', text: res.message || `Rule #${index} berhasil dihapus.` });
+    } catch (err) {
+      setUfwMsg({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Gagal menghapus rule UFW.',
+      });
+    } finally {
+      setUfwBusy(false);
+    }
+  };
+
+  const handleToggleUfw = async (enable: boolean) => {
+    setUfwBusy(true);
+    setUfwMsg(null);
+    try {
+      const res = await api.togglePanelUfw(enable);
+      syncUfwState(res.ufw);
+      setUfwMsg({
+        type: 'ok',
+        text: enable
+          ? 'UFW diaktifkan (port SSH dan panel otomatis diizinkan).'
+          : 'UFW dinonaktifkan.',
+      });
+    } catch (err) {
+      setUfwMsg({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Gagal mengubah status UFW.',
+      });
+    } finally {
+      setUfwBusy(false);
+    }
+  };
 
   const handleSavePassword = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -464,6 +675,407 @@ export function SettingsPage({
           );
         })}
       </div>
+
+      {/* Port Panel & Firewall UFW (Otomatis + Kustom) */}
+      {panelSettings && (
+        <div className="rounded-2xl border border-slate-800/90 bg-[#0f172a] p-5">
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div className="flex items-center gap-2.5">
+              <div className="rounded-xl bg-sky-500/10 p-2 text-sky-400">
+                <Network className="h-4 w-4" />
+              </div>
+              <div>
+                <h3 className="text-sm font-semibold text-slate-100">
+                  Port Panel &amp; Firewall (UFW)
+                </h3>
+                <p className="text-[11px] text-slate-400">
+                  Ubah port/mode akses panel secara kustom dan kelola aturan UFW langsung dari
+                  dashboard.
+                </p>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              {panelSettings.ufw.available ? (
+                <span
+                  className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-[11px] font-semibold ${
+                    !panelSettings.ufw.canManage
+                      ? 'bg-slate-800 text-slate-300'
+                      : !panelSettings.ufw.active
+                        ? 'bg-slate-800 text-slate-300'
+                        : panelSettings.ufw.portAllowed
+                          ? 'bg-emerald-500/15 text-emerald-300'
+                          : 'bg-amber-500/15 text-amber-300'
+                  }`}
+                >
+                  <Flame className="h-3.5 w-3.5" />
+                  {!panelSettings.ufw.canManage
+                    ? 'UFW: Butuh root/sudo'
+                    : !panelSettings.ufw.active
+                      ? 'UFW: Nonaktif'
+                      : panelSettings.ufw.portAllowed
+                        ? `UFW: Port ${panelSettings.ufw.port} Terbuka`
+                        : `UFW: Port ${panelSettings.ufw.port} Belum Terbuka`}
+                </span>
+              ) : (
+                <span className="inline-flex items-center gap-1.5 rounded-full bg-slate-800 px-2.5 py-1 text-[11px] text-slate-400">
+                  <Flame className="h-3.5 w-3.5" />
+                  UFW tidak terpasang
+                </span>
+              )}
+              {panelSettings.ufw.available && panelSettings.ufw.canManage && (
+                <button
+                  type="button"
+                  onClick={() => void handleRefreshUfw()}
+                  disabled={ufwBusy}
+                  className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-800 px-2.5 py-1 text-[11px] text-slate-200 hover:bg-slate-700 disabled:opacity-50"
+                >
+                  <RefreshCw className={`h-3 w-3 ${ufwBusy ? 'animate-spin' : ''}`} />
+                  Refresh
+                </button>
+              )}
+            </div>
+          </div>
+
+          {/* Warning Banner when UFW is active and panel port is blocked */}
+          {panelSettings.ufw.available &&
+            panelSettings.ufw.canManage &&
+            panelSettings.ufw.active &&
+            !panelSettings.ufw.portAllowed &&
+            panelHostInput === '0.0.0.0' && (
+              <div className="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-500/35 bg-amber-500/10 p-3.5">
+                <div className="flex items-start gap-2.5">
+                  <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-400" />
+                  <div className="text-xs text-amber-100">
+                    Port <strong>{panelSettings.configuredPort}/tcp</strong> belum diizinkan di UFW.
+                    Akses dari luar mungkin terblokir hingga port ini dibuka.
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => void handleQuickOpenPanelPort()}
+                  disabled={ufwBusy}
+                  className="inline-flex shrink-0 items-center gap-1.5 rounded-lg bg-amber-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-amber-500 disabled:opacity-50"
+                >
+                  <Flame className="h-3.5 w-3.5" />
+                  {ufwBusy ? 'Membuka...' : `Buka Port ${panelSettings.configuredPort} di UFW`}
+                </button>
+              </div>
+            )}
+
+          {/* Active Access URL Preview */}
+          <div className="mt-4 rounded-lg border border-slate-800 bg-slate-950/70 p-3">
+            <div className="flex items-center justify-between gap-2">
+              <div className="min-w-0">
+                <div className="text-[10px] font-semibold uppercase tracking-wider text-slate-500">
+                  URL Akses Panel Aktif
+                </div>
+                <div className="mt-0.5 truncate font-mono text-xs text-cyan-300">
+                  {`${window.location.protocol}//${window.location.hostname}:${panelPortInput || panelSettings.configuredPort}${savedGateCode ? `/${savedGateCode}` : ''}`}
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  const u = `${window.location.protocol}//${window.location.hostname}:${panelPortInput || panelSettings.configuredPort}${savedGateCode ? `/${savedGateCode}` : ''}`;
+                  navigator.clipboard
+                    .writeText(u)
+                    .then(() => {
+                      setCopiedPanelUrl(true);
+                      setTimeout(() => setCopiedPanelUrl(false), 2000);
+                    })
+                    .catch(() => null);
+                }}
+                className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-slate-700 bg-slate-800 px-2.5 py-1.5 text-[11px] font-medium text-slate-200 hover:bg-slate-700"
+              >
+                {copiedPanelUrl ? (
+                  <>
+                    <Check className="h-3.5 w-3.5 text-emerald-400" />
+                    Tersalin
+                  </>
+                ) : (
+                  <>
+                    <Copy className="h-3.5 w-3.5" />
+                    Salin
+                  </>
+                )}
+              </button>
+            </div>
+          </div>
+
+          {/* Port & Bind Host Form */}
+          <form onSubmit={handleSavePanelNetwork} className="mt-4 space-y-3">
+            <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+              <div>
+                <label className="mb-1 block text-[11px] font-medium text-slate-300">
+                  Port Panel (1–65535)
+                </label>
+                <div className="flex items-center gap-2">
+                  <input
+                    type="number"
+                    min={1}
+                    max={65535}
+                    required
+                    value={panelPortInput}
+                    onChange={(e) => setPanelPortInput(e.target.value)}
+                    disabled={!panelSettings.envWritable || panelNetBusy}
+                    className="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 font-mono text-xs text-slate-100 outline-none focus:border-cyan-500 disabled:opacity-50"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => void handleSuggestFreePort()}
+                    disabled={!panelSettings.envWritable || panelNetBusy}
+                    title="Pilih port acak yang tersedia"
+                    className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-slate-700 bg-slate-800 px-3 py-2 text-xs font-medium text-slate-200 hover:bg-slate-700 disabled:opacity-40"
+                  >
+                    <RefreshCw className="h-3.5 w-3.5" />
+                    Port Acak
+                  </button>
+                </div>
+              </div>
+
+              <div>
+                <label className="mb-1 block text-[11px] font-medium text-slate-300">
+                  Mode Akses (Bind Host)
+                </label>
+                <select
+                  value={panelHostInput}
+                  onChange={(e) =>
+                    setPanelHostInput(e.target.value === '127.0.0.1' ? '127.0.0.1' : '0.0.0.0')
+                  }
+                  disabled={!panelSettings.envWritable || panelNetBusy}
+                  className="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-xs text-slate-100 outline-none focus:border-cyan-500 disabled:opacity-50"
+                >
+                  <option value="0.0.0.0">0.0.0.0 — Langsung via IP LAN / Publik / Tailscale</option>
+                  <option value="127.0.0.1">127.0.0.1 — Lokal / Reverse Proxy (Nginx/Apache)</option>
+                </select>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-5 text-xs text-slate-300">
+              <label className="inline-flex cursor-pointer items-center gap-2">
+                <input
+                  type="checkbox"
+                  checked={openUfwOnSave}
+                  onChange={(e) => setOpenUfwOnSave(e.target.checked)}
+                  disabled={panelHostInput !== '0.0.0.0' || !panelSettings.ufw.available}
+                  className="h-4 w-4 rounded border-slate-600 bg-slate-900 accent-cyan-500 disabled:opacity-40"
+                />
+                <span>Otomatis buka port baru di UFW</span>
+              </label>
+              <label className="inline-flex cursor-pointer items-center gap-2">
+                <input
+                  type="checkbox"
+                  checked={removeOldUfwOnSave}
+                  onChange={(e) => setRemoveOldUfwOnSave(e.target.checked)}
+                  disabled={!panelSettings.ufw.available || !panelSettings.ufw.active}
+                  className="h-4 w-4 rounded border-slate-600 bg-slate-900 accent-amber-500 disabled:opacity-40"
+                />
+                <span>Hapus rule UFW lama (berkomentar MyLight Panel)</span>
+              </label>
+            </div>
+
+            {!panelSettings.envWritable && (
+              <p className="text-[11px] text-amber-300/90">
+                File <code>{panelSettings.envFilePath}</code> tidak dapat ditulis oleh proses panel
+                saat ini. Ubah lewat root/SSH jika ingin mengganti port.
+              </p>
+            )}
+
+            {panelNetMsg && (
+              <div
+                className={`rounded-lg border px-3 py-2 text-xs ${
+                  panelNetMsg.type === 'ok'
+                    ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-200'
+                    : panelNetMsg.type === 'err'
+                      ? 'border-rose-500/30 bg-rose-500/10 text-rose-200'
+                      : 'border-cyan-500/30 bg-cyan-500/10 text-cyan-200'
+                }`}
+              >
+                <p>{panelNetMsg.text}</p>
+                {panelNetMsg.newUrl && (
+                  <a
+                    href={panelNetMsg.newUrl}
+                    className="mt-1.5 inline-flex items-center gap-1 font-mono text-xs font-semibold text-cyan-300 underline hover:text-cyan-200"
+                  >
+                    <ExternalLink className="h-3.5 w-3.5" />
+                    Buka {panelNetMsg.newUrl}
+                  </a>
+                )}
+              </div>
+            )}
+
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="submit"
+                disabled={!panelSettings.envWritable || panelNetBusy}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-sky-600 px-4 py-2 text-xs font-semibold text-white transition hover:bg-sky-500 disabled:opacity-50"
+              >
+                <Network className="h-3.5 w-3.5" />
+                {panelNetBusy
+                  ? 'Menyimpan...'
+                  : panelSettings.autoRestartSupported
+                    ? 'Simpan & Restart Panel'
+                    : 'Simpan Pengaturan Port'}
+              </button>
+
+              {panelSettings.ufw.available && panelSettings.ufw.canManage && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => setShowUfwRules((v) => !v)}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-800 px-3 py-2 text-xs font-medium text-slate-200 hover:bg-slate-700"
+                  >
+                    <Flame className="h-3.5 w-3.5 text-amber-400" />
+                    {showUfwRules ? 'Tutup Editor UFW' : `Kelola Rule UFW (${panelSettings.ufw.rules.length})`}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void handleToggleUfw(!panelSettings.ufw.active)}
+                    disabled={ufwBusy}
+                    className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-2 text-xs font-medium disabled:opacity-50 ${
+                      panelSettings.ufw.active
+                        ? 'border-rose-500/30 bg-rose-500/10 text-rose-300 hover:bg-rose-500/20'
+                        : 'border-emerald-500/30 bg-emerald-500/10 text-emerald-300 hover:bg-emerald-500/20'
+                    }`}
+                  >
+                    {panelSettings.ufw.active ? 'Nonaktifkan UFW' : 'Aktifkan UFW'}
+                  </button>
+                </>
+              )}
+            </div>
+          </form>
+
+          {ufwMsg && (
+            <p
+              className={`mt-3 rounded-lg border px-3 py-2 text-xs ${
+                ufwMsg.type === 'ok'
+                  ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-200'
+                  : 'border-rose-500/30 bg-rose-500/10 text-rose-200'
+              }`}
+            >
+              {ufwMsg.text}
+            </p>
+          )}
+
+          {/* Expandable UFW Rule Manager */}
+          {showUfwRules && panelSettings.ufw.available && panelSettings.ufw.canManage && (
+            <div className="mt-4 space-y-3 border-t border-slate-800 pt-4">
+              <form
+                onSubmit={handleAddUfwRule}
+                className="grid grid-cols-1 gap-2 rounded-xl border border-slate-800 bg-slate-950/60 p-3 sm:grid-cols-6"
+              >
+                <input
+                  type="text"
+                  required
+                  value={ufwPortInput}
+                  onChange={(e) => setUfwPortInput(e.target.value)}
+                  placeholder="Port (mis. 8080)"
+                  className="rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 font-mono text-xs text-slate-100 outline-none focus:border-cyan-500"
+                />
+                <select
+                  value={ufwProtoInput}
+                  onChange={(e) => setUfwProtoInput(e.target.value as 'tcp' | 'udp' | 'any')}
+                  className="rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-xs text-slate-100 outline-none focus:border-cyan-500"
+                >
+                  <option value="tcp">TCP</option>
+                  <option value="udp">UDP</option>
+                  <option value="any">TCP+UDP</option>
+                </select>
+                <select
+                  value={ufwActionInput}
+                  onChange={(e) => setUfwActionInput(e.target.value as 'allow' | 'deny')}
+                  className="rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-xs text-slate-100 outline-none focus:border-cyan-500"
+                >
+                  <option value="allow">ALLOW</option>
+                  <option value="deny">DENY</option>
+                </select>
+                <input
+                  type="text"
+                  value={ufwFromInput}
+                  onChange={(e) => setUfwFromInput(e.target.value)}
+                  placeholder="Dari IP (opsional)"
+                  className="rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 font-mono text-xs text-slate-100 outline-none focus:border-cyan-500"
+                />
+                <input
+                  type="text"
+                  value={ufwCommentInput}
+                  onChange={(e) => setUfwCommentInput(e.target.value)}
+                  placeholder="Komentar (opsional)"
+                  className="rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-xs text-slate-100 outline-none focus:border-cyan-500"
+                />
+                <button
+                  type="submit"
+                  disabled={ufwBusy || !ufwPortInput.trim()}
+                  className="inline-flex items-center justify-center gap-1 rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-500 disabled:opacity-50"
+                >
+                  <Plus className="h-3.5 w-3.5" />
+                  Tambah Rule
+                </button>
+              </form>
+
+              <p className="text-[11px] text-slate-400">
+                Perlindungan aktif: port SSH ({panelSettings.ufw.sshPort}) tidak dapat diblokir atau
+                dihapus secara tidak sengaja agar Anda tidak terkunci dari server.
+              </p>
+
+              <div className="max-h-72 overflow-auto rounded-xl border border-slate-800">
+                <table className="w-full text-left text-xs">
+                  <thead className="sticky top-0 bg-slate-900 text-[10px] uppercase tracking-wider text-slate-400">
+                    <tr>
+                      <th className="px-3 py-2">#</th>
+                      <th className="px-3 py-2">Tujuan</th>
+                      <th className="px-3 py-2">Aksi</th>
+                      <th className="px-3 py-2">Dari</th>
+                      <th className="px-3 py-2">Komentar</th>
+                      <th className="px-3 py-2 text-right">Hapus</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-800/80 bg-slate-950/50">
+                    {panelSettings.ufw.rules.length === 0 ? (
+                      <tr>
+                        <td colSpan={6} className="px-3 py-4 text-center text-slate-500">
+                          Belum ada rule UFW.
+                        </td>
+                      </tr>
+                    ) : (
+                      panelSettings.ufw.rules.map((r) => (
+                        <tr key={r.index} className="hover:bg-slate-900/50">
+                          <td className="px-3 py-2 font-mono text-slate-400">{r.index}</td>
+                          <td className="px-3 py-2 font-mono text-slate-100">{r.to}</td>
+                          <td className="px-3 py-2">
+                            <span
+                              className={`rounded px-1.5 py-0.5 text-[10px] font-semibold ${
+                                r.action.startsWith('ALLOW')
+                                  ? 'bg-emerald-500/15 text-emerald-300'
+                                  : 'bg-rose-500/15 text-rose-300'
+                              }`}
+                            >
+                              {r.action}
+                            </span>
+                          </td>
+                          <td className="px-3 py-2 font-mono text-slate-300">{r.from}</td>
+                          <td className="px-3 py-2 text-slate-400">{r.comment || '-'}</td>
+                          <td className="px-3 py-2 text-right">
+                            <button
+                              type="button"
+                              onClick={() => void handleDeleteUfwRule(r.index)}
+                              disabled={ufwBusy}
+                              className="inline-flex items-center gap-1 rounded border border-rose-500/30 bg-rose-500/10 px-2 py-1 text-[10px] text-rose-300 hover:bg-rose-500/20 disabled:opacity-40"
+                            >
+                              <Trash2 className="h-3 w-3" />
+                            </button>
+                          </td>
+                        </tr>
+                      ))
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
+        </div>
+      )}
 
       {/* Keamanan Login & Gerbang Akses */}
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">

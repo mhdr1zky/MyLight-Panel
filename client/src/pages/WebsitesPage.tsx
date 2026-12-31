@@ -1,10 +1,12 @@
 import { useCallback, useEffect, useState } from 'react';
 import {
+  ArrowUp,
   CheckCircle2,
   Code2,
   ExternalLink,
   FileText,
   FolderOpen,
+  FolderPlus,
   Globe,
   Plus,
   Power,
@@ -16,7 +18,7 @@ import {
 } from 'lucide-react';
 import { api } from '../api';
 import { ConfirmModal } from '../components/ConfirmModal';
-import type { NginxSiteSummary } from '../types';
+import type { FileEntry, NginxSiteSummary, WebRootCandidate } from '../types';
 
 interface WebsitesPageProps {
   deviceId: string;
@@ -46,11 +48,23 @@ export function WebsitesPage({ deviceId, deviceHost, onNotify, onOpenFolder }: W
   // Create modal
   const [createOpen, setCreateOpen] = useState(false);
   const [newName, setNewName] = useState('');
-  const [newMode, setNewMode] = useState<'proxy' | 'php' | 'static'>('proxy');
+  const [newMode, setNewMode] = useState<'proxy' | 'php' | 'static'>('static');
   const [newServerName, setNewServerName] = useState('_');
   const [newPort, setNewPort] = useState('80');
   const [newProxyPass, setNewProxyPass] = useState('http://127.0.0.1:8080');
   const [newRootPath, setNewRootPath] = useState('/var/www/html');
+  const [rootPathTouched, setRootPathTouched] = useState(false);
+  const [createRootDir, setCreateRootDir] = useState(true);
+  const [rootCandidates, setRootCandidates] = useState<WebRootCandidate[]>([]);
+
+  // Folder browser inside Create modal
+  const [pickerOpen, setPickerOpen] = useState(false);
+  const [pickerPath, setPickerPath] = useState('/var/www');
+  const [pickerParent, setPickerParent] = useState<string | null>('/');
+  const [pickerDirs, setPickerDirs] = useState<FileEntry[]>([]);
+  const [pickerLoading, setPickerLoading] = useState(false);
+  const [pickerError, setPickerError] = useState<string | null>(null);
+  const [newSubfolderName, setNewSubfolderName] = useState('');
 
   // Editor modal
   const [editingName, setEditingName] = useState<string | null>(null);
@@ -110,22 +124,86 @@ export function WebsitesPage({ deviceId, deviceHost, onNotify, onOpenFolder }: W
     }
   };
 
+  const loadPickerDir = useCallback(
+    async (targetPath: string) => {
+      setPickerLoading(true);
+      setPickerError(null);
+      try {
+        const res = await api.listFiles(deviceId, targetPath);
+        setPickerPath(res.path);
+        setPickerParent(res.parent);
+        setPickerDirs(
+          res.entries
+            .filter((entry) => entry.isDir)
+            .sort((a, b) => a.name.localeCompare(b.name))
+        );
+      } catch (err) {
+        setPickerError(err instanceof Error ? err.message : 'Gagal membuka folder');
+      } finally {
+        setPickerLoading(false);
+      }
+    },
+    [deviceId]
+  );
+
+  const openCreateModal = () => {
+    setRootPathTouched(false);
+    setCreateRootDir(true);
+    setPickerOpen(false);
+    setNewSubfolderName('');
+    setCreateOpen(true);
+    api
+      .listWebRootCandidates(deviceId)
+      .then((res) => setRootCandidates(res.candidates || []))
+      .catch(() => setRootCandidates([]));
+  };
+
+  const openFolderPicker = () => {
+    const startPath = newRootPath.trim().startsWith('/')
+      ? newRootPath.trim()
+      : '/var/www';
+    setPickerOpen(true);
+    void loadPickerDir(startPath);
+  };
+
+  const handleCreateSubfolder = async () => {
+    const clean = newSubfolderName.trim().replace(/^\/+|\/+$/g, '');
+    if (!clean) return;
+    const base = pickerPath.replace(/\/+$/, '') || '';
+    const target = `${base}/${clean}`;
+    try {
+      await api.mkdir(deviceId, target);
+      setNewSubfolderName('');
+      await loadPickerDir(target);
+      setNewRootPath(target);
+      setRootPathTouched(true);
+    } catch (err) {
+      setPickerError(err instanceof Error ? err.message : 'Gagal membuat folder');
+    }
+  };
+
   const handleCreate = async (e: React.FormEvent) => {
     e.preventDefault();
     setBusy(true);
     try {
+      const trimmedRoot = newRootPath.trim();
+      const effectiveRoot =
+        newMode === 'proxy' && !rootPathTouched ? '' : trimmedRoot;
       await api.createNginxSite(deviceId, {
         name: newName.trim(),
         mode: newMode,
         serverName: newServerName.trim() || '_',
         listenPort: Number(newPort) || 80,
         proxyPass: newMode === 'proxy' ? newProxyPass.trim() : undefined,
-        rootPath: newMode !== 'proxy' ? newRootPath.trim() : undefined,
+        rootPath: effectiveRoot || undefined,
+        createRootDir: effectiveRoot ? createRootDir : false,
         enabled: true,
       });
       onNotify('success', `Site "${newName.trim()}" dibuat & aktif`);
       setCreateOpen(false);
+      setPickerOpen(false);
       setNewName('');
+      setRootPathTouched(false);
       await loadSites();
     } catch (err) {
       onNotify('error', err instanceof Error ? err.message : 'Gagal membuat site');
@@ -247,7 +325,7 @@ export function WebsitesPage({ deviceId, deviceHost, onNotify, onOpenFolder }: W
             Reload
           </button>
           <button
-            onClick={() => setCreateOpen(true)}
+            onClick={openCreateModal}
             className="inline-flex items-center gap-1.5 rounded-lg bg-cyan-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-cyan-500"
           >
             <Plus className="h-3.5 w-3.5" />
@@ -412,7 +490,7 @@ export function WebsitesPage({ deviceId, deviceHost, onNotify, onOpenFolder }: W
       {/* Create Site Modal */}
       {createOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/80 p-4 backdrop-blur-sm">
-          <div className="w-full max-w-lg rounded-2xl border border-slate-700 bg-[#0f172a] shadow-2xl">
+          <div className="max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-2xl border border-slate-700 bg-[#0f172a] shadow-2xl">
             <div className="flex items-center justify-between border-b border-slate-800 px-5 py-4">
               <h3 className="text-sm font-semibold text-slate-100">Tambah Site Nginx Baru</h3>
               <button
@@ -429,7 +507,16 @@ export function WebsitesPage({ deviceId, deviceHost, onNotify, onOpenFolder }: W
                   <input
                     required
                     value={newName}
-                    onChange={(e) => setNewName(e.target.value)}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setNewName(val);
+                      if (!rootPathTouched) {
+                        const slug = val.trim().replace(/[^a-zA-Z0-9._-]/g, '');
+                        setNewRootPath(
+                          newMode === 'proxy' ? '' : slug ? `/var/www/${slug}` : '/var/www/html'
+                        );
+                      }
+                    }}
                     placeholder="misal: myapp"
                     className="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 font-mono text-xs text-slate-100 outline-none focus:border-cyan-500"
                   />
@@ -451,11 +538,19 @@ export function WebsitesPage({ deviceId, deviceHost, onNotify, onOpenFolder }: W
               <div>
                 <label className="mb-1 block text-xs font-medium text-slate-300">Tipe Site</label>
                 <div className="grid grid-cols-3 gap-2">
-                  {(['proxy', 'php', 'static'] as const).map((m) => (
+                  {(['static', 'php', 'proxy'] as const).map((m) => (
                     <button
                       key={m}
                       type="button"
-                      onClick={() => setNewMode(m)}
+                      onClick={() => {
+                        setNewMode(m);
+                        if (!rootPathTouched) {
+                          const slug = newName.trim().replace(/[^a-zA-Z0-9._-]/g, '');
+                          setNewRootPath(
+                            m === 'proxy' ? '' : slug ? `/var/www/${slug}` : '/var/www/html'
+                          );
+                        }
+                      }}
                       className={`rounded-lg border py-2 text-xs font-semibold uppercase transition ${
                         newMode === m
                           ? 'border-cyan-500 bg-cyan-500/15 text-cyan-300'
@@ -478,7 +573,7 @@ export function WebsitesPage({ deviceId, deviceHost, onNotify, onOpenFolder }: W
                 />
               </div>
 
-              {newMode === 'proxy' ? (
+              {newMode === 'proxy' && (
                 <div>
                   <label className="mb-1 block text-xs font-medium text-slate-300">
                     Target Proxy URL (proxy_pass)
@@ -491,20 +586,171 @@ export function WebsitesPage({ deviceId, deviceHost, onNotify, onOpenFolder }: W
                     className="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 font-mono text-xs text-slate-100 outline-none focus:border-cyan-500"
                   />
                 </div>
-              ) : (
-                <div>
-                  <label className="mb-1 block text-xs font-medium text-slate-300">
-                    Document Root Directory
-                  </label>
+              )}
+
+              <div>
+                <label className="mb-1 block text-xs font-medium text-slate-300">
+                  {newMode === 'proxy'
+                    ? 'Root Folder Proyek (Opsional)'
+                    : 'Root Folder Site (Document Root)'}
+                </label>
+                <div className="flex items-center gap-2">
                   <input
-                    required
+                    required={newMode !== 'proxy'}
                     value={newRootPath}
-                    onChange={(e) => setNewRootPath(e.target.value)}
+                    onChange={(e) => {
+                      setRootPathTouched(true);
+                      setNewRootPath(e.target.value);
+                    }}
                     placeholder="/var/www/myapp"
                     className="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 font-mono text-xs text-slate-100 outline-none focus:border-cyan-500"
                   />
+                  <button
+                    type="button"
+                    onClick={openFolderPicker}
+                    className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-800 px-3 py-2 text-xs font-medium text-slate-200 hover:bg-slate-700"
+                  >
+                    <FolderOpen className="h-3.5 w-3.5 text-cyan-400" />
+                    Pilih Folder
+                  </button>
                 </div>
-              )}
+
+                {/* Quick path presets & detected existing folders */}
+                <div className="mt-2 flex flex-wrap items-center gap-1.5">
+                  {(['/var/www', '/www/wwwroot'] as const).map((basePath) => {
+                    const slug = newName.trim().replace(/[^a-zA-Z0-9._-]/g, '');
+                    const fullPath = slug ? `${basePath}/${slug}` : basePath;
+                    return (
+                      <button
+                        key={basePath}
+                        type="button"
+                        onClick={() => {
+                          setRootPathTouched(true);
+                          setNewRootPath(fullPath);
+                        }}
+                        className="rounded border border-slate-700/80 bg-slate-900 px-2 py-0.5 font-mono text-[10px] text-slate-300 transition hover:border-cyan-500/50 hover:text-cyan-300"
+                      >
+                        {basePath}
+                      </button>
+                    );
+                  })}
+                  {rootCandidates
+                    .map((c) => c.sourcePath)
+                    .filter((p) => p && p !== '/var/www' && p !== '/www/wwwroot')
+                    .slice(0, 4)
+                    .map((existingPath) => (
+                      <button
+                        key={existingPath}
+                        type="button"
+                        onClick={() => {
+                          setRootPathTouched(true);
+                          setNewRootPath(existingPath);
+                        }}
+                        title="Gunakan folder yang sudah ada"
+                        className="rounded border border-cyan-500/25 bg-cyan-500/5 px-2 py-0.5 font-mono text-[10px] text-cyan-300 transition hover:border-cyan-500/60"
+                      >
+                        {existingPath}
+                      </button>
+                    ))}
+                </div>
+
+                <label className="mt-2 inline-flex cursor-pointer items-center gap-2 text-[11px] text-slate-300">
+                  <input
+                    type="checkbox"
+                    checked={createRootDir}
+                    onChange={(e) => setCreateRootDir(e.target.checked)}
+                    className="h-3.5 w-3.5 rounded border-slate-600 bg-slate-900 accent-cyan-500"
+                  />
+                  <span>Buat folder root otomatis di server jika belum ada</span>
+                </label>
+
+                {pickerOpen && (
+                  <div className="mt-2.5 rounded-xl border border-slate-700 bg-slate-950/90 p-3">
+                    <div className="flex items-center justify-between gap-2 pb-2">
+                      <div className="flex min-w-0 items-center gap-1.5">
+                        <button
+                          type="button"
+                          disabled={!pickerParent || pickerLoading}
+                          onClick={() => pickerParent && void loadPickerDir(pickerParent)}
+                          title="Naik satu folder"
+                          className="rounded border border-slate-700 bg-slate-800 p-1 text-slate-300 hover:bg-slate-700 disabled:opacity-40"
+                        >
+                          <ArrowUp className="h-3.5 w-3.5" />
+                        </button>
+                        <span className="truncate font-mono text-[11px] text-cyan-300">
+                          {pickerPath}
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setPickerOpen(false)}
+                        className="rounded p-1 text-slate-400 hover:bg-slate-800 hover:text-slate-100"
+                      >
+                        <X className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+
+                    {pickerError && (
+                      <p className="mb-2 rounded border border-rose-500/30 bg-rose-500/10 px-2 py-1 text-[11px] text-rose-200">
+                        {pickerError}
+                      </p>
+                    )}
+
+                    <div className="max-h-36 space-y-1 overflow-y-auto rounded-lg border border-slate-800 bg-slate-900/60 p-1.5">
+                      {pickerLoading ? (
+                        <div className="py-3 text-center text-[11px] text-slate-400">
+                          Memuat folder...
+                        </div>
+                      ) : pickerDirs.length === 0 ? (
+                        <div className="py-3 text-center text-[11px] text-slate-500">
+                          Tidak ada subfolder.
+                        </div>
+                      ) : (
+                        pickerDirs.map((dir) => (
+                          <button
+                            key={dir.path}
+                            type="button"
+                            onClick={() => void loadPickerDir(dir.path)}
+                            className="flex w-full items-center gap-2 rounded px-2 py-1 text-left font-mono text-[11px] text-slate-200 hover:bg-slate-800"
+                          >
+                            <FolderOpen className="h-3.5 w-3.5 shrink-0 text-amber-400" />
+                            <span className="truncate">{dir.name}</span>
+                          </button>
+                        ))
+                      )}
+                    </div>
+
+                    <div className="mt-2 flex flex-wrap items-center gap-2">
+                      <input
+                        value={newSubfolderName}
+                        onChange={(e) => setNewSubfolderName(e.target.value)}
+                        placeholder="Folder baru..."
+                        className="min-w-[120px] flex-1 rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 font-mono text-[11px] text-slate-100 outline-none focus:border-cyan-500"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => void handleCreateSubfolder()}
+                        disabled={!newSubfolderName.trim() || pickerLoading}
+                        className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-800 px-2.5 py-1.5 text-[11px] text-slate-200 hover:bg-slate-700 disabled:opacity-40"
+                      >
+                        <FolderPlus className="h-3.5 w-3.5 text-emerald-400" />
+                        Buat
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setRootPathTouched(true);
+                          setNewRootPath(pickerPath);
+                          setPickerOpen(false);
+                        }}
+                        className="rounded-lg bg-cyan-600 px-3 py-1.5 text-[11px] font-semibold text-white hover:bg-cyan-500"
+                      >
+                        Pilih Folder Ini
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
 
               <div className="flex justify-end gap-2 pt-2">
                 <button

@@ -22,6 +22,7 @@ import type {
   NetworkInsights,
   NginxSiteSummary,
   OpenPortItem,
+  PanelSettingsResponse,
   CasaOsConfig,
   DockerConfig,
   PluginHostPreflight,
@@ -36,6 +37,7 @@ import type {
   SystemMetrics,
   TestConnectionResponse,
   TunnelHelperStatus,
+  UfwStatusResponse,
   WebRootCandidate,
   WebStackConfig,
   WifiNetworkItem,
@@ -96,6 +98,62 @@ export const api = {
       '/api/auth/gate',
       { method: 'PUT', body: JSON.stringify(payload) }
     ),
+  // Panel Network (Port / Bind Host) & Local UFW Firewall
+  getPanelSettings: () => request<PanelSettingsResponse>('/api/panel/settings'),
+  suggestPanelPort: (host: '0.0.0.0' | '127.0.0.1' = '0.0.0.0') =>
+    request<{ port: number }>(`/api/panel/suggest-port?host=${encodeURIComponent(host)}`),
+  updatePanelNetwork: (payload: {
+    port: number;
+    host: '0.0.0.0' | '127.0.0.1';
+    openUfw?: boolean;
+    removeOldUfw?: boolean;
+    restartNow?: boolean;
+  }) =>
+    request<{
+      ok: true;
+      port: number;
+      host: string;
+      restarting: boolean;
+      autoRestartSupported: boolean;
+      ufwResult: { changed: boolean; skippedReason?: string; error?: string };
+      suggestedUrls: string[];
+      message: string;
+    }>('/api/panel/network', {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    }),
+  getPanelUfw: () => request<UfwStatusResponse>('/api/panel/ufw'),
+  allowPanelUfw: (payload?: {
+    port?: string;
+    proto?: 'tcp' | 'udp' | 'any';
+    from?: string;
+    comment?: string;
+  }) =>
+    request<{ ok: true; message: string; ufw: UfwStatusResponse }>('/api/panel/ufw/allow', {
+      method: 'POST',
+      body: JSON.stringify(payload || {}),
+    }),
+  denyPanelUfw: (payload: {
+    port: string;
+    proto?: 'tcp' | 'udp' | 'any';
+    from?: string;
+    comment?: string;
+    force?: boolean;
+  }) =>
+    request<{ ok: true; message: string; ufw: UfwStatusResponse }>('/api/panel/ufw/deny', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  deletePanelUfwRule: (num: number, force = false) =>
+    request<{ ok: true; message: string; ufw: UfwStatusResponse }>(
+      `/api/panel/ufw/rules/${num}${force ? '?force=true' : ''}`,
+      { method: 'DELETE' }
+    ),
+  togglePanelUfw: (enable: boolean) =>
+    request<{ ok: true; message: string; ufw: UfwStatusResponse }>('/api/panel/ufw/toggle', {
+      method: 'POST',
+      body: JSON.stringify({ enable }),
+    }),
   // System Updates (GitHub Releases)
   getUpdateStatus: () =>
     request<{
@@ -253,6 +311,7 @@ export const api = {
       serverName: string;
       listenPort: number;
       rootPath?: string;
+      createRootDir?: boolean;
       proxyPass?: string;
       enabled?: boolean;
     }

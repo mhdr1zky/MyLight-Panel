@@ -172,10 +172,39 @@ fi
 
 # 7. Wizard konfigurasi .env (hanya jika belum ada atau ingin diatur ulang)
 echo ">>> [5/6] Konfigurasi MyLight Panel..."
-PANEL_PORT="4100"
+pick_free_port() {
+  "$NODE_BIN" -e '
+    const net = require("net");
+    let tries = 0;
+    const tryNext = () => {
+      if (tries++ >= 30) {
+        const s = net.createServer();
+        s.listen(0, "0.0.0.0", () => { console.log(s.address().port); s.close(); });
+        return;
+      }
+      const p = 10000 + Math.floor(Math.random() * 40000);
+      const s = net.createServer();
+      s.once("error", tryNext);
+      s.listen(p, "0.0.0.0", () => { console.log(p); s.close(); });
+    };
+    tryNext();
+  ' 2>/dev/null || echo "4100"
+}
+
+gen_gate_code() {
+  "$NODE_BIN" -e '
+    const c = require("crypto");
+    const chars = "abcdefghijkmnopqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+    const b = c.randomBytes(10);
+    console.log(Array.from(b, (x) => chars[x % chars.length]).join(""));
+  ' 2>/dev/null || openssl rand -hex 5
+}
+
+PANEL_PORT=""
 PANEL_HOST="0.0.0.0"
 PANEL_USER="admin"
 PANEL_PASS=""
+PANEL_GATE=""
 CREATED_ENV=0
 
 if [ -f "${APP_DIR}/.env" ]; then
@@ -183,11 +212,22 @@ if [ -f "${APP_DIR}/.env" ]; then
   PANEL_PORT="$(grep -E '^PORT=' "${APP_DIR}/.env" | tail -n1 | cut -d'=' -f2- | tr -d '[:space:]"'"'" || echo "4100")"
   PANEL_HOST="$(grep -E '^HOST=' "${APP_DIR}/.env" | tail -n1 | cut -d'=' -f2- | tr -d '[:space:]"'"'" || echo "0.0.0.0")"
   PANEL_USER="$(grep -E '^MYLIGHT_USER=' "${APP_DIR}/.env" | tail -n1 | cut -d'=' -f2- | tr -d '[:space:]"'"'" || echo "admin")"
+  PANEL_GATE="$(grep -E '^MYLIGHT_GATE_CODE=' "${APP_DIR}/.env" | tail -n1 | cut -d'=' -f2- | tr -d '[:space:]"'"'" || true)"
+  if [ -z "$PANEL_PORT" ]; then PANEL_PORT="4100"; fi
 else
   CREATED_ENV=1
+  AUTO_PORT="$(pick_free_port)"
+  AUTO_GATE="$(gen_gate_code)"
   echo ""
-  echo "  --- Pengaturan Awal (tekan Enter untuk memakai nilai default) ---"
-  PANEL_PORT="$(ask "  1) Port dashboard [4100]: " "4100")"
+  echo "  --- Pengaturan Awal (tekan Enter untuk memakai nilai otomatis) ---"
+  while true; do
+    RAW_PORT="$(ask "  1) Port dashboard (otomatis: ${AUTO_PORT}) [${AUTO_PORT}]: " "$AUTO_PORT")"
+    if [[ "$RAW_PORT" =~ ^[0-9]+$ ]] && [ "$RAW_PORT" -ge 1 ] && [ "$RAW_PORT" -le 65535 ]; then
+      PANEL_PORT="$RAW_PORT"
+      break
+    fi
+    echo "     [!] Port harus berupa angka antara 1 sampai 65535."
+  done
   echo ""
   echo "  2) Mode akses:"
   echo "     [1] Langsung via IP LAN / IP Publik / Tailscale (http://IP:${PANEL_PORT})"
@@ -195,34 +235,62 @@ else
   ACCESS_MODE="$(ask "     Pilih (1/2) [1]: " "1")"
   if [ "$ACCESS_MODE" = "2" ]; then
     PANEL_HOST="127.0.0.1"
+    AUTO_UFW="0"
   else
     PANEL_HOST="0.0.0.0"
+    AUTO_UFW="1"
   fi
   echo ""
-  PANEL_USER="$(ask "  3) Username login dashboard [admin]: " "admin")"
+  while true; do
+    RAW_GATE="$(ask "  3) Kode gerbang akses rahasia (ketik 'off' untuk nonaktif) [${AUTO_GATE}]: " "$AUTO_GATE")"
+    CLEAN_GATE="$(echo "$RAW_GATE" | sed 's#^/*##; s#/*$##')"
+    if [ "$CLEAN_GATE" = "off" ] || [ "$CLEAN_GATE" = "none" ] || [ "$CLEAN_GATE" = "-" ]; then
+      PANEL_GATE=""
+      break
+    fi
+    if [[ "$CLEAN_GATE" =~ ^[a-zA-Z0-9_-]{3,48}$ ]]; then
+      case "$(echo "$CLEAN_GATE" | tr '[:upper:]' '[:lower:]')" in
+        api|ws|assets|static|favicon|robots|index|login|health)
+          echo "     [!] Kode '${CLEAN_GATE}' dicadangkan oleh sistem. Gunakan kode lain."
+          ;;
+        *)
+          PANEL_GATE="$CLEAN_GATE"
+          break
+          ;;
+      esac
+    else
+      echo "     [!] Kode gerbang harus 3-48 karakter (huruf, angka, '-' atau '_')."
+    fi
+  done
+  echo ""
+  PANEL_USER="$(ask "  4) Username login dashboard [admin]: " "admin")"
   DEFAULT_PASS="admin123"
-  PANEL_PASS="$(ask "  4) Password login [admin123]: " "$DEFAULT_PASS")"
+  PANEL_PASS="$(ask "  5) Password login [admin123]: " "$DEFAULT_PASS")"
   echo ""
   LOW_RAM_DEFAULT="n"
   if [ "$TOTAL_RAM_MB" -gt 0 ] && [ "$TOTAL_RAM_MB" -lt 2048 ]; then
     LOW_RAM_DEFAULT="y"
   fi
-  LOW_RAM="$(ask "  5) Aktifkan mode hemat RAM STB? (y/n) [${LOW_RAM_DEFAULT}]: " "$LOW_RAM_DEFAULT")"
+  LOW_RAM="$(ask "  6) Aktifkan mode hemat RAM STB? (y/n) [${LOW_RAM_DEFAULT}]: " "$LOW_RAM_DEFAULT")"
   METRICS_MS="2500"
   if [ "$LOW_RAM" = "y" ] || [ "$LOW_RAM" = "Y" ]; then
     METRICS_MS="5000"
   fi
 
-  cat > "${APP_DIR}/.env" <<EOF
-PORT=${PANEL_PORT}
-HOST=${PANEL_HOST}
-MYLIGHT_USER=${PANEL_USER}
-MYLIGHT_PASSWORD=${PANEL_PASS}
-METRICS_INTERVAL_MS=${METRICS_MS}
-DISABLE_DEPLOY_POLLER=0
-DISABLE_BACKUP_SCHEDULER=0
-DISABLE_WATCHDOG=0
-EOF
+  {
+    echo "PORT=${PANEL_PORT}"
+    echo "HOST=${PANEL_HOST}"
+    echo "MYLIGHT_USER=${PANEL_USER}"
+    echo "MYLIGHT_PASSWORD=${PANEL_PASS}"
+    if [ -n "$PANEL_GATE" ]; then
+      echo "MYLIGHT_GATE_CODE=${PANEL_GATE}"
+    fi
+    echo "MYLIGHT_AUTO_UFW=${AUTO_UFW}"
+    echo "METRICS_INTERVAL_MS=${METRICS_MS}"
+    echo "DISABLE_DEPLOY_POLLER=0"
+    echo "DISABLE_BACKUP_SCHEDULER=0"
+    echo "DISABLE_WATCHDOG=0"
+  } > "${APP_DIR}/.env"
   chmod 600 "${APP_DIR}/.env"
   echo "    [OK] Konfigurasi disimpan di ${APP_DIR}/.env"
 fi
@@ -260,10 +328,19 @@ systemctl enable "${SERVICE_NAME}"
 systemctl restart "${SERVICE_NAME}"
 
 # Buka port firewall UFW jika aktif & mode akses langsung
+UFW_NOTE=""
 if [ "$PANEL_HOST" = "0.0.0.0" ] && command -v ufw >/dev/null 2>&1; then
   if ufw status 2>/dev/null | grep -qi "Status: active"; then
-    echo ">>> Membuka port ${PANEL_PORT}/tcp di firewall UFW..."
-    ufw allow "${PANEL_PORT}/tcp" >/dev/null 2>&1 || true
+    if ! ufw status 2>/dev/null | grep -Eq "^${PANEL_PORT}(/tcp)?[[:space:]]+ALLOW"; then
+      echo ">>> Membuka port ${PANEL_PORT}/tcp di firewall UFW..."
+      if ufw allow "${PANEL_PORT}/tcp" comment 'MyLight Panel' >/dev/null 2>&1; then
+        UFW_NOTE="Port ${PANEL_PORT}/tcp telah dibuka otomatis di UFW."
+      else
+        UFW_NOTE="Gagal membuka port ${PANEL_PORT}/tcp di UFW. Buka manual: sudo ufw allow ${PANEL_PORT}/tcp"
+      fi
+    else
+      UFW_NOTE="Port ${PANEL_PORT}/tcp sudah terbuka di UFW."
+    fi
   fi
 fi
 
@@ -273,6 +350,10 @@ TS_IP=""
 if command -v tailscale >/dev/null 2>&1; then
   TS_IP="$(tailscale ip -4 2>/dev/null | head -n1 || true)"
 fi
+GATE_SUFFIX=""
+if [ -n "$PANEL_GATE" ]; then
+  GATE_SUFFIX="/${PANEL_GATE}"
+fi
 
 echo ""
 echo "================================================================"
@@ -281,15 +362,21 @@ echo "================================================================"
 echo ""
 if [ "$PANEL_HOST" = "0.0.0.0" ]; then
   if [ -n "$LOCAL_IP" ]; then
-    echo "  Buka di browser : http://${LOCAL_IP}:${PANEL_PORT}"
+    echo "  Buka di browser : http://${LOCAL_IP}:${PANEL_PORT}${GATE_SUFFIX}"
   fi
   if [ -n "$TS_IP" ]; then
-    echo "  Via Tailscale   : http://${TS_IP}:${PANEL_PORT}"
+    echo "  Via Tailscale   : http://${TS_IP}:${PANEL_PORT}${GATE_SUFFIX}"
   fi
 else
-  echo "  Berjalan lokal  : http://127.0.0.1:${PANEL_PORT}"
+  echo "  Berjalan lokal  : http://127.0.0.1:${PANEL_PORT}${GATE_SUFFIX}"
   echo "  (Hubungkan dengan Nginx Reverse Proxy / Tailscale Serve)"
   echo "  Contoh Nginx    : ${APP_DIR}/deploy/nginx-reverse-proxy.conf.example"
+fi
+if [ -n "$PANEL_GATE" ]; then
+  echo "  Gerbang Akses   : /${PANEL_GATE}"
+fi
+if [ -n "$UFW_NOTE" ]; then
+  echo "  Firewall UFW    : ${UFW_NOTE}"
 fi
 echo "  Username        : ${PANEL_USER}"
 if [ "$CREATED_ENV" -eq 1 ]; then

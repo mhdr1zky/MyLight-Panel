@@ -783,3 +783,42 @@ export interface PluginItem {
     | null;
   probeError: string | null;
 }
+
+export interface UfwRuleItem {
+  index: number;
+  to: string;
+  action: string;
+  from: string;
+  v6: boolean;
+  comment: string;
+  raw: string;
+}
+
+export interface UfwStatusResponse {
+  available: boolean;
+  active: boolean;
+  canManage: boolean;
+  isRoot: boolean;
+  port: number;
+  portAllowed: boolean;
+  sshPort: number;
+  rules: UfwRuleItem[];
+  raw: string;
+  error: string | null;
+}
+
+export interface PanelSettingsResponse {
+  port: number;
+  configuredPort: number;
+  host: string;
+  configuredHost: string;
+  pendingRestart: boolean;
+  envFilePath: string;
+  envWritable: boolean;
+  autoRestartSupported: boolean;
+  gateEnabled: boolean;
+  gateCode: string;
+  localIps: string[];
+  suggestedUrls: string[];
+  ufw: UfwStatusResponse;
+}

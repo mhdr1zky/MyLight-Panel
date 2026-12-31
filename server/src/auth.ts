@@ -165,6 +165,37 @@ export function isGateEnabled(): boolean {
   return Boolean(getActiveGateCode());
 }
 
+export function generateRandomGateCode(length = 10): string {
+  const chars = 'abcdefghijkmnopqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+  const bytes = crypto.randomBytes(length);
+  let out = '';
+  for (let i = 0; i < length; i++) {
+    out += chars[bytes[i] % chars.length];
+  }
+  return out;
+}
+
+export function ensureAutoGateIfEnabled(): { created: boolean; gateCode: string } {
+  const existing = getActiveGateCode();
+  if (existing) {
+    return { created: false, gateCode: existing };
+  }
+  const cfg = loadAuthConfig();
+  if (cfg.gateEnabled === false) {
+    return { created: false, gateCode: '' };
+  }
+  if (process.env.MYLIGHT_AUTO_GATE !== '1') {
+    return { created: false, gateCode: '' };
+  }
+  const generated = generateRandomGateCode(10);
+  saveAuthConfig({
+    ...cfg,
+    gateEnabled: true,
+    gateCode: generated,
+  });
+  return { created: true, gateCode: generated };
+}
+
 export function validateGateCode(raw: string): { ok: true; code: string } | { ok: false; error: string } {
   const cleaned = raw.trim().replace(/^\/+|\/+$/g, '');
   if (!GATE_CODE_REGEX.test(cleaned)) {

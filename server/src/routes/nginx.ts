@@ -141,10 +141,13 @@ function buildNginxConfig(opts: {
     if (!/^https?:\/\/[^\s;]+$/i.test(proxyUrl)) {
       throw new Error('URL proxy_pass tidak valid (harus diawali http:// atau https://)');
     }
+    const rootComment = opts.rootPath?.trim()
+      ? `    # project_root ${assertSafeUnixPath(opts.rootPath.trim())}\n`
+      : '';
     return `server {
     listen ${port};
     server_name ${safeServerName};
-
+${rootComment}
     access_log /var/log/nginx/${opts.name}_access.log;
     error_log /var/log/nginx/${opts.name}_error.log;
 
@@ -344,6 +347,12 @@ router.post('/:id/nginx/sites', async (req, res) => {
     }
     const listenPort = Number(req.body?.listenPort) || 80;
     const enabled = req.body?.enabled !== false;
+    const rawRootPath = req.body?.rootPath ? String(req.body.rootPath).trim() : '';
+    const createRootDir = req.body?.createRootDir !== false;
+    const resolvedRootPath =
+      rawRootPath || (mode !== 'proxy' ? `/var/www/${name}` : '');
+    const safeRootPath = resolvedRootPath ? assertSafeUnixPath(resolvedRootPath) : '';
+
     const content =
       typeof req.body?.content === 'string' && req.body.content.trim().length > 0
         ? req.body.content
@@ -352,7 +361,7 @@ router.post('/:id/nginx/sites', async (req, res) => {
             mode,
             serverName,
             listenPort,
-            rootPath: req.body?.rootPath ? String(req.body.rootPath) : undefined,
+            rootPath: safeRootPath || undefined,
             proxyPass: req.body?.proxyPass ? String(req.body.proxyPass) : undefined,
           });
 
@@ -365,6 +374,21 @@ router.post('/:id/nginx/sites', async (req, res) => {
     if (existsCheck.stdout.trim() === 'EXISTS') {
       res.status(409).json({ error: `Site "${name}" sudah ada` });
       return;
+    }
+
+    if (safeRootPath && createRootDir) {
+      const qRoot = shellQuote(safeRootPath);
+      const mkdirRes = await sshPool.exec(
+        req.params.id,
+        `if [ ! -d ${qRoot} ]; then mkdir -p ${qRoot} && (chown www-data:www-data ${qRoot} 2>/dev/null || true); fi`,
+        10000
+      );
+      if (mkdirRes.code !== 0) {
+        res.status(400).json({
+          error: `Gagal membuat folder root "${safeRootPath}": ${(mkdirRes.stderr || mkdirRes.stdout).trim()}`,
+        });
+        return;
+      }
     }
 
     await writeFileViaSsh(req.params.id, availPath, content);

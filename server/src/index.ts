@@ -5,6 +5,8 @@ import http from 'http';
 import path from 'path';
 import {
   authRouter,
+  ensureAutoGateIfEnabled,
+  getActiveGateCode,
   handleGateEntry,
   isAuthEnabled,
   isGateEnabled,
@@ -24,6 +26,7 @@ import fleetRouter from './routes/fleet';
 import healthRouter from './routes/health';
 import networkStorageRouter from './routes/networkStorage';
 import nginxRouter from './routes/nginx';
+import panelSettingsRouter from './routes/panelSettings';
 import pluginsRouter from './routes/plugins';
 import securityRouter from './routes/security';
 import storageRouter from './routes/storage';
@@ -36,6 +39,11 @@ import { sshPool } from './ssh/sshPool';
 import { deviceStore } from './store/deviceStore';
 import { startUpdateChecker } from './updater';
 import { getLocalServerInfo, registerLocalDevice } from './utils/localServer';
+import {
+  ensurePanelPortOpenInUfw,
+  getSuggestedPanelUrls,
+  getUfwStatus,
+} from './utils/panelSettings';
 import { attachWebSocketServer } from './ws/wsServer';
 
 const PORT = Number(process.env.PORT) || 4100;
@@ -109,6 +117,7 @@ app.use('/api/devices', requireAuth, securityRouter);
 app.use('/api/fleet', requireAuth, fleetRouter);
 app.use('/api/config', requireAuth, exportImportRouter);
 app.use('/api/updates', requireAuth, updatesRouter);
+app.use('/api/panel', requireAuth, panelSettingsRouter);
 
 const clientDistPath = path.resolve(__dirname, '..', '..', 'client', 'dist');
 if (fs.existsSync(clientDistPath)) {
@@ -125,7 +134,16 @@ const server = http.createServer(app);
 attachWebSocketServer(server);
 
 server.listen(PORT, HOST, () => {
+  const autoGate = ensureAutoGateIfEnabled();
+  const activeGate = getActiveGateCode();
+  const urls = getSuggestedPanelUrls(PORT, HOST, activeGate);
   console.log(`[MyLight Panel] Listening on http://${HOST}:${PORT}`);
+  if (autoGate.created) {
+    console.log(`[MyLight Panel] Auto-generated security gate code: /${autoGate.gateCode}`);
+  }
+  if (urls.length > 0) {
+    console.log(`[MyLight Panel] Access URL: ${urls.join(' | ')}`);
+  }
   if (isAuthEnabled()) {
     console.log('[MyLight Panel] Dashboard login auth: ENABLED');
     if (isUsingDefaultPassword()) {
@@ -136,7 +154,31 @@ server.listen(PORT, HOST, () => {
     }
   }
   if (isGateEnabled()) {
-    console.log('[MyLight Panel] Security access gate: ENABLED');
+    console.log(`[MyLight Panel] Security access gate: ENABLED (/${activeGate})`);
+  }
+  if (!isLoopbackHost(HOST) && process.platform === 'linux') {
+    const autoUfw = process.env.MYLIGHT_AUTO_UFW === '1';
+    if (autoUfw) {
+      ensurePanelPortOpenInUfw(PORT, 'MyLight Panel')
+        .then((ufwRes) => {
+          if (ufwRes.changed) {
+            console.log(`[MyLight Panel] UFW: port ${PORT}/tcp dibuka otomatis.`);
+          } else if (ufwRes.error) {
+            console.warn(`[MyLight Panel] UFW auto-open gagal: ${ufwRes.error}`);
+          }
+        })
+        .catch(() => null);
+    } else {
+      getUfwStatus(PORT)
+        .then((ufw) => {
+          if (ufw.available && ufw.active && !ufw.portAllowed) {
+            console.warn(
+              `[MyLight Panel] WARNING: UFW aktif dan port ${PORT}/tcp belum dibuka. Buka melalui menu Settings -> Port & Firewall (UFW) atau jalankan: sudo ufw allow ${PORT}/tcp`
+            );
+          }
+        })
+        .catch(() => null);
+    }
   }
   if (process.env.DISABLE_DEPLOY_POLLER !== '1') {
     startDeployPoller();
