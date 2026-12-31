@@ -1540,65 +1540,142 @@ export function PluginsPage({ deviceId, onNotify }: PluginsPageProps) {
                 </div>
               </div>
 
-              {/* Add share form */}
-              <div className="space-y-2.5 rounded-xl border border-slate-800 bg-slate-950/70 p-3">
-                <div className="font-semibold text-slate-200">Tambah / Update Folder Share</div>
-                <div className="grid gap-2 sm:grid-cols-2">
-                  <input
-                    type="text"
-                    value={shareName}
-                    onChange={(e) => setShareName(e.target.value)}
-                    placeholder="Nama share (mis: nas-usb)"
-                    className="rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs text-slate-100 outline-none focus:border-cyan-500"
-                  />
-                  <input
-                    type="text"
-                    value={sharePath}
-                    onChange={(e) => setSharePath(e.target.value)}
-                    placeholder="Path folder (mis: /mnt/usb/share)"
-                    className="rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs text-slate-100 outline-none focus:border-cyan-500"
-                  />
-                </div>
-                <input
-                  type="text"
-                  value={shareComment}
-                  onChange={(e) => setShareComment(e.target.value)}
-                  placeholder="Keterangan (opsional)"
-                  className="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs text-slate-100 outline-none focus:border-cyan-500"
-                />
+              {/* Add share form - beginner friendly */}
+              <div className="space-y-3 rounded-xl border border-slate-800 bg-slate-950/70 p-3.5">
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex flex-wrap items-center gap-4 text-[11px] text-slate-300">
-                    <label className="inline-flex cursor-pointer items-center gap-1.5">
-                      <input
-                        type="checkbox"
-                        checked={shareReadOnly}
-                        onChange={(e) => setShareReadOnly(e.target.checked)}
-                      />
-                      Read-only
-                    </label>
-                    <label className="inline-flex cursor-pointer items-center gap-1.5">
-                      <input
-                        type="checkbox"
-                        checked={shareGuestOk}
-                        onChange={(e) => setShareGuestOk(e.target.checked)}
-                      />
-                      Guest OK (tanpa login)
-                    </label>
+                  <div>
+                    <div className="font-semibold text-slate-100">Buat Folder Share Baru</div>
+                    <div className="text-[10px] text-slate-400">
+                      Isi 3 langkah sederhana atau klik contoh nyata di samping.
+                    </div>
                   </div>
-                  <button
-                    onClick={() => void handleSaveShare()}
-                    disabled={sambaBusy}
-                    className="inline-flex items-center gap-1.5 rounded-lg bg-cyan-600 px-3 py-1.5 text-[11px] font-semibold text-white hover:bg-cyan-500 disabled:opacity-60"
-                  >
-                    {sambaBusy && <RefreshCw className="h-3 w-3 animate-spin" />}
-                    Simpan Share
-                  </button>
+                  <div className="flex flex-wrap gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShareName('share-usb');
+                        setSharePath('/mnt/usb/share');
+                        setShareComment('Folder bersama USB untuk HP & PC');
+                        setShareReadOnly(false);
+                        setShareGuestOk(true);
+                      }}
+                      className="rounded-lg border border-cyan-500/30 bg-cyan-500/10 px-2 py-1 text-[10px] font-semibold text-cyan-200 hover:bg-cyan-500/20"
+                    >
+                      Contoh: Flashdisk USB
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShareName('dokumen');
+                        setSharePath('/srv/samba/dokumen');
+                        setShareComment('Folder dokumen bersama di STB');
+                        setShareReadOnly(false);
+                        setShareGuestOk(true);
+                      }}
+                      className="rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-2 py-1 text-[10px] font-semibold text-emerald-200 hover:bg-emerald-500/20"
+                    >
+                      Contoh: Folder Dokumen
+                    </button>
+                  </div>
                 </div>
+
+                <div className="grid gap-2.5 sm:grid-cols-2">
+                  <label className="space-y-1">
+                    <span className="block text-[10px] font-medium text-slate-300">
+                      1. Nama yang tampil di HP / PC (tanpa spasi)
+                    </span>
+                    <input
+                      type="text"
+                      value={shareName}
+                      onChange={(e) => setShareName(e.target.value)}
+                      placeholder="contoh: share-usb"
+                      className="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs text-slate-100 outline-none focus:border-cyan-500"
+                    />
+                  </label>
+                  <label className="space-y-1">
+                    <span className="block text-[10px] font-medium text-slate-300">
+                      2. Lokasi folder di STB (dibuat otomatis jika belum ada)
+                    </span>
+                    <input
+                      type="text"
+                      value={sharePath}
+                      onChange={(e) => setSharePath(e.target.value)}
+                      placeholder="contoh: /mnt/usb/share"
+                      className="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs text-slate-100 outline-none focus:border-cyan-500"
+                    />
+                  </label>
+                </div>
+
+                <label className="block space-y-1">
+                  <span className="block text-[10px] font-medium text-slate-300">
+                    Catatan singkat (opsional)
+                  </span>
+                  <input
+                    type="text"
+                    value={shareComment}
+                    onChange={(e) => setShareComment(e.target.value)}
+                    placeholder="contoh: Folder foto & file keluarga"
+                    className="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs text-slate-100 outline-none focus:border-cyan-500"
+                  />
+                </label>
+
+                <div className="space-y-2">
+                  <div className="text-[10px] font-medium text-slate-300">
+                    3. Izin &amp; Keamanan Akses
+                  </div>
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center gap-4 text-[11px] text-slate-300">
+                      <label className="inline-flex cursor-pointer items-center gap-1.5">
+                        <input
+                          type="checkbox"
+                          checked={shareReadOnly}
+                          onChange={(e) => setShareReadOnly(e.target.checked)}
+                        />
+                        Hanya lihat (tidak bisa hapus/simpan)
+                      </label>
+                      <label className="inline-flex cursor-pointer items-center gap-1.5">
+                        <input
+                          type="checkbox"
+                          checked={shareGuestOk}
+                          onChange={(e) => setShareGuestOk(e.target.checked)}
+                        />
+                        Tanpa password (semua perangkat di WiFi/LAN)
+                      </label>
+                    </div>
+                    <button
+                      onClick={() => void handleSaveShare()}
+                      disabled={sambaBusy}
+                      className="inline-flex items-center gap-1.5 rounded-lg bg-cyan-600 px-3.5 py-1.5 text-[11px] font-semibold text-white hover:bg-cyan-500 disabled:opacity-60"
+                    >
+                      {sambaBusy && <RefreshCw className="h-3 w-3 animate-spin" />}
+                      Simpan Share
+                    </button>
+                  </div>
+                </div>
+
+                {shareName.trim() && (
+                  <div className="rounded-lg border border-emerald-500/20 bg-emerald-500/5 px-2.5 py-2 text-[10px] text-emerald-200">
+                    Preview alamat akses:{' '}
+                    <code className="font-mono font-semibold text-emerald-300">
+                      \\&lt;IP_STB&gt;\{shareName.trim()}
+                    </code>{' '}
+                    (Windows) ·{' '}
+                    <code className="font-mono font-semibold text-emerald-300">
+                      smb://&lt;IP_STB&gt;/{shareName.trim()}
+                    </code>{' '}
+                    (Linux/Android)
+                  </div>
+                )}
               </div>
 
               {/* Add/update Samba user */}
               <div className="space-y-2.5 rounded-xl border border-slate-800 bg-slate-950/70 p-3">
-                <div className="font-semibold text-slate-200">Tambah / Ubah Password User Samba</div>
+                <div>
+                  <div className="font-semibold text-slate-200">Akun Login Samba (Opsional)</div>
+                  <div className="text-[10px] text-slate-400">
+                    Lewati bagian ini jika Anda mencentang <strong>Tanpa password</strong> di atas.
+                  </div>
+                </div>
                 <div className="grid gap-2 sm:grid-cols-2">
                   <input
                     type="text"

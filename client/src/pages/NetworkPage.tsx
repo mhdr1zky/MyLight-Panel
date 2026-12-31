@@ -60,7 +60,11 @@ const CLEANUP_ITEMS: Array<{
 export function NetworkPage({ deviceId, onNotify }: NetworkPageProps) {
   const [insights, setInsights] = useState<NetworkInsights | null>(null);
   const [storage, setStorage] = useState<StorageAnalysis | null>(null);
-  const [loading, setLoading] = useState(true);
+  const [vnEnabled, setVnEnabled] = useState(false);
+  const [tsEnabled, setTsEnabled] = useState(false);
+  const [emmcEnabled, setEmmcEnabled] = useState(false);
+  const [netLoading, setNetLoading] = useState(false);
+  const [emmcLoading, setEmmcLoading] = useState(false);
   const [selectedIface, setSelectedIface] = useState('eth0');
   const [vnMode, setVnMode] = useState<'day' | 'month'>('day');
   const [cleanupOutput, setCleanupOutput] = useState<string | null>(null);
@@ -70,15 +74,11 @@ export function NetworkPage({ deviceId, onNotify }: NetworkPageProps) {
   } | null>(null);
   const [cleanupBusy, setCleanupBusy] = useState(false);
 
-  const loadAll = useCallback(async () => {
-    setLoading(true);
+  const loadInsights = useCallback(async () => {
+    setNetLoading(true);
     try {
-      const [netRes, storRes] = await Promise.all([
-        api.getNetworkInsights(deviceId),
-        api.analyzeStorage(deviceId),
-      ]);
+      const netRes = await api.getNetworkInsights(deviceId);
       setInsights(netRes);
-      setStorage(storRes);
       const firstIface = netRes.vnstat?.interfaces?.[0]?.name;
       if (firstIface) {
         setSelectedIface((cur) =>
@@ -86,15 +86,44 @@ export function NetworkPage({ deviceId, onNotify }: NetworkPageProps) {
         );
       }
     } catch (err) {
-      onNotify('error', err instanceof Error ? err.message : 'Gagal memuat data jaringan & storage');
+      onNotify('error', err instanceof Error ? err.message : 'Gagal memuat data jaringan');
     } finally {
-      setLoading(false);
+      setNetLoading(false);
     }
   }, [deviceId, onNotify]);
 
+  const loadStorage = useCallback(async () => {
+    setEmmcLoading(true);
+    try {
+      const storRes = await api.analyzeStorage(deviceId);
+      setStorage(storRes);
+    } catch (err) {
+      onNotify('error', err instanceof Error ? err.message : 'Gagal menganalisis folder eMMC');
+    } finally {
+      setEmmcLoading(false);
+    }
+  }, [deviceId, onNotify]);
+
+  const loadAll = useCallback(async () => {
+    const tasks: Promise<void>[] = [];
+    if (vnEnabled || tsEnabled) tasks.push(loadInsights());
+    if (emmcEnabled) tasks.push(loadStorage());
+    await Promise.all(tasks);
+  }, [vnEnabled, tsEnabled, emmcEnabled, loadInsights, loadStorage]);
+
   useEffect(() => {
-    void loadAll();
-  }, [loadAll]);
+    if (vnEnabled || tsEnabled) {
+      if (!insights) void loadInsights();
+    }
+  }, [vnEnabled, tsEnabled, insights, loadInsights]);
+
+  useEffect(() => {
+    if (emmcEnabled && !storage) {
+      void loadStorage();
+    }
+  }, [emmcEnabled, storage, loadStorage]);
+
+  const loading = netLoading || emmcLoading;
 
   const activeVnIface = insights?.vnstat?.interfaces?.find((i) => i.name === selectedIface);
 
@@ -121,8 +150,10 @@ export function NetworkPage({ deviceId, onNotify }: NetworkPageProps) {
       const res = await api.runCleanup(deviceId, action);
       setCleanupOutput(`[${label}]\n${res.output}`);
       onNotify(res.ok ? 'success' : 'error', `${label} selesai`);
-      const updated = await api.analyzeStorage(deviceId);
-      setStorage(updated);
+      if (emmcEnabled) {
+        const updated = await api.analyzeStorage(deviceId);
+        setStorage(updated);
+      }
     } catch (err) {
       onNotify('error', err instanceof Error ? err.message : 'Gagal cleanup');
     } finally {
@@ -174,43 +205,67 @@ export function NetworkPage({ deviceId, onNotify }: NetworkPageProps) {
             </div>
 
             <div className="flex items-center gap-2">
-              {insights?.vnstat && (
-                <select
-                  value={selectedIface}
-                  onChange={(e) => setSelectedIface(e.target.value)}
-                  className="rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1 font-mono text-xs text-slate-200 outline-none"
-                >
-                  {insights.vnstat.interfaces.map((i) => (
-                    <option key={i.name} value={i.name}>
-                      {i.name}
-                    </option>
-                  ))}
-                </select>
+              {vnEnabled && insights?.vnstat && (
+                <>
+                  <select
+                    value={selectedIface}
+                    onChange={(e) => setSelectedIface(e.target.value)}
+                    className="rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1 font-mono text-xs text-slate-200 outline-none"
+                  >
+                    {insights.vnstat.interfaces.map((i) => (
+                      <option key={i.name} value={i.name}>
+                        {i.name}
+                      </option>
+                    ))}
+                  </select>
+                  <div className="flex rounded-lg border border-slate-700 bg-slate-900 p-0.5 text-xs">
+                    <button
+                      onClick={() => setVnMode('day')}
+                      className={`rounded-md px-2.5 py-1 font-medium ${
+                        vnMode === 'day' ? 'bg-cyan-600 text-white' : 'text-slate-400'
+                      }`}
+                    >
+                      Harian
+                    </button>
+                    <button
+                      onClick={() => setVnMode('month')}
+                      className={`rounded-md px-2.5 py-1 font-medium ${
+                        vnMode === 'month' ? 'bg-cyan-600 text-white' : 'text-slate-400'
+                      }`}
+                    >
+                      Bulanan
+                    </button>
+                  </div>
+                </>
               )}
-              <div className="flex rounded-lg border border-slate-700 bg-slate-900 p-0.5 text-xs">
-                <button
-                  onClick={() => setVnMode('day')}
-                  className={`rounded-md px-2.5 py-1 font-medium ${
-                    vnMode === 'day' ? 'bg-cyan-600 text-white' : 'text-slate-400'
-                  }`}
-                >
-                  Harian
-                </button>
-                <button
-                  onClick={() => setVnMode('month')}
-                  className={`rounded-md px-2.5 py-1 font-medium ${
-                    vnMode === 'month' ? 'bg-cyan-600 text-white' : 'text-slate-400'
-                  }`}
-                >
-                  Bulanan
-                </button>
-              </div>
+              <button
+                onClick={() => setVnEnabled((v) => !v)}
+                className={`rounded-lg border px-2.5 py-1 text-[11px] font-semibold transition ${
+                  vnEnabled
+                    ? 'border-amber-500/40 bg-amber-500/10 text-amber-200 hover:bg-amber-500/20'
+                    : 'border-cyan-500/40 bg-cyan-500/10 text-cyan-200 hover:bg-cyan-500/20'
+                }`}
+              >
+                {vnEnabled ? 'Nonaktifkan' : 'Aktifkan'}
+              </button>
             </div>
           </div>
 
-          {!insights?.vnstat ? (
+          {!vnEnabled ? (
+            <div className="py-10 text-center text-xs text-slate-400">
+              Bandwidth vnStat nonaktif secara default agar tidak membebani STB.
+              <div className="mt-2">
+                <button
+                  onClick={() => setVnEnabled(true)}
+                  className="rounded-lg bg-cyan-600 px-3 py-1.5 text-[11px] font-semibold text-white hover:bg-cyan-500"
+                >
+                  Aktifkan &amp; Tampilkan vnStat
+                </button>
+              </div>
+            </div>
+          ) : !insights?.vnstat ? (
             <div className="py-12 text-center text-xs text-slate-500">
-              {loading ? 'Memuat vnStat...' : 'Data vnStat tidak tersedia di perangkat ini.'}
+              {netLoading ? 'Memuat vnStat...' : 'Data vnStat tidak tersedia di perangkat ini.'}
             </div>
           ) : (
             <div className="h-60">
@@ -236,21 +291,45 @@ export function NetworkPage({ deviceId, onNotify }: NetworkPageProps) {
         </div>
 
         <div className="rounded-2xl border border-slate-800/90 bg-[#0f172a]/90 p-5 xl:col-span-5">
-          <div className="mb-4 flex items-center justify-between">
+          <div className="mb-4 flex items-center justify-between gap-2">
             <div className="flex items-center gap-2">
               <Shield className="h-4 w-4 text-cyan-400" />
               <h3 className="text-sm font-semibold text-slate-100">Tailscale Mesh</h3>
             </div>
-            {insights?.tailscale && (
-              <span className="rounded-full bg-emerald-500/15 px-2 py-0.5 text-[10px] font-semibold text-emerald-300">
-                {insights.tailscale.backendState}
-              </span>
-            )}
+            <div className="flex items-center gap-2">
+              {tsEnabled && insights?.tailscale && (
+                <span className="rounded-full bg-emerald-500/15 px-2 py-0.5 text-[10px] font-semibold text-emerald-300">
+                  {insights.tailscale.backendState}
+                </span>
+              )}
+              <button
+                onClick={() => setTsEnabled((v) => !v)}
+                className={`rounded-lg border px-2.5 py-1 text-[11px] font-semibold transition ${
+                  tsEnabled
+                    ? 'border-amber-500/40 bg-amber-500/10 text-amber-200 hover:bg-amber-500/20'
+                    : 'border-cyan-500/40 bg-cyan-500/10 text-cyan-200 hover:bg-cyan-500/20'
+                }`}
+              >
+                {tsEnabled ? 'Nonaktifkan' : 'Aktifkan'}
+              </button>
+            </div>
           </div>
 
-          {!insights?.tailscale ? (
+          {!tsEnabled ? (
+            <div className="py-10 text-center text-xs text-slate-400">
+              Status Tailscale Mesh nonaktif secara default agar hemat beban STB.
+              <div className="mt-2">
+                <button
+                  onClick={() => setTsEnabled(true)}
+                  className="rounded-lg bg-cyan-600 px-3 py-1.5 text-[11px] font-semibold text-white hover:bg-cyan-500"
+                >
+                  Aktifkan &amp; Muat Tailscale
+                </button>
+              </div>
+            </div>
+          ) : !insights?.tailscale ? (
             <div className="py-10 text-center text-xs text-slate-500">
-              {loading ? 'Memuat status Tailscale...' : 'Tailscale tidak aktif di perangkat ini.'}
+              {netLoading ? 'Memuat status Tailscale...' : 'Tailscale tidak aktif di perangkat ini.'}
             </div>
           ) : (
             <div className="space-y-3">
@@ -308,31 +387,57 @@ export function NetworkPage({ deviceId, onNotify }: NetworkPageProps) {
       {/* Row 2: eMMC Analyzer & 1-Click Cleanup */}
       <div className="grid grid-cols-1 gap-4 xl:grid-cols-12">
         <div className="rounded-2xl border border-slate-800/90 bg-[#0f172a]/90 p-5 xl:col-span-6">
-          <div className="mb-4 flex items-center justify-between">
+          <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2">
               <HardDrive className="h-4 w-4 text-amber-400" />
               <h3 className="text-sm font-semibold text-slate-100">Analisis Folder eMMC (/)</h3>
             </div>
-            {storage && (
-              <span
-                className={`rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${
-                  storage.rootDisk.usePercent >= 85
-                    ? 'bg-rose-500/15 text-rose-300'
-                    : storage.rootDisk.usePercent >= 70
-                      ? 'bg-amber-500/15 text-amber-300'
-                      : 'bg-emerald-500/15 text-emerald-300'
+            <div className="flex items-center gap-2">
+              {emmcEnabled && storage && (
+                <span
+                  className={`rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${
+                    storage.rootDisk.usePercent >= 85
+                      ? 'bg-rose-500/15 text-rose-300'
+                      : storage.rootDisk.usePercent >= 70
+                        ? 'bg-amber-500/15 text-amber-300'
+                        : 'bg-emerald-500/15 text-emerald-300'
+                  }`}
+                >
+                  {storage.rootDisk.usePercent}% Terpakai ({formatBytes(storage.rootDisk.usedBytes)} /{' '}
+                  {formatBytes(storage.rootDisk.sizeBytes)})
+                </span>
+              )}
+              <button
+                onClick={() => setEmmcEnabled((v) => !v)}
+                className={`rounded-lg border px-2.5 py-1 text-[11px] font-semibold transition ${
+                  emmcEnabled
+                    ? 'border-amber-500/40 bg-amber-500/10 text-amber-200 hover:bg-amber-500/20'
+                    : 'border-cyan-500/40 bg-cyan-500/10 text-cyan-200 hover:bg-cyan-500/20'
                 }`}
               >
-                {storage.rootDisk.usePercent}% Terpakai ({formatBytes(storage.rootDisk.usedBytes)} /{' '}
-                {formatBytes(storage.rootDisk.sizeBytes)})
-              </span>
-            )}
+                {emmcEnabled ? 'Nonaktifkan' : 'Aktifkan'}
+              </button>
+            </div>
           </div>
 
           <div className="space-y-2.5">
-            {!storage ? (
+            {!emmcEnabled ? (
+              <div className="py-8 text-center text-xs text-slate-400">
+                Analisis folder eMMC nonaktif secara default karena scan disk (<code className="font-mono text-slate-300">du</code>) cukup membebani I/O STB.
+                <div className="mt-2">
+                  <button
+                    onClick={() => setEmmcEnabled(true)}
+                    className="rounded-lg bg-cyan-600 px-3 py-1.5 text-[11px] font-semibold text-white hover:bg-cyan-500"
+                  >
+                    Aktifkan &amp; Analisis eMMC
+                  </button>
+                </div>
+              </div>
+            ) : !storage ? (
               <div className="py-8 text-center text-xs text-slate-500">
-                Menganalisis direktori eMMC (bisa memakan beberapa detik)...
+                {emmcLoading
+                  ? 'Menganalisis direktori eMMC (bisa memakan beberapa detik)...'
+                  : 'Data analisis belum tersedia.'}
               </div>
             ) : (
               storage.topDirs.map((dir) => {

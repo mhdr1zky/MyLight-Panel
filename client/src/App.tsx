@@ -624,6 +624,7 @@ export default function App() {
             />
           ) : activeTab === 'home' ? (
             <HomePage
+              deviceId={activeDevice?.id || null}
               metrics={metrics}
               history={history}
               error={metricsError}
@@ -633,6 +634,7 @@ export default function App() {
               onServiceAction={handleServiceAction}
               onOpenLogs={(unit) => setLogTargetUnit(unit)}
               onNavigate={setActiveTab}
+              onNotify={notify}
             />
           ) : activeTab === 'websites' && activeDevice ? (
             <WebsitesPage

@@ -1,6 +1,7 @@
-import { useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Activity,
+  Bluetooth,
   Brush,
   Clock,
   Container,
@@ -11,6 +12,9 @@ import {
   HardDrive,
   Network,
   Play,
+  Power,
+  PowerOff,
+  Puzzle,
   RotateCw,
   Square,
   Thermometer,
@@ -25,17 +29,19 @@ import {
   XAxis,
   YAxis,
 } from 'recharts';
-import { formatBytes, formatRate } from '../api';
+import { api, formatBytes, formatRate } from '../api';
 import { RingGauge } from '../components/RingGauge';
 import type {
   MetricHistoryPoint,
   NavTab,
+  PluginItem,
   PowerAction,
   ServiceAction,
   SystemMetrics,
 } from '../types';
 
 interface HomePageProps {
+  deviceId: string | null;
   metrics: SystemMetrics | null;
   history: MetricHistoryPoint[];
   error: string | null;
@@ -45,9 +51,11 @@ interface HomePageProps {
   onServiceAction: (unit: string, action: ServiceAction) => void;
   onOpenLogs: (unit: string) => void;
   onNavigate: (tab: NavTab) => void;
+  onNotify: (type: 'success' | 'error', msg: string) => void;
 }
 
 export function HomePage({
+  deviceId,
   metrics,
   history,
   error,
@@ -57,8 +65,55 @@ export function HomePage({
   onServiceAction,
   onOpenLogs,
   onNavigate,
+  onNotify,
 }: HomePageProps) {
   const [selectedIface, setSelectedIface] = useState<string>('eth0');
+  const [showCharts, setShowCharts] = useState(false);
+  const [plugins, setPlugins] = useState<PluginItem[]>([]);
+  const [pluginsLoading, setPluginsLoading] = useState(false);
+  const [pluginBusyId, setPluginBusyId] = useState<string | null>(null);
+
+  const loadPlugins = useCallback(async () => {
+    if (!deviceId) {
+      setPlugins([]);
+      return;
+    }
+    setPluginsLoading(true);
+    try {
+      const res = await api.listPlugins(deviceId);
+      setPlugins(res.plugins);
+    } catch {
+      // silent fallback on home overview
+    } finally {
+      setPluginsLoading(false);
+    }
+  }, [deviceId]);
+
+  useEffect(() => {
+    void loadPlugins();
+  }, [loadPlugins]);
+
+  const handleTogglePlugin = async (plugin: PluginItem) => {
+    if (!deviceId || !plugin.installed) {
+      onNavigate('plugins');
+      return;
+    }
+    setPluginBusyId(plugin.id);
+    try {
+      if (plugin.enabled) {
+        await api.disablePlugin(deviceId, plugin.id, false);
+        onNotify('success', `${plugin.shortName} dinonaktifkan`);
+      } else {
+        await api.enablePlugin(deviceId, plugin.id);
+        onNotify('success', `${plugin.shortName} diaktifkan`);
+      }
+      await loadPlugins();
+    } catch (err) {
+      onNotify('error', err instanceof Error ? err.message : `Gagal mengubah ${plugin.shortName}`);
+    } finally {
+      setPluginBusyId(null);
+    }
+  };
 
   const interfaces = metrics?.network.interfaces || [];
   const activeIfaceName = useMemo(() => {
@@ -325,148 +380,317 @@ export function HomePage({
         </div>
       </div>
 
-      {/* Row 3: Live Charts */}
-      <div className="grid grid-cols-1 gap-4 xl:grid-cols-2">
-        <div className="rounded-2xl border border-slate-800/90 bg-[#0f172a]/90 p-5">
-          <div className="mb-4 flex items-center justify-between">
-            <div>
-              <h2 className="text-sm font-semibold text-slate-100">CPU &amp; Suhu Real-time</h2>
-              <p className="text-xs text-slate-400">
-                Per-core: {metrics.cpu.cores.map((c, idx) => `C${idx} ${Math.round(c)}%`).join(' • ')}
-              </p>
-            </div>
-            <div className="flex items-center gap-3 text-[11px]">
-              <span className="flex items-center gap-1 text-cyan-300">
-                <span className="h-2 w-2 rounded-full bg-cyan-400" />
-                CPU %
-              </span>
-              <span className="flex items-center gap-1 text-amber-300">
-                <span className="h-2 w-2 rounded-full bg-amber-400" />
-                Temp °C
-              </span>
-            </div>
+      {/* Row 2b: aaPanel-style Plugin & Software Quick Grid */}
+      <div className="rounded-2xl border border-slate-800/90 bg-[#0f172a]/90 p-4">
+        <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <Puzzle className="h-4 w-4 text-cyan-400" />
+            <h2 className="text-sm font-semibold text-slate-100">Software &amp; Plugins</h2>
+            <span className="rounded-full bg-slate-800 px-2 py-0.5 text-[10px] font-medium text-slate-400">
+              {plugins.filter((p) => p.enabled).length} aktif / {plugins.length}
+            </span>
           </div>
-
-          <div className="h-56">
-            <ResponsiveContainer width="100%" height="100%">
-              <AreaChart data={history}>
-                <defs>
-                  <linearGradient id="cpuGrad" x1="0" y1="0" x2="0" y2="1">
-                    <stop offset="5%" stopColor="#22d3ee" stopOpacity={0.35} />
-                    <stop offset="95%" stopColor="#22d3ee" stopOpacity={0} />
-                  </linearGradient>
-                  <linearGradient id="tempGrad" x1="0" y1="0" x2="0" y2="1">
-                    <stop offset="5%" stopColor="#f59e0b" stopOpacity={0.25} />
-                    <stop offset="95%" stopColor="#f59e0b" stopOpacity={0} />
-                  </linearGradient>
-                </defs>
-                <CartesianGrid strokeDasharray="3 3" stroke="#1e293b" />
-                <XAxis dataKey="time" stroke="#64748b" fontSize={10} tickLine={false} />
-                <YAxis domain={[0, 100]} stroke="#64748b" fontSize={10} tickLine={false} />
-                <Tooltip
-                  contentStyle={{
-                    backgroundColor: '#0f172a',
-                    borderColor: '#334155',
-                    borderRadius: '0.75rem',
-                    fontSize: '12px',
-                  }}
-                />
-                <Area
-                  type="monotone"
-                  dataKey="cpu"
-                  name="CPU (%)"
-                  stroke="#22d3ee"
-                  strokeWidth={2}
-                  fill="url(#cpuGrad)"
-                  isAnimationActive={false}
-                />
-                <Area
-                  type="monotone"
-                  dataKey="temp"
-                  name="Suhu (°C)"
-                  stroke="#f59e0b"
-                  strokeWidth={2}
-                  fill="url(#tempGrad)"
-                  isAnimationActive={false}
-                />
-              </AreaChart>
-            </ResponsiveContainer>
-          </div>
-        </div>
-
-        <div className="rounded-2xl border border-slate-800/90 bg-[#0f172a]/90 p-5">
-          <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
-            <div>
-              <h2 className="flex items-center gap-2 text-sm font-semibold text-slate-100">
-                <Network className="h-4 w-4 text-emerald-400" />
-                Trafik Jaringan
-              </h2>
-              <p className="text-xs text-slate-400">
-                RX {formatRate(activeIface?.rxBytesPerSec || 0)} • TX{' '}
-                {formatRate(activeIface?.txBytesPerSec || 0)}
-                {activeIface ? ` • Total ${formatBytes(activeIface.rxTotalBytes)} / ${formatBytes(activeIface.txTotalBytes)}` : ''}
-              </p>
-            </div>
-
-            <select
-              value={activeIfaceName}
-              onChange={(e) => setSelectedIface(e.target.value)}
-              className="rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1 text-xs font-mono text-slate-200 outline-none focus:border-cyan-500"
+          <div className="flex items-center gap-2">
+            <button
+              onClick={() => void loadPlugins()}
+              disabled={pluginsLoading}
+              className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1 text-[11px] font-medium text-slate-300 transition hover:bg-slate-800 disabled:opacity-50"
             >
-              {interfaces.map((iface) => (
-                <option key={iface.name} value={iface.name}>
-                  {iface.name} ({iface.state})
-                </option>
-              ))}
-            </select>
-          </div>
-
-          <div className="h-56">
-            <ResponsiveContainer width="100%" height="100%">
-              <AreaChart data={netChartData}>
-                <defs>
-                  <linearGradient id="rxGrad" x1="0" y1="0" x2="0" y2="1">
-                    <stop offset="5%" stopColor="#10b981" stopOpacity={0.35} />
-                    <stop offset="95%" stopColor="#10b981" stopOpacity={0} />
-                  </linearGradient>
-                  <linearGradient id="txGrad" x1="0" y1="0" x2="0" y2="1">
-                    <stop offset="5%" stopColor="#818cf8" stopOpacity={0.3} />
-                    <stop offset="95%" stopColor="#818cf8" stopOpacity={0} />
-                  </linearGradient>
-                </defs>
-                <CartesianGrid strokeDasharray="3 3" stroke="#1e293b" />
-                <XAxis dataKey="time" stroke="#64748b" fontSize={10} tickLine={false} />
-                <YAxis stroke="#64748b" fontSize={10} tickLine={false} />
-                <Tooltip
-                  contentStyle={{
-                    backgroundColor: '#0f172a',
-                    borderColor: '#334155',
-                    borderRadius: '0.75rem',
-                    fontSize: '12px',
-                  }}
-                />
-                <Area
-                  type="monotone"
-                  dataKey="rx"
-                  name="RX (KB/s)"
-                  stroke="#10b981"
-                  strokeWidth={2}
-                  fill="url(#rxGrad)"
-                  isAnimationActive={false}
-                />
-                <Area
-                  type="monotone"
-                  dataKey="tx"
-                  name="TX (KB/s)"
-                  stroke="#818cf8"
-                  strokeWidth={2}
-                  fill="url(#txGrad)"
-                  isAnimationActive={false}
-                />
-              </AreaChart>
-            </ResponsiveContainer>
+              <RotateCw className={`h-3 w-3 ${pluginsLoading ? 'animate-spin' : ''}`} />
+              Refresh
+            </button>
+            <button
+              onClick={() => onNavigate('plugins')}
+              className="text-xs font-medium text-cyan-400 hover:text-cyan-300"
+            >
+              Kelola Semua →
+            </button>
           </div>
         </div>
+
+        {plugins.length === 0 ? (
+          <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4 xl:grid-cols-8">
+            {[1, 2, 3, 4, 5, 6, 7, 8].map((i) => (
+              <div
+                key={i}
+                className="h-20 animate-pulse rounded-xl border border-slate-800 bg-slate-900/60"
+              />
+            ))}
+          </div>
+        ) : (
+          <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4 xl:grid-cols-4">
+            {plugins.map((plugin) => {
+              const Icon =
+                plugin.id === 'web-stack'
+                  ? Globe
+                  : plugin.id === 'docker'
+                    ? Container
+                    : plugin.id === 'samba-nas'
+                      ? HardDrive
+                      : plugin.id === 'wifi-nmcli'
+                        ? Wifi
+                        : plugin.id === 'bluetooth'
+                          ? Bluetooth
+                          : plugin.id === 'tunnel-helper'
+                            ? Network
+                            : Puzzle;
+              const isBusy = pluginBusyId === plugin.id;
+              return (
+                <div
+                  key={plugin.id}
+                  className={`flex items-center justify-between gap-2 rounded-xl border px-3 py-2.5 transition ${
+                    plugin.enabled
+                      ? 'border-emerald-500/30 bg-emerald-500/5'
+                      : 'border-slate-800 bg-slate-900/70 hover:border-slate-700'
+                  }`}
+                >
+                  <button
+                    onClick={() => onNavigate('plugins')}
+                    className="flex min-w-0 items-center gap-2.5 text-left"
+                    title={plugin.name}
+                  >
+                    <div
+                      className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border ${
+                        plugin.enabled
+                          ? 'border-emerald-500/30 bg-emerald-500/15 text-emerald-300'
+                          : 'border-slate-700 bg-slate-800 text-slate-400'
+                      }`}
+                    >
+                      <Icon className="h-4 w-4" />
+                    </div>
+                    <div className="min-w-0">
+                      <div className="truncate text-xs font-semibold text-slate-100">
+                        {plugin.shortName}
+                      </div>
+                      <div className="flex items-center gap-1 text-[10px]">
+                        <span
+                          className={`h-1.5 w-1.5 rounded-full ${
+                            !plugin.installed
+                              ? 'bg-slate-600'
+                              : plugin.enabled
+                                ? 'bg-emerald-400'
+                                : 'bg-amber-400'
+                          }`}
+                        />
+                        <span
+                          className={
+                            !plugin.installed
+                              ? 'text-slate-500'
+                              : plugin.enabled
+                                ? 'text-emerald-300'
+                                : 'text-amber-300'
+                          }
+                        >
+                          {!plugin.installed ? 'Belum' : plugin.enabled ? 'ON' : 'OFF'}
+                        </span>
+                      </div>
+                    </div>
+                  </button>
+
+                  {plugin.installed ? (
+                    <button
+                      onClick={() => void handleTogglePlugin(plugin)}
+                      disabled={isBusy}
+                      title={plugin.enabled ? `Matikan ${plugin.shortName}` : `Aktifkan ${plugin.shortName}`}
+                      className={`shrink-0 rounded-lg border p-1.5 transition disabled:opacity-50 ${
+                        plugin.enabled
+                          ? 'border-amber-500/30 bg-amber-500/10 text-amber-300 hover:bg-amber-500/20'
+                          : 'border-emerald-500/30 bg-emerald-500/10 text-emerald-300 hover:bg-emerald-500/20'
+                      }`}
+                    >
+                      {isBusy ? (
+                        <RotateCw className="h-3.5 w-3.5 animate-spin" />
+                      ) : plugin.enabled ? (
+                        <PowerOff className="h-3.5 w-3.5" />
+                      ) : (
+                        <Power className="h-3.5 w-3.5" />
+                      )}
+                    </button>
+                  ) : (
+                    <button
+                      onClick={() => onNavigate('plugins')}
+                      className="shrink-0 rounded-lg border border-slate-700 bg-slate-800 px-2 py-1 text-[10px] font-medium text-slate-300 hover:bg-slate-700"
+                    >
+                      Pasang
+                    </button>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </div>
+
+      {/* Row 3: Live Charts (default OFF to keep Home lightweight) */}
+      <div className="rounded-2xl border border-slate-800/90 bg-[#0f172a]/90 p-4">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h2 className="text-sm font-semibold text-slate-100">
+              Grafik Real-time (CPU, Suhu &amp; Trafik Jaringan)
+            </h2>
+            <p className="text-[11px] text-slate-400">
+              {showCharts
+                ? 'Grafik aktif menampilkan data real-time dari STB.'
+                : 'Nonaktif secara default agar tampilan ringan & hemat daya.'}
+            </p>
+          </div>
+          <button
+            onClick={() => setShowCharts((v) => !v)}
+            className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-semibold transition ${
+              showCharts
+                ? 'border-amber-500/40 bg-amber-500/10 text-amber-200 hover:bg-amber-500/20'
+                : 'border-cyan-500/40 bg-cyan-500/10 text-cyan-200 hover:bg-cyan-500/20'
+            }`}
+          >
+            {showCharts ? <PowerOff className="h-3.5 w-3.5" /> : <Power className="h-3.5 w-3.5" />}
+            {showCharts ? 'Nonaktifkan Grafik' : 'Tampilkan Grafik'}
+          </button>
+        </div>
+
+        {showCharts && (
+          <div className="mt-4 grid grid-cols-1 gap-4 xl:grid-cols-2">
+            <div className="rounded-2xl border border-slate-800/90 bg-slate-950/60 p-4">
+              <div className="mb-4 flex items-center justify-between">
+                <div>
+                  <h2 className="text-sm font-semibold text-slate-100">CPU &amp; Suhu Real-time</h2>
+                  <p className="text-xs text-slate-400">
+                    Per-core: {metrics.cpu.cores.map((c, idx) => `C${idx} ${Math.round(c)}%`).join(' • ')}
+                  </p>
+                </div>
+                <div className="flex items-center gap-3 text-[11px]">
+                  <span className="flex items-center gap-1 text-cyan-300">
+                    <span className="h-2 w-2 rounded-full bg-cyan-400" />
+                    CPU %
+                  </span>
+                  <span className="flex items-center gap-1 text-amber-300">
+                    <span className="h-2 w-2 rounded-full bg-amber-400" />
+                    Temp °C
+                  </span>
+                </div>
+              </div>
+
+              <div className="h-56">
+                <ResponsiveContainer width="100%" height="100%">
+                  <AreaChart data={history}>
+                    <defs>
+                      <linearGradient id="cpuGrad" x1="0" y1="0" x2="0" y2="1">
+                        <stop offset="5%" stopColor="#22d3ee" stopOpacity={0.35} />
+                        <stop offset="95%" stopColor="#22d3ee" stopOpacity={0} />
+                      </linearGradient>
+                      <linearGradient id="tempGrad" x1="0" y1="0" x2="0" y2="1">
+                        <stop offset="5%" stopColor="#f59e0b" stopOpacity={0.25} />
+                        <stop offset="95%" stopColor="#f59e0b" stopOpacity={0} />
+                      </linearGradient>
+                    </defs>
+                    <CartesianGrid strokeDasharray="3 3" stroke="#1e293b" />
+                    <XAxis dataKey="time" stroke="#64748b" fontSize={10} tickLine={false} />
+                    <YAxis domain={[0, 100]} stroke="#64748b" fontSize={10} tickLine={false} />
+                    <Tooltip
+                      contentStyle={{
+                        backgroundColor: '#0f172a',
+                        borderColor: '#334155',
+                        borderRadius: '0.75rem',
+                        fontSize: '12px',
+                      }}
+                    />
+                    <Area
+                      type="monotone"
+                      dataKey="cpu"
+                      name="CPU (%)"
+                      stroke="#22d3ee"
+                      strokeWidth={2}
+                      fill="url(#cpuGrad)"
+                      isAnimationActive={false}
+                    />
+                    <Area
+                      type="monotone"
+                      dataKey="temp"
+                      name="Suhu (°C)"
+                      stroke="#f59e0b"
+                      strokeWidth={2}
+                      fill="url(#tempGrad)"
+                      isAnimationActive={false}
+                    />
+                  </AreaChart>
+                </ResponsiveContainer>
+              </div>
+            </div>
+
+            <div className="rounded-2xl border border-slate-800/90 bg-slate-950/60 p-4">
+              <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h2 className="flex items-center gap-2 text-sm font-semibold text-slate-100">
+                    <Network className="h-4 w-4 text-emerald-400" />
+                    Trafik Jaringan
+                  </h2>
+                  <p className="text-xs text-slate-400">
+                    RX {formatRate(activeIface?.rxBytesPerSec || 0)} • TX{' '}
+                    {formatRate(activeIface?.txBytesPerSec || 0)}
+                    {activeIface ? ` • Total ${formatBytes(activeIface.rxTotalBytes)} / ${formatBytes(activeIface.txTotalBytes)}` : ''}
+                  </p>
+                </div>
+
+                <select
+                  value={activeIfaceName}
+                  onChange={(e) => setSelectedIface(e.target.value)}
+                  className="rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1 text-xs font-mono text-slate-200 outline-none focus:border-cyan-500"
+                >
+                  {interfaces.map((iface) => (
+                    <option key={iface.name} value={iface.name}>
+                      {iface.name} ({iface.state})
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div className="h-56">
+                <ResponsiveContainer width="100%" height="100%">
+                  <AreaChart data={netChartData}>
+                    <defs>
+                      <linearGradient id="rxGrad" x1="0" y1="0" x2="0" y2="1">
+                        <stop offset="5%" stopColor="#10b981" stopOpacity={0.35} />
+                        <stop offset="95%" stopColor="#10b981" stopOpacity={0} />
+                      </linearGradient>
+                      <linearGradient id="txGrad" x1="0" y1="0" x2="0" y2="1">
+                        <stop offset="5%" stopColor="#818cf8" stopOpacity={0.3} />
+                        <stop offset="95%" stopColor="#818cf8" stopOpacity={0} />
+                      </linearGradient>
+                    </defs>
+                    <CartesianGrid strokeDasharray="3 3" stroke="#1e293b" />
+                    <XAxis dataKey="time" stroke="#64748b" fontSize={10} tickLine={false} />
+                    <YAxis stroke="#64748b" fontSize={10} tickLine={false} />
+                    <Tooltip
+                      contentStyle={{
+                        backgroundColor: '#0f172a',
+                        borderColor: '#334155',
+                        borderRadius: '0.75rem',
+                        fontSize: '12px',
+                      }}
+                    />
+                    <Area
+                      type="monotone"
+                      dataKey="rx"
+                      name="RX (KB/s)"
+                      stroke="#10b981"
+                      strokeWidth={2}
+                      fill="url(#rxGrad)"
+                      isAnimationActive={false}
+                    />
+                    <Area
+                      type="monotone"
+                      dataKey="tx"
+                      name="TX (KB/s)"
+                      stroke="#818cf8"
+                      strokeWidth={2}
+                      fill="url(#txGrad)"
+                      isAnimationActive={false}
+                    />
+                  </AreaChart>
+                </ResponsiveContainer>
+              </div>
+            </div>
+          </div>
+        )}
       </div>
 
       {/* Row 4: Pinned Services + Storage Table */}
