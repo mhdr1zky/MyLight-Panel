@@ -22,11 +22,11 @@ if (-not (Get-Command gomobile -ErrorAction SilentlyContinue)) {
 Push-Location $BridgeDir
 try {
     Write-Host "==> Tidying Go module dependencies..." -ForegroundColor Cyan
+    go get -tool golang.org/x/mobile/cmd/gobind@latest
     go mod tidy
     gomobile init
 
     Write-Host "==> Building $OutAar (arm64, arm, androidapi=26)..." -ForegroundColor Cyan
-    $env:CGO_ENABLED = "0"
     gomobile bind `
         -v `
         -target=android/arm64,android/arm `

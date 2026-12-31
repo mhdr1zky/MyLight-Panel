@@ -22,11 +22,12 @@ fi
 
 echo "==> Tidying Go module dependencies..."
 cd "$BRIDGE_DIR"
+go get -tool golang.org/x/mobile/cmd/gobind@latest
 go mod tidy
 gomobile init
 
 echo "==> Building $OUT_AAR (arm64, arm, androidapi=26)..."
-CGO_ENABLED=0 gomobile bind \
+gomobile bind \
   -v \
   -target=android/arm64,android/arm \
   -androidapi 26 \
