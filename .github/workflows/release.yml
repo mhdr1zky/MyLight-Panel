@@ -1,0 +1,65 @@
+name: Build & Publish Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: 'npm'
+          cache-dependency-path: |
+            package-lock.json
+            server/package-lock.json
+            client/package-lock.json
+
+      - name: Install dependencies
+        run: |
+          npm install --no-audit --no-fund
+          npm --prefix server install --no-audit --no-fund
+          npm --prefix client install --no-audit --no-fund
+
+      - name: Build server and client
+        run: npm run build
+
+      - name: Package prebuilt release tarball
+        run: |
+          mkdir -p release-assets
+          tar -czf release-assets/mylight-panel-prebuilt.tar.gz \
+            package.json \
+            deploy \
+            server/dist \
+            server/package.json \
+            server/package-lock.json \
+            client/dist \
+            start-windows.bat \
+            start-windows-hidden.vbs \
+            stop-windows.bat \
+            update-windows.bat \
+            start-desktop.sh \
+            update.sh
+          cd release-assets
+          sha256sum mylight-panel-prebuilt.tar.gz > mylight-panel-prebuilt.tar.gz.sha256
+          ls -lh
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: |
+            release-assets/mylight-panel-prebuilt.tar.gz
+            release-assets/mylight-panel-prebuilt.tar.gz.sha256

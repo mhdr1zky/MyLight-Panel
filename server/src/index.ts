@@ -27,9 +27,11 @@ import pluginsRouter from './routes/plugins';
 import securityRouter from './routes/security';
 import storageRouter from './routes/storage';
 import systemRouter from './routes/system';
+import updatesRouter from './routes/updates';
 import { startWatchdog } from './alerts/watchdog';
 import { startBackupScheduler } from './backups/runner';
 import { startDeployPoller } from './deploy/poller';
+import { startUpdateChecker } from './updater';
 import { attachWebSocketServer } from './ws/wsServer';
 
 const PORT = Number(process.env.PORT) || 4100;
@@ -95,6 +97,7 @@ app.use('/api/devices', requireAuth, pluginsRouter);
 app.use('/api/devices', requireAuth, securityRouter);
 app.use('/api/fleet', requireAuth, fleetRouter);
 app.use('/api/config', requireAuth, exportImportRouter);
+app.use('/api/updates', requireAuth, updatesRouter);
 
 const clientDistPath = path.resolve(__dirname, '..', '..', 'client', 'dist');
 if (fs.existsSync(clientDistPath)) {
@@ -136,5 +139,8 @@ server.listen(PORT, HOST, () => {
     startWatchdog();
   } else {
     console.log('[MyLight Panel] Alert watchdog disabled via env.');
+  }
+  if (process.env.DISABLE_UPDATE_CHECK !== '1') {
+    startUpdateChecker();
   }
 });

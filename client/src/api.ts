@@ -96,6 +96,83 @@ export const api = {
       '/api/auth/gate',
       { method: 'PUT', body: JSON.stringify(payload) }
     ),
+  // System Updates (GitHub Releases)
+  getUpdateStatus: () =>
+    request<{
+      currentVersion: string;
+      repo: string;
+      autoRestartSupported: boolean;
+      state: 'idle' | 'downloading' | 'verifying' | 'installing' | 'restarting' | 'error';
+      message: string;
+      targetVersion: string | null;
+      lastResult: {
+        ok: boolean;
+        fromVersion: string;
+        toVersion: string;
+        timestamp: string;
+        message: string;
+      } | null;
+      config: {
+        autoCheck: boolean;
+        autoApply: boolean;
+        lastCheckedAt: string | null;
+        lastAutoUpdatedTo: string | null;
+      };
+      cachedCheck: {
+        repo: string;
+        currentVersion: string;
+        latestVersion: string | null;
+        hasUpdate: boolean;
+        noReleasesYet: boolean;
+        releaseName: string | null;
+        releaseUrl: string | null;
+        releaseNotes: string;
+        publishedAt: string | null;
+        assetName: string | null;
+        assetUrl: string | null;
+        assetSizeBytes: number;
+        hasSha256: boolean;
+        checkedAt: string;
+        error: string | null;
+      } | null;
+    }>('/api/updates/status'),
+  checkForUpdates: (force = false) =>
+    request<{
+      repo: string;
+      currentVersion: string;
+      latestVersion: string | null;
+      hasUpdate: boolean;
+      noReleasesYet: boolean;
+      releaseName: string | null;
+      releaseUrl: string | null;
+      releaseNotes: string;
+      publishedAt: string | null;
+      assetName: string | null;
+      assetUrl: string | null;
+      assetSizeBytes: number;
+      hasSha256: boolean;
+      checkedAt: string;
+      error: string | null;
+    }>(`/api/updates/check${force ? '?force=1' : ''}`),
+  saveUpdateConfig: (payload: { autoCheck?: boolean; autoApply?: boolean }) =>
+    request<{
+      ok: true;
+      config: {
+        autoCheck: boolean;
+        autoApply: boolean;
+        lastCheckedAt: string | null;
+        lastAutoUpdatedTo: string | null;
+      };
+    }>('/api/updates/config', { method: 'PUT', body: JSON.stringify(payload) }),
+  applyUpdate: () =>
+    request<{
+      ok: true;
+      fromVersion: string;
+      toVersion: string;
+      restarting: boolean;
+      autoRestartSupported: boolean;
+      message: string;
+    }>('/api/updates/apply', { method: 'POST' }),
   listDevices: () => request<DeviceProfile[]>('/api/devices'),
   createDevice: (payload: DeviceFormPayload) =>
     request<DeviceProfile>('/api/devices', { method: 'POST', body: JSON.stringify(payload) }),

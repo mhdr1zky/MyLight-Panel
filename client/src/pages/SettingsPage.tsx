@@ -6,6 +6,7 @@ import {
   DoorClosed,
   Download,
   Edit3,
+  ExternalLink,
   Eye,
   EyeOff,
   KeyRound,
@@ -15,11 +16,12 @@ import {
   RefreshCw,
   Server,
   ShieldCheck,
+  Sparkles,
   Trash2,
   Unplug,
   Upload,
 } from 'lucide-react';
-import { api } from '../api';
+import { api, formatBytes } from '../api';
 import type { DeviceProfile } from '../types';
 
 interface SettingsPageProps {
@@ -32,6 +34,7 @@ interface SettingsPageProps {
   onConnect: (device: DeviceProfile) => void;
   onDisconnect: (device: DeviceProfile) => void;
   onAuthChanged?: (enabled: boolean, user: string) => void;
+  onUpdateStatusChanged?: (version: string, hasUpdate: boolean) => void;
 }
 
 function randomGateCode(): string {
@@ -51,6 +54,7 @@ export function SettingsPage({
   onConnect,
   onDisconnect,
   onAuthChanged,
+  onUpdateStatusChanged,
 }: SettingsPageProps) {
   const [passphrase, setPassphrase] = useState('');
   const [portMsg, setPortMsg] = useState<string | null>(null);
@@ -74,6 +78,143 @@ export function SettingsPage({
   const [gateBusy, setGateBusy] = useState(false);
   const [gateMsg, setGateMsg] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
   const [copiedGate, setCopiedGate] = useState(false);
+
+  // Version & GitHub Releases auto-update state
+  const [updVersion, setUpdVersion] = useState<string>('');
+  const [updRepo, setUpdRepo] = useState<string>('mhdr1zky/MyLight-Panel');
+  const [updAutoRestart, setUpdAutoRestart] = useState(false);
+  const [updAutoCheck, setUpdAutoCheck] = useState(true);
+  const [updAutoApply, setUpdAutoApply] = useState(false);
+  const [updChecking, setUpdChecking] = useState(false);
+  const [updApplying, setUpdApplying] = useState(false);
+  const [updWaitingRestart, setUpdWaitingRestart] = useState(false);
+  const [updMsg, setUpdMsg] = useState<{ type: 'ok' | 'err' | 'info'; text: string } | null>(null);
+  const [updInfo, setUpdInfo] = useState<{
+    latestVersion: string | null;
+    hasUpdate: boolean;
+    noReleasesYet: boolean;
+    releaseName: string | null;
+    releaseUrl: string | null;
+    releaseNotes: string;
+    publishedAt: string | null;
+    assetName: string | null;
+    assetUrl: string | null;
+    assetSizeBytes: number;
+    hasSha256: boolean;
+    checkedAt: string;
+    error: string | null;
+  } | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    (async () => {
+      try {
+        const st = await api.getUpdateStatus();
+        if (!active) return;
+        setUpdVersion(st.currentVersion);
+        setUpdRepo(st.repo);
+        setUpdAutoRestart(st.autoRestartSupported);
+        setUpdAutoCheck(st.config.autoCheck);
+        setUpdAutoApply(st.config.autoApply);
+        if (st.cachedCheck) {
+          setUpdInfo(st.cachedCheck);
+          onUpdateStatusChanged?.(st.currentVersion, st.cachedCheck.hasUpdate);
+        } else {
+          onUpdateStatusChanged?.(st.currentVersion, false);
+        }
+      } catch {
+        // ignore
+      }
+    })();
+    return () => {
+      active = false;
+    };
+  }, [onUpdateStatusChanged]);
+
+  const handleCheckUpdates = async () => {
+    setUpdChecking(true);
+    setUpdMsg(null);
+    try {
+      const res = await api.checkForUpdates(true);
+      setUpdVersion(res.currentVersion);
+      setUpdInfo(res);
+      onUpdateStatusChanged?.(res.currentVersion, res.hasUpdate);
+      if (res.error) {
+        setUpdMsg({ type: 'err', text: res.error });
+      } else if (res.noReleasesYet) {
+        setUpdMsg({ type: 'info', text: 'Belum ada rilis resmi di GitHub Releases.' });
+      } else if (res.hasUpdate) {
+        setUpdMsg({
+          type: 'info',
+          text: `Versi baru v${res.latestVersion} tersedia di GitHub Releases!`,
+        });
+      } else {
+        setUpdMsg({
+          type: 'ok',
+          text: `Sudah menggunakan versi terbaru (v${res.currentVersion}).`,
+        });
+      }
+    } catch (err) {
+      setUpdMsg({ type: 'err', text: err instanceof Error ? err.message : 'Gagal cek pembaruan.' });
+    } finally {
+      setUpdChecking(false);
+    }
+  };
+
+  const handleToggleUpdateConfig = async (patch: { autoCheck?: boolean; autoApply?: boolean }) => {
+    try {
+      const res = await api.saveUpdateConfig(patch);
+      setUpdAutoCheck(res.config.autoCheck);
+      setUpdAutoApply(res.config.autoApply);
+    } catch (err) {
+      setUpdMsg({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Gagal menyimpan pengaturan update.',
+      });
+    }
+  };
+
+  const handleApplyUpdate = async () => {
+    setUpdApplying(true);
+    setUpdMsg({ type: 'info', text: 'Mengunduh, memverifikasi SHA-256, dan memasang rilis terbaru...' });
+    try {
+      const res = await api.applyUpdate();
+      setUpdMsg({ type: 'ok', text: res.message });
+      if (res.restarting) {
+        setUpdWaitingRestart(true);
+        const startedAt = Date.now();
+        const poll = setInterval(async () => {
+          if (Date.now() - startedAt > 60000) {
+            clearInterval(poll);
+            setUpdWaitingRestart(false);
+            setUpdApplying(false);
+            setUpdMsg({
+              type: 'info',
+              text: 'Restart membutuhkan waktu lebih lama. Silakan muat ulang halaman secara manual.',
+            });
+            return;
+          }
+          try {
+            const h = await fetch('/api/health', { cache: 'no-store' });
+            if (h.ok) {
+              const data = await h.json().catch(() => null);
+              if (data?.ok) {
+                clearInterval(poll);
+                window.location.reload();
+              }
+            }
+          } catch {
+            // still restarting
+          }
+        }, 2000);
+      } else {
+        setUpdApplying(false);
+      }
+    } catch (err) {
+      setUpdApplying(false);
+      setUpdMsg({ type: 'err', text: err instanceof Error ? err.message : 'Gagal memasang update.' });
+    }
+  };
 
   useEffect(() => {
     let active = true;
@@ -560,6 +701,151 @@ export function SettingsPage({
             {gateBusy ? 'Menyimpan...' : 'Simpan Gerbang Akses'}
           </button>
         </form>
+      </div>
+
+      {/* Versi & Pembaruan Otomatis (GitHub Releases) */}
+      <div className="rounded-2xl border border-slate-800/90 bg-[#0f172a] p-5">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div className="flex items-center gap-2.5">
+            <div className="rounded-xl bg-emerald-500/10 p-2 text-emerald-400">
+              <Sparkles className="h-4 w-4" />
+            </div>
+            <div>
+              <h3 className="text-sm font-semibold text-slate-100">
+                Versi &amp; Pembaruan Otomatis (GitHub Releases)
+              </h3>
+              <p className="text-[11px] text-slate-400">
+                Repository: <code className="text-slate-300">{updRepo}</code> · Unduh paket
+                prebuilt ringan dengan verifikasi SHA-256 (tanpa merusak <code>.env</code> /{' '}
+                <code>server/data/</code>).
+              </p>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => void handleCheckUpdates()}
+              disabled={updChecking || updApplying}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-800 px-3 py-1.5 text-xs font-medium text-slate-200 transition hover:bg-slate-700 disabled:opacity-50"
+            >
+              <RefreshCw className={`h-3.5 w-3.5 ${updChecking ? 'animate-spin' : ''}`} />
+              {updChecking ? 'Memeriksa...' : 'Cek Pembaruan'}
+            </button>
+
+            {updInfo?.hasUpdate && updInfo.assetUrl && (
+              <button
+                type="button"
+                onClick={() => void handleApplyUpdate()}
+                disabled={updApplying}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3.5 py-1.5 text-xs font-semibold text-white transition hover:bg-emerald-500 disabled:opacity-50"
+              >
+                <Download className="h-3.5 w-3.5" />
+                {updWaitingRestart
+                  ? 'Menunggu Restart...'
+                  : updApplying
+                    ? 'Memperbarui...'
+                    : `Update ke v${updInfo.latestVersion}`}
+              </button>
+            )}
+
+            {updInfo?.releaseUrl && (
+              <a
+                href={updInfo.releaseUrl}
+                target="_blank"
+                rel="noreferrer"
+                className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-xs text-slate-300 transition hover:bg-slate-800 hover:text-white"
+              >
+                <ExternalLink className="h-3.5 w-3.5" />
+                GitHub
+              </a>
+            )}
+          </div>
+        </div>
+
+        <div className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-3">
+          <div className="rounded-xl border border-slate-800 bg-slate-950/60 p-3">
+            <div className="text-[10px] font-semibold uppercase tracking-wider text-slate-500">
+              Versi Terpasang
+            </div>
+            <div className="mt-1 font-mono text-sm font-bold text-slate-100">
+              {updVersion ? `v${updVersion}` : '-'}
+            </div>
+          </div>
+          <div className="rounded-xl border border-slate-800 bg-slate-950/60 p-3">
+            <div className="text-[10px] font-semibold uppercase tracking-wider text-slate-500">
+              Rilis Terbaru
+            </div>
+            <div className="mt-1 font-mono text-sm font-bold text-cyan-300">
+              {updInfo?.latestVersion
+                ? `v${updInfo.latestVersion}`
+                : updInfo?.noReleasesYet
+                  ? 'Belum ada rilis'
+                  : '-'}
+            </div>
+          </div>
+          <div className="rounded-xl border border-slate-800 bg-slate-950/60 p-3">
+            <div className="text-[10px] font-semibold uppercase tracking-wider text-slate-500">
+              Ukuran Paket / Restart
+            </div>
+            <div className="mt-1 text-xs font-medium text-slate-300">
+              {updInfo?.assetSizeBytes ? formatBytes(updInfo.assetSizeBytes) : '-'}{' '}
+              {updInfo?.hasSha256 && <span className="text-emerald-400">· SHA-256</span>}
+              <span className="block text-[10px] text-slate-500">
+                {updAutoRestart ? 'Restart otomatis (systemd)' : 'Restart manual setelah update'}
+              </span>
+            </div>
+          </div>
+        </div>
+
+        <div className="mt-4 flex flex-wrap items-center gap-5 border-t border-slate-800 pt-3 text-xs text-slate-300">
+          <label className="inline-flex cursor-pointer items-center gap-2">
+            <input
+              type="checkbox"
+              checked={updAutoCheck}
+              onChange={(e) => void handleToggleUpdateConfig({ autoCheck: e.target.checked })}
+              className="h-4 w-4 rounded border-slate-600 bg-slate-900 accent-cyan-500"
+            />
+            <span>Auto-cek pembaruan tiap 6 jam</span>
+          </label>
+          <label className="inline-flex cursor-pointer items-center gap-2">
+            <input
+              type="checkbox"
+              checked={updAutoApply}
+              onChange={(e) => void handleToggleUpdateConfig({ autoApply: e.target.checked })}
+              disabled={!updAutoCheck || !updAutoRestart}
+              className="h-4 w-4 rounded border-slate-600 bg-slate-900 accent-emerald-500 disabled:opacity-40"
+            />
+            <span className={!updAutoCheck || !updAutoRestart ? 'text-slate-500' : ''}>
+              Auto-update otomatis (khusus Server systemd)
+            </span>
+          </label>
+        </div>
+
+        {updInfo?.hasUpdate && updInfo.releaseNotes && (
+          <div className="mt-3 rounded-xl border border-amber-500/20 bg-amber-500/5 p-3">
+            <div className="text-[11px] font-semibold text-amber-300">
+              Catatan Rilis {updInfo.releaseName || `v${updInfo.latestVersion}`}
+            </div>
+            <pre className="mt-1.5 max-h-36 overflow-y-auto whitespace-pre-wrap font-sans text-xs leading-relaxed text-slate-300">
+              {updInfo.releaseNotes}
+            </pre>
+          </div>
+        )}
+
+        {updMsg && (
+          <p
+            className={`mt-3 rounded-lg border px-3 py-2 text-xs ${
+              updMsg.type === 'ok'
+                ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-200'
+                : updMsg.type === 'err'
+                  ? 'border-rose-500/30 bg-rose-500/10 text-rose-200'
+                  : 'border-cyan-500/30 bg-cyan-500/10 text-cyan-200'
+            }`}
+          >
+            {updMsg.text}
+          </p>
+        )}
       </div>
 
       <div className="rounded-2xl border border-slate-800/90 bg-[#0f172a] p-5">

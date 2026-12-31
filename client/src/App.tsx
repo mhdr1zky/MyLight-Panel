@@ -46,6 +46,8 @@ export default function App() {
   const [authEnabled, setAuthEnabled] = useState(false);
   const [authenticated, setAuthenticated] = useState(true);
   const [authUser, setAuthUser] = useState<string | null>(null);
+  const [appVersion, setAppVersion] = useState<string | null>(null);
+  const [hasUpdate, setHasUpdate] = useState(false);
   const [loginUser, setLoginUser] = useState('admin');
   const [loginPass, setLoginPass] = useState('');
   const [loginBusy, setLoginBusy] = useState(false);
@@ -129,6 +131,15 @@ export default function App() {
   useEffect(() => {
     if (!authReady || !authenticated) return;
     void refreshDevices();
+    api
+      .getUpdateStatus()
+      .then((st) => {
+        setAppVersion(st.currentVersion);
+        setHasUpdate(Boolean(st.cachedCheck?.hasUpdate));
+      })
+      .catch(() => {
+        // ignore
+      });
   }, [authReady, authenticated, refreshDevices]);
 
   const handleLoginSubmit = async (e: React.FormEvent) => {
@@ -434,6 +445,8 @@ export default function App() {
         }}
         mobileOpen={mobileMenuOpen}
         onCloseMobile={() => setMobileMenuOpen(false)}
+        appVersion={appVersion}
+        hasUpdate={hasUpdate}
       />
 
       <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
@@ -625,6 +638,10 @@ export default function App() {
               onAuthChanged={(enabled, user) => {
                 setAuthEnabled(enabled);
                 setAuthUser(user);
+              }}
+              onUpdateStatusChanged={(ver, avail) => {
+                setAppVersion(ver);
+                setHasUpdate(avail);
               }}
             />
           ) : (

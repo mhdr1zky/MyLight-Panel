@@ -20,6 +20,7 @@ Cocok dijalankan di **komputer desktop pribadi** (Windows / macOS / Linux) maupu
 - **Plugins** — manajemen stack populer seperti **Web Stack**, **CasaOS**, **WiFi Manager (`nmcli`)**, **Samba NAS**, **Docker**, dan **Tunnel Helper** (Tailscale Serve/Funnel).
 - **Backups, Alerts & Health** — backup terjadwal ke USB / `rclone` (Google Drive, dll.), notifikasi **Telegram / Discord**, Process Manager, ZRAM guard, Services Manager, Cron & Security, Web Terminal (`xterm.js`).
 - **Export / Import Konfigurasi Terenkripsi** — pindahkan seluruh daftar server dalam 1 file `.mylight.enc` (kompatibel juga dengan `.stbpanel.enc` lama).
+- **Cek Versi & Auto-Update GitHub Releases** — cek rilis terbaru langsung dari menu **Servers & Settings** (atau badge versi di sidebar), unduh paket prebuilt ringan dengan verifikasi **SHA-256**, ganti `dist/` secara aman tanpa menyentuh `.env`/`server/data/`, dan **auto-restart `systemd`** otomatis. Tersedia opsi auto-cek tiap 6 jam dan auto-update otomatis.
 - **Login Dashboard & Kode Gerbang Akses** — ubah username/password login (di-hash `scrypt`) langsung dari menu **Servers & Settings**, dan sembunyikan halaman login di balik URL gerbang kustom (contoh: `http://IP:4100/kodeakses`, mirip aaPanel; akses langsung ke `/` menampilkan `404`).
 
 ---

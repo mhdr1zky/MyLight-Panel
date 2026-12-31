@@ -1,0 +1,557 @@
+import crypto from 'crypto';
+import fs from 'fs';
+import os from 'os';
+import path from 'path';
+import { execFile } from 'child_process';
+import { promisify } from 'util';
+import { DATA_DIR } from './utils/crypto';
+
+const execFileAsync = promisify(execFile);
+
+const APP_ROOT = path.resolve(__dirname, '..', '..');
+const UPDATES_CONFIG_PATH = path.join(DATA_DIR, 'updates.json');
+const ASSET_NAME = 'mylight-panel-prebuilt.tar.gz';
+const CHECKSUM_NAME = 'mylight-panel-prebuilt.tar.gz.sha256';
+const CACHE_TTL_MS = 10 * 60 * 1000;
+const AUTO_CHECK_INTERVAL_MS = 6 * 60 * 60 * 1000;
+
+export interface UpdateConfig {
+  autoCheck: boolean;
+  autoApply: boolean;
+  lastCheckedAt: string | null;
+  lastAutoUpdatedTo: string | null;
+}
+
+export interface UpdateCheckResult {
+  repo: string;
+  currentVersion: string;
+  latestVersion: string | null;
+  hasUpdate: boolean;
+  noReleasesYet: boolean;
+  releaseName: string | null;
+  releaseUrl: string | null;
+  releaseNotes: string;
+  publishedAt: string | null;
+  assetName: string | null;
+  assetUrl: string | null;
+  assetSizeBytes: number;
+  checksumUrl: string | null;
+  hasSha256: boolean;
+  checkedAt: string;
+  error: string | null;
+}
+
+export type UpdateState = 'idle' | 'downloading' | 'verifying' | 'installing' | 'restarting' | 'error';
+
+export interface UpdateStatus {
+  currentVersion: string;
+  repo: string;
+  autoRestartSupported: boolean;
+  state: UpdateState;
+  message: string;
+  targetVersion: string | null;
+  lastResult: {
+    ok: boolean;
+    fromVersion: string;
+    toVersion: string;
+    timestamp: string;
+    message: string;
+  } | null;
+  config: UpdateConfig;
+  cachedCheck: UpdateCheckResult | null;
+}
+
+let cachedCheck: UpdateCheckResult | null = null;
+let cachedAtMs = 0;
+let updateLock = false;
+let currentState: UpdateState = 'idle';
+let currentMessage = '';
+let currentTargetVersion: string | null = null;
+let lastResult: UpdateStatus['lastResult'] = null;
+let autoTimer: NodeJS.Timeout | null = null;
+
+export function getRepoSlug(): string {
+  return (process.env.MYLIGHT_GITHUB_REPO || 'mhdr1zky/MyLight-Panel').trim();
+}
+
+export function getCurrentVersion(): string {
+  try {
+    const pkgPath = path.join(APP_ROOT, 'package.json');
+    if (fs.existsSync(pkgPath)) {
+      const parsed = JSON.parse(fs.readFileSync(pkgPath, 'utf8'));
+      if (typeof parsed?.version === 'string' && parsed.version.trim()) {
+        return parsed.version.trim().replace(/^v/i, '');
+      }
+    }
+  } catch {
+    // ignore
+  }
+  return '1.0.0';
+}
+
+export function isAutoRestartSupported(): boolean {
+  return Boolean(process.env.INVOCATION_ID || process.env.JOURNAL_STREAM);
+}
+
+export function loadUpdateConfig(): UpdateConfig {
+  const defaults: UpdateConfig = {
+    autoCheck: true,
+    autoApply: false,
+    lastCheckedAt: null,
+    lastAutoUpdatedTo: null,
+  };
+  try {
+    if (!fs.existsSync(UPDATES_CONFIG_PATH)) return defaults;
+    const raw = JSON.parse(fs.readFileSync(UPDATES_CONFIG_PATH, 'utf8'));
+    return {
+      autoCheck: typeof raw?.autoCheck === 'boolean' ? raw.autoCheck : true,
+      autoApply: typeof raw?.autoApply === 'boolean' ? raw.autoApply : false,
+      lastCheckedAt: typeof raw?.lastCheckedAt === 'string' ? raw.lastCheckedAt : null,
+      lastAutoUpdatedTo: typeof raw?.lastAutoUpdatedTo === 'string' ? raw.lastAutoUpdatedTo : null,
+    };
+  } catch {
+    return defaults;
+  }
+}
+
+export function saveUpdateConfig(patch: Partial<UpdateConfig>): UpdateConfig {
+  const next: UpdateConfig = { ...loadUpdateConfig(), ...patch };
+  if (!fs.existsSync(DATA_DIR)) {
+    fs.mkdirSync(DATA_DIR, { recursive: true, mode: 0o700 });
+  }
+  fs.writeFileSync(UPDATES_CONFIG_PATH, JSON.stringify(next, null, 2), { mode: 0o600 });
+  return next;
+}
+
+function parseSemver(ver: string): [number, number, number] {
+  const clean = ver.trim().replace(/^v/i, '').split('-')[0];
+  const parts = clean.split('.').map((n) => Number.parseInt(n, 10));
+  return [
+    Number.isFinite(parts[0]) ? parts[0] : 0,
+    Number.isFinite(parts[1]) ? parts[1] : 0,
+    Number.isFinite(parts[2]) ? parts[2] : 0,
+  ];
+}
+
+export function isNewerVersion(latest: string, current: string): boolean {
+  const a = parseSemver(latest);
+  const b = parseSemver(current);
+  for (let i = 0; i < 3; i++) {
+    if (a[i] > b[i]) return true;
+    if (a[i] < b[i]) return false;
+  }
+  return false;
+}
+
+function githubHeaders(): Record<string, string> {
+  const headers: Record<string, string> = {
+    Accept: 'application/vnd.github+json',
+    'User-Agent': `MyLight-Panel/${getCurrentVersion()}`,
+    'X-GitHub-Api-Version': '2022-11-28',
+  };
+  const token = (process.env.GITHUB_TOKEN || process.env.MYLIGHT_GITHUB_TOKEN || '').trim();
+  if (token) {
+    headers.Authorization = `Bearer ${token}`;
+  }
+  return headers;
+}
+
+export async function checkForUpdates(force = false): Promise<UpdateCheckResult> {
+  const now = Date.now();
+  if (!force && cachedCheck && now - cachedAtMs < CACHE_TTL_MS) {
+    return cachedCheck;
+  }
+
+  const repo = getRepoSlug();
+  const currentVersion = getCurrentVersion();
+  const checkedAt = new Date().toISOString();
+
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 12000);
+    const res = await fetch(`https://api.github.com/repos/${repo}/releases/latest`, {
+      headers: githubHeaders(),
+      signal: controller.signal,
+    }).finally(() => clearTimeout(timer));
+
+    if (res.status === 404) {
+      const result: UpdateCheckResult = {
+        repo,
+        currentVersion,
+        latestVersion: null,
+        hasUpdate: false,
+        noReleasesYet: true,
+        releaseName: null,
+        releaseUrl: `https://github.com/${repo}/releases`,
+        releaseNotes: '',
+        publishedAt: null,
+        assetName: null,
+        assetUrl: null,
+        assetSizeBytes: 0,
+        checksumUrl: null,
+        hasSha256: false,
+        checkedAt,
+        error: null,
+      };
+      cachedCheck = result;
+      cachedAtMs = now;
+      saveUpdateConfig({ lastCheckedAt: checkedAt });
+      return result;
+    }
+
+    if (!res.ok) {
+      throw new Error(`GitHub API merespons HTTP ${res.status}`);
+    }
+
+    const data = (await res.json()) as {
+      tag_name?: string;
+      name?: string;
+      html_url?: string;
+      body?: string;
+      published_at?: string;
+      assets?: Array<{ name?: string; browser_download_url?: string; size?: number }>;
+    };
+
+    const rawTag = String(data.tag_name || '').trim();
+    const latestVersion = rawTag.replace(/^v/i, '') || null;
+    const assets = Array.isArray(data.assets) ? data.assets : [];
+    const bundleAsset = assets.find((a) => a.name === ASSET_NAME) || null;
+    const checksumAsset = assets.find((a) => a.name === CHECKSUM_NAME) || null;
+    const hasUpdate = latestVersion ? isNewerVersion(latestVersion, currentVersion) : false;
+
+    const result: UpdateCheckResult = {
+      repo,
+      currentVersion,
+      latestVersion,
+      hasUpdate,
+      noReleasesYet: false,
+      releaseName: data.name || rawTag || null,
+      releaseUrl: data.html_url || `https://github.com/${repo}/releases`,
+      releaseNotes: typeof data.body === 'string' ? data.body.slice(0, 6000) : '',
+      publishedAt: data.published_at || null,
+      assetName: bundleAsset?.name || null,
+      assetUrl: bundleAsset?.browser_download_url || null,
+      assetSizeBytes: typeof bundleAsset?.size === 'number' ? bundleAsset.size : 0,
+      checksumUrl: checksumAsset?.browser_download_url || null,
+      hasSha256: Boolean(checksumAsset?.browser_download_url),
+      checkedAt,
+      error: null,
+    };
+
+    cachedCheck = result;
+    cachedAtMs = now;
+    saveUpdateConfig({ lastCheckedAt: checkedAt });
+    return result;
+  } catch (err) {
+    const result: UpdateCheckResult = {
+      repo,
+      currentVersion,
+      latestVersion: cachedCheck?.latestVersion || null,
+      hasUpdate: false,
+      noReleasesYet: false,
+      releaseName: null,
+      releaseUrl: `https://github.com/${repo}/releases`,
+      releaseNotes: '',
+      publishedAt: null,
+      assetName: null,
+      assetUrl: null,
+      assetSizeBytes: 0,
+      checksumUrl: null,
+      hasSha256: false,
+      checkedAt,
+      error: err instanceof Error ? err.message : 'Gagal menghubungi GitHub Releases',
+    };
+    return result;
+  }
+}
+
+export function getUpdateStatus(): UpdateStatus {
+  return {
+    currentVersion: getCurrentVersion(),
+    repo: getRepoSlug(),
+    autoRestartSupported: isAutoRestartSupported(),
+    state: currentState,
+    message: currentMessage,
+    targetVersion: currentTargetVersion,
+    lastResult,
+    config: loadUpdateConfig(),
+    cachedCheck,
+  };
+}
+
+async function downloadToFile(url: string, destPath: string): Promise<void> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 120000);
+  try {
+    const res = await fetch(url, {
+      redirect: 'follow',
+      headers: {
+        'User-Agent': `MyLight-Panel/${getCurrentVersion()}`,
+      },
+      signal: controller.signal,
+    });
+    if (!res.ok) {
+      throw new Error(`Gagal mengunduh file rilis (HTTP ${res.status})`);
+    }
+    const arrayBuf = await res.arrayBuffer();
+    fs.writeFileSync(destPath, Buffer.from(arrayBuf));
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function sha256File(filePath: string): string {
+  const hash = crypto.createHash('sha256');
+  hash.update(fs.readFileSync(filePath));
+  return hash.digest('hex').toLowerCase();
+}
+
+function copyIfExists(src: string, dst: string): void {
+  if (!fs.existsSync(src)) return;
+  fs.cpSync(src, dst, { recursive: true, force: true });
+}
+
+function swapDirectory(srcDir: string, targetDir: string): void {
+  const backupDir = `${targetDir}.bak-upd`;
+  if (fs.existsSync(backupDir)) {
+    fs.rmSync(backupDir, { recursive: true, force: true });
+  }
+  const hadOld = fs.existsSync(targetDir);
+  if (hadOld) {
+    fs.renameSync(targetDir, backupDir);
+  }
+  try {
+    fs.cpSync(srcDir, targetDir, { recursive: true, force: true });
+    if (fs.existsSync(backupDir)) {
+      fs.rmSync(backupDir, { recursive: true, force: true });
+    }
+  } catch (err) {
+    if (fs.existsSync(targetDir)) {
+      fs.rmSync(targetDir, { recursive: true, force: true });
+    }
+    if (hadOld && fs.existsSync(backupDir)) {
+      fs.renameSync(backupDir, targetDir);
+    }
+    throw err;
+  }
+}
+
+export async function applyUpdate(opts?: { trigger?: 'manual' | 'auto' }): Promise<{
+  ok: true;
+  fromVersion: string;
+  toVersion: string;
+  restarting: boolean;
+  autoRestartSupported: boolean;
+  message: string;
+}> {
+  if (updateLock) {
+    throw new Error('Proses pembaruan sedang berjalan. Mohon tunggu hingga selesai.');
+  }
+
+  updateLock = true;
+  const fromVersion = getCurrentVersion();
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mylight-upd-'));
+
+  try {
+    currentState = 'downloading';
+    currentMessage = 'Memeriksa rilis terbaru di GitHub...';
+    const check = await checkForUpdates(true);
+
+    if (check.error) {
+      throw new Error(check.error);
+    }
+    if (check.noReleasesYet || !check.latestVersion) {
+      throw new Error('Belum ada rilis resmi di GitHub Releases.');
+    }
+    if (!check.hasUpdate) {
+      throw new Error(`MyLight Panel sudah menggunakan versi terbaru (v${fromVersion}).`);
+    }
+    if (!check.assetUrl) {
+      throw new Error(
+        `Rilis v${check.latestVersion} belum menyertakan file prebuilt "${ASSET_NAME}".`
+      );
+    }
+
+    currentTargetVersion = check.latestVersion;
+    currentMessage = `Mengunduh MyLight Panel v${check.latestVersion}...`;
+    const tarPath = path.join(tmpDir, ASSET_NAME);
+    await downloadToFile(check.assetUrl, tarPath);
+
+    if (check.checksumUrl) {
+      currentState = 'verifying';
+      currentMessage = 'Memverifikasi integritas file (SHA-256)...';
+      const sumPath = path.join(tmpDir, CHECKSUM_NAME);
+      await downloadToFile(check.checksumUrl, sumPath);
+      const expected = fs.readFileSync(sumPath, 'utf8').trim().split(/\s+/)[0]?.toLowerCase() || '';
+      const actual = sha256File(tarPath);
+      if (!expected || expected !== actual) {
+        throw new Error('Verifikasi SHA-256 gagal! File unduhan tidak cocok atau rusak.');
+      }
+    }
+
+    currentState = 'installing';
+    currentMessage = 'Mengekstrak & memasang pembaruan...';
+    const stageDir = path.join(tmpDir, 'stage');
+    fs.mkdirSync(stageDir, { recursive: true });
+    await execFileAsync('tar', ['-xzf', tarPath, '-C', stageDir], { timeout: 60000 });
+
+    const stageServerDist = path.join(stageDir, 'server', 'dist');
+    const stageClientDist = path.join(stageDir, 'client', 'dist');
+    if (
+      !fs.existsSync(path.join(stageServerDist, 'index.js')) ||
+      !fs.existsSync(path.join(stageClientDist, 'index.html'))
+    ) {
+      throw new Error('Isi paket rilis tidak lengkap (server/dist atau client/dist tidak ditemukan).');
+    }
+
+    // Detect if server dependencies changed
+    const curLockPath = path.join(APP_ROOT, 'server', 'package-lock.json');
+    const newLockPath = path.join(stageDir, 'server', 'package-lock.json');
+    let lockChanged = false;
+    if (fs.existsSync(newLockPath)) {
+      if (!fs.existsSync(curLockPath)) {
+        lockChanged = true;
+      } else {
+        lockChanged = sha256File(curLockPath) !== sha256File(newLockPath);
+      }
+    }
+
+    // Atomically swap dist folders (never touch server/data/ or .env)
+    swapDirectory(stageServerDist, path.join(APP_ROOT, 'server', 'dist'));
+    swapDirectory(stageClientDist, path.join(APP_ROOT, 'client', 'dist'));
+
+    // Copy updated metadata & helper scripts
+    copyIfExists(path.join(stageDir, 'package.json'), path.join(APP_ROOT, 'package.json'));
+    copyIfExists(
+      path.join(stageDir, 'server', 'package.json'),
+      path.join(APP_ROOT, 'server', 'package.json')
+    );
+    copyIfExists(
+      path.join(stageDir, 'server', 'package-lock.json'),
+      path.join(APP_ROOT, 'server', 'package-lock.json')
+    );
+    copyIfExists(path.join(stageDir, 'deploy'), path.join(APP_ROOT, 'deploy'));
+
+    for (const script of [
+      'start-windows.bat',
+      'start-windows-hidden.vbs',
+      'stop-windows.bat',
+      'update-windows.bat',
+      'start-desktop.sh',
+      'update.sh',
+    ]) {
+      copyIfExists(path.join(stageDir, script), path.join(APP_ROOT, script));
+    }
+
+    if (lockChanged) {
+      currentMessage = 'Memperbarui dependensi produksi server...';
+      const npmCmd = process.platform === 'win32' ? 'npm.cmd' : 'npm';
+      await execFileAsync(
+        npmCmd,
+        ['--prefix', path.join(APP_ROOT, 'server'), 'install', '--omit=dev', '--no-audit', '--no-fund'],
+        { timeout: 180000 }
+      );
+    }
+
+    if (opts?.trigger === 'auto') {
+      saveUpdateConfig({ lastAutoUpdatedTo: check.latestVersion });
+    }
+
+    cachedCheck = {
+      ...check,
+      currentVersion: check.latestVersion,
+      hasUpdate: false,
+    };
+    cachedAtMs = Date.now();
+
+    const autoRestart = isAutoRestartSupported();
+    const message = autoRestart
+      ? `Berhasil diperbarui dari v${fromVersion} ke v${check.latestVersion}. Layanan sedang restart otomatis (±5 detik)...`
+      : `Berhasil diperbarui dari v${fromVersion} ke v${check.latestVersion}. Silakan restart MyLight Panel untuk memuat versi baru.`;
+
+    currentState = autoRestart ? 'restarting' : 'idle';
+    currentMessage = message;
+    lastResult = {
+      ok: true,
+      fromVersion,
+      toVersion: check.latestVersion,
+      timestamp: new Date().toISOString(),
+      message,
+    };
+
+    console.log(`[MyLight Panel] Updated v${fromVersion} -> v${check.latestVersion}`);
+
+    if (autoRestart) {
+      setTimeout(() => {
+        console.log('[MyLight Panel] Exiting cleanly so systemd restarts into the new version...');
+        process.exit(0);
+      }, 900);
+    }
+
+    return {
+      ok: true,
+      fromVersion,
+      toVersion: check.latestVersion,
+      restarting: autoRestart,
+      autoRestartSupported: autoRestart,
+      message,
+    };
+  } catch (err) {
+    const errMsg = err instanceof Error ? err.message : 'Gagal memperbarui MyLight Panel';
+    currentState = 'error';
+    currentMessage = errMsg;
+    lastResult = {
+      ok: false,
+      fromVersion,
+      toVersion: currentTargetVersion || fromVersion,
+      timestamp: new Date().toISOString(),
+      message: errMsg,
+    };
+    throw err;
+  } finally {
+    updateLock = false;
+    try {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    } catch {
+      // ignore cleanup errors
+    }
+  }
+}
+
+async function runAutoCheckCycle(): Promise<void> {
+  if (updateLock) return;
+  const cfg = loadUpdateConfig();
+  if (!cfg.autoCheck) return;
+  const res = await checkForUpdates(true);
+  if (
+    cfg.autoApply &&
+    res.hasUpdate &&
+    res.latestVersion &&
+    res.assetUrl &&
+    isAutoRestartSupported()
+  ) {
+    console.log(
+      `[MyLight Panel] Auto-update enabled: applying v${res.currentVersion} -> v${res.latestVersion}...`
+    );
+    try {
+      await applyUpdate({ trigger: 'auto' });
+    } catch (err) {
+      console.error(
+        '[MyLight Panel] Auto-update failed:',
+        err instanceof Error ? err.message : err
+      );
+    }
+  }
+}
+
+export function startUpdateChecker(): void {
+  if (autoTimer) return;
+  // First gentle check 45s after boot
+  setTimeout(() => {
+    void runAutoCheckCycle();
+  }, 45000).unref();
+  autoTimer = setInterval(() => {
+    void runAutoCheckCycle();
+  }, AUTO_CHECK_INTERVAL_MS);
+  autoTimer.unref();
+}

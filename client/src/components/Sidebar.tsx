@@ -31,6 +31,8 @@ interface SidebarProps {
   onAddDevice: () => void;
   mobileOpen: boolean;
   onCloseMobile: () => void;
+  appVersion?: string | null;
+  hasUpdate?: boolean;
 }
 
 interface MenuItem {
@@ -68,6 +70,8 @@ export function Sidebar({
   onAddDevice,
   mobileOpen,
   onCloseMobile,
+  appVersion,
+  hasUpdate,
 }: SidebarProps) {
   const content = (
     <div className="flex h-full flex-col border-r border-slate-800/90 bg-[#0d1424]">
@@ -163,7 +167,22 @@ export function Sidebar({
       {/* Footer */}
       <div className="border-t border-slate-800/80 px-4 py-3 text-[11px] text-slate-500">
         <div className="flex items-center justify-between">
-          <span>MyLight Panel</span>
+          <button
+            onClick={() => {
+              onSelectTab('settings');
+              onCloseMobile();
+            }}
+            className="inline-flex items-center gap-1.5 text-left transition hover:text-cyan-300"
+            title={hasUpdate ? 'Update tersedia — buka Settings' : 'Versi MyLight Panel'}
+          >
+            <span>{appVersion ? `v${appVersion}` : 'MyLight Panel'}</span>
+            {hasUpdate && (
+              <span className="inline-flex items-center gap-1 rounded-full bg-amber-500/20 px-1.5 py-0.5 text-[9px] font-semibold text-amber-300">
+                <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-amber-400" />
+                Update
+              </span>
+            )}
+          </button>
           <span className="text-emerald-400/90">AES-256-GCM</span>
         </div>
       </div>
