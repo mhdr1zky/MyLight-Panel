@@ -1981,7 +1981,11 @@ router.post('/:id/plugins/:pluginId/enable', async (req, res) => {
       logs.push('CasaOS diaktifkan.');
     } else if (pluginId === 'docker') {
       const cfg = sanitizeDockerConfig(saved.config as Partial<DockerConfig>);
-      const sRes = await sshPool.exec(deviceId, buildServiceCommand('start', cfg.dockerServices), 60000);
+      const sRes = await sshPool.exec(
+        deviceId,
+        `${buildServiceCommand('enable', cfg.dockerServices)}\n${buildServiceCommand('start', cfg.dockerServices)}`,
+        60000
+      );
       if (sRes.stdout.trim()) logs.push(sRes.stdout.trim());
       if (cfg.rememberContainers && cfg.lastContainers.length > 0) {
         const restoreCmd = cfg.lastContainers
@@ -2098,9 +2102,13 @@ router.post('/:id/plugins/:pluginId/disable', async (req, res) => {
           logs.push(`Menyimpan container aktif: ${running.join(', ')}`);
         }
       }
-      const sRes = await sshPool.exec(deviceId, buildServiceCommand('stop', cfg.dockerServices), 60000);
+      const sRes = await sshPool.exec(
+        deviceId,
+        `${buildServiceCommand('stop', cfg.dockerServices)}\n${buildServiceCommand('disable', cfg.dockerServices)}`,
+        60000
+      );
       if (sRes.stdout.trim()) logs.push(sRes.stdout.trim());
-      logs.push('Docker Engine dinonaktifkan.');
+      logs.push('Docker Engine dinonaktifkan & tidak akan auto-start saat boot.');
     } else if (pluginId === 'samba-nas') {
       const sRes = await sshPool.exec(deviceId, buildServiceCommand('stop', ['smbd', 'nmbd']), 30000);
       if (sRes.stdout.trim()) logs.push(sRes.stdout.trim());

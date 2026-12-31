@@ -1508,6 +1508,38 @@ export function PluginsPage({ deviceId, onNotify }: PluginsPageProps) {
                 )}
               </div>
 
+              {/* Quick Access Guide: Windows, Linux, Android */}
+              <div className="space-y-2 rounded-xl border border-cyan-500/20 bg-cyan-500/5 p-3 text-[11px]">
+                <div className="font-semibold text-cyan-200">
+                  Panduan Singkat Akses Share
+                </div>
+                <div className="grid gap-2 text-slate-300">
+                  <div>
+                    <span className="font-semibold text-slate-100">Windows (File Explorer):</span>{' '}
+                    Tekan <code className="rounded bg-slate-900 px-1 py-0.5 font-mono text-[10px] text-cyan-300">Win + R</code>, ketik{' '}
+                    <code className="rounded bg-slate-900 px-1 py-0.5 font-mono text-[10px] text-emerald-300">
+                      \\&lt;IP_STB&gt;\{sambaShares[0]?.name || 'nama-share'}
+                    </code>{' '}
+                    lalu Enter. Bisa juga klik kanan <em>This PC → Map network drive</em>.
+                  </div>
+                  <div>
+                    <span className="font-semibold text-slate-100">Linux (File Manager / Nautilus / Thunar):</span>{' '}
+                    Masukkan alamat{' '}
+                    <code className="rounded bg-slate-900 px-1 py-0.5 font-mono text-[10px] text-emerald-300">
+                      smb://&lt;IP_STB&gt;/{sambaShares[0]?.name || 'nama-share'}
+                    </code>{' '}
+                    di address bar / <em>Connect to Server</em>.
+                  </div>
+                  <div>
+                    <span className="font-semibold text-slate-100">Android:</span>{' '}
+                    Gunakan aplikasi file manager yang mendukung SMB (mis. <em>CX File Explorer</em>, <em>Solid Explorer</em>, atau <em>MixPlorer</em>) → tambah <strong>SMB / Jaringan Lokal</strong> → isi Host <code className="rounded bg-slate-900 px-1 py-0.5 font-mono text-[10px] text-emerald-300">&lt;IP_STB&gt;</code> (port <code className="rounded bg-slate-900 px-1 py-0.5 font-mono text-[10px] text-cyan-300">445</code>), lalu pilih <em>Anonymous</em> (jika Guest OK) atau isi username &amp; password Samba.
+                  </div>
+                </div>
+                <div className="text-[10px] text-slate-400">
+                  Ganti <code className="font-mono text-slate-300">&lt;IP_STB&gt;</code> dengan IP LAN, WiFi, atau Tailscale STB Anda.
+                </div>
+              </div>
+
               {/* Add share form */}
               <div className="space-y-2.5 rounded-xl border border-slate-800 bg-slate-950/70 p-3">
                 <div className="font-semibold text-slate-200">Tambah / Update Folder Share</div>
