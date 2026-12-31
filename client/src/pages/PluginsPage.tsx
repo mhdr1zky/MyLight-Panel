@@ -1,0 +1,1620 @@
+import { useCallback, useEffect, useState } from 'react';
+import {
+  AlertTriangle,
+  CheckCircle2,
+  Container,
+  Download,
+  Globe,
+  HardDrive,
+  Lock,
+  Network,
+  Power,
+  PowerOff,
+  Puzzle,
+  RefreshCw,
+  Settings,
+  Trash2,
+  Wifi,
+  X,
+} from 'lucide-react';
+import { api, formatBytes } from '../api';
+import type {
+  CasaOsConfig,
+  CasaOsLiveProbe,
+  DockerConfig,
+  DockerLiveProbe,
+  PluginHostPreflight,
+  PluginItem,
+  SambaLiveProbe,
+  SambaShareItem,
+  TunnelHelperStatus,
+  TunnelLiveProbe,
+  WebStackLiveProbe,
+  WifiLiveProbe,
+  WifiNetworkItem,
+} from '../types';
+
+interface PluginsPageProps {
+  deviceId: string;
+  onNotify: (type: 'success' | 'error', msg: string) => void;
+}
+
+type FilterTab = 'all' | 'installed' | 'active';
+
+function statusBadge(status: PluginItem['status']) {
+  if (status === 'active') {
+    return (
+      <span className="inline-flex items-center gap-1 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2 py-0.5 text-[10px] font-semibold text-emerald-300">
+        <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
+        Active
+      </span>
+    );
+  }
+  if (status === 'disabled') {
+    return (
+      <span className="inline-flex items-center gap-1 rounded-full border border-amber-500/30 bg-amber-500/10 px-2 py-0.5 text-[10px] font-semibold text-amber-300">
+        Disabled
+      </span>
+    );
+  }
+  if (status === 'coming_soon') {
+    return (
+      <span className="inline-flex items-center rounded-full border border-slate-700 bg-slate-800/80 px-2 py-0.5 text-[10px] font-semibold text-slate-400">
+        Segera Hadir
+      </span>
+    );
+  }
+  return (
+    <span className="inline-flex items-center rounded-full border border-slate-700 bg-slate-900 px-2 py-0.5 text-[10px] font-semibold text-slate-400">
+      Belum Terpasang
+    </span>
+  );
+}
+
+function servicePill(label: string, state: string) {
+  const active = state === 'active';
+  return (
+    <span
+      className={`inline-flex items-center gap-1.5 rounded-lg border px-2 py-0.5 text-[10px] font-medium ${
+        active
+          ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-300'
+          : 'border-slate-700/80 bg-slate-900/80 text-slate-400'
+      }`}
+    >
+      <span className={`h-1.5 w-1.5 rounded-full ${active ? 'bg-emerald-400' : 'bg-slate-600'}`} />
+      {label}: {active ? 'ON' : 'OFF'}
+    </span>
+  );
+}
+
+function isWebStackLive(live: PluginItem['live']): live is WebStackLiveProbe {
+  return Boolean(live && 'nginxInstalled' in live);
+}
+
+function isCasaOsLive(live: PluginItem['live']): live is CasaOsLiveProbe {
+  return Boolean(live && 'casaosInstalled' in live);
+}
+
+function isDockerLive(live: PluginItem['live']): live is DockerLiveProbe {
+  return Boolean(live && 'dockerInstalled' in live);
+}
+
+function isTunnelLive(live: PluginItem['live']): live is TunnelLiveProbe {
+  return Boolean(live && 'tailscaleInstalled' in live);
+}
+
+function isSambaLive(live: PluginItem['live']): live is SambaLiveProbe {
+  return Boolean(live && 'sambaInstalled' in live);
+}
+
+function isWifiLive(live: PluginItem['live']): live is WifiLiveProbe {
+  return Boolean(live && 'nmcliInstalled' in live);
+}
+
+export function PluginsPage({ deviceId, onNotify }: PluginsPageProps) {
+  const [plugins, setPlugins] = useState<PluginItem[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [filter, setFilter] = useState<FilterTab>('all');
+  const [busyId, setBusyId] = useState<string | null>(null);
+  const [lastLog, setLastLog] = useState<{ title: string; output: string } | null>(null);
+
+  // Install modal state
+  const [installTarget, setInstallTarget] = useState<PluginItem | null>(null);
+  const [preflight, setPreflight] = useState<PluginHostPreflight | null>(null);
+  const [preflightLoading, setPreflightLoading] = useState(false);
+  const [startNow, setStartNow] = useState(true);
+  const [usbMount, setUsbMount] = useState('');
+  const [casaosPort, setCasaosPort] = useState(81);
+  const [installDocker, setInstallDocker] = useState(false);
+  const [installCasaos, setInstallCasaos] = useState(false);
+  const [configureDockerUsb, setConfigureDockerUsb] = useState(false);
+
+  // Disable modal state
+  const [disableTarget, setDisableTarget] = useState<PluginItem | null>(null);
+  const [dropCacheOnDisable, setDropCacheOnDisable] = useState(false);
+
+  // Delete modal state
+  const [deleteTarget, setDeleteTarget] = useState<PluginItem | null>(null);
+  const [purgeApps, setPurgeApps] = useState(false);
+  const [confirmText, setConfirmText] = useState('');
+
+  // Config modal state (CasaOS port / Docker rememberContainers)
+  const [configTarget, setConfigTarget] = useState<PluginItem | null>(null);
+  const [cfgPort, setCfgPort] = useState(81);
+  const [cfgRemember, setCfgRemember] = useState(true);
+  const [savingConfig, setSavingConfig] = useState(false);
+
+  // WiFi Manager modal state
+  const [wifiOpen, setWifiOpen] = useState(false);
+  const [wifiScanning, setWifiScanning] = useState(false);
+  const [wifiNetworks, setWifiNetworks] = useState<WifiNetworkItem[]>([]);
+  const [wifiError, setWifiError] = useState<string | null>(null);
+  const [wifiSelected, setWifiSelected] = useState<WifiNetworkItem | null>(null);
+  const [wifiPassword, setWifiPassword] = useState('');
+  const [wifiBusy, setWifiBusy] = useState(false);
+
+  // Samba / NAS Share modal state
+  const [sambaOpen, setSambaOpen] = useState(false);
+  const [sambaLoading, setSambaLoading] = useState(false);
+  const [sambaShares, setSambaShares] = useState<SambaShareItem[]>([]);
+  const [sambaBusy, setSambaBusy] = useState(false);
+  const [shareName, setShareName] = useState('');
+  const [sharePath, setSharePath] = useState('/mnt/');
+  const [shareComment, setShareComment] = useState('');
+  const [shareReadOnly, setShareReadOnly] = useState(false);
+  const [shareGuestOk, setShareGuestOk] = useState(true);
+  const [smbUser, setSmbUser] = useState('');
+  const [smbPass, setSmbPass] = useState('');
+
+  // Tunnel & HTTPS Helper modal state
+  const [tunnelOpen, setTunnelOpen] = useState(false);
+  const [tunnelLoading, setTunnelLoading] = useState(false);
+  const [tunnelStatus, setTunnelStatus] = useState<TunnelHelperStatus | null>(null);
+  const [tunnelPort, setTunnelPort] = useState(80);
+  const [tunnelBusy, setTunnelBusy] = useState(false);
+
+  const loadPlugins = useCallback(async () => {
+    setLoading(true);
+    try {
+      const res = await api.listPlugins(deviceId);
+      setPlugins(res.plugins);
+    } catch (err) {
+      onNotify('error', err instanceof Error ? err.message : 'Gagal memuat daftar plugin');
+    } finally {
+      setLoading(false);
+    }
+  }, [deviceId, onNotify]);
+
+  useEffect(() => {
+    void loadPlugins();
+  }, [loadPlugins]);
+
+  const openInstallModal = async (plugin: PluginItem) => {
+    setInstallTarget(plugin);
+    setPreflightLoading(true);
+    setPreflight(null);
+    setStartNow(true);
+    try {
+      const pf = await api.getPluginPreflight(deviceId, plugin.id);
+      setPreflight(pf);
+      if (plugin.id === 'casaos') {
+        setCasaosPort(pf.casaosPort && pf.casaosPort !== 80 ? pf.casaosPort : 81);
+        setInstallCasaos(!pf.casaosInstalled);
+      } else if (plugin.id === 'docker') {
+        setUsbMount(pf.usbMounts[0]?.mount || '');
+        setInstallDocker(!pf.dockerInstalled);
+        setConfigureDockerUsb(Boolean(pf.usbMounts[0]?.mount && !pf.dockerDataRoot));
+      }
+    } catch (err) {
+      onNotify('error', err instanceof Error ? err.message : 'Pre-flight check gagal');
+    } finally {
+      setPreflightLoading(false);
+    }
+  };
+
+  const handleInstall = async () => {
+    if (!installTarget) return;
+    setBusyId(`${installTarget.id}:install`);
+    try {
+      const payload =
+        installTarget.id === 'casaos'
+          ? { startNow, casaosPort, installCasaos }
+          : installTarget.id === 'docker'
+          ? {
+              startNow,
+              usbMount: usbMount || undefined,
+              installDocker,
+              configureDockerUsb: Boolean(configureDockerUsb && usbMount),
+            }
+          : { startNow };
+
+      const res = await api.installPlugin(deviceId, installTarget.id, payload);
+      setLastLog({ title: `Log Install ${installTarget.shortName}`, output: res.output });
+      onNotify('success', `Plugin ${installTarget.shortName} berhasil dipasang`);
+      setInstallTarget(null);
+      await loadPlugins();
+    } catch (err) {
+      onNotify('error', err instanceof Error ? err.message : 'Gagal memasang plugin');
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleEnable = async (plugin: PluginItem) => {
+    setBusyId(`${plugin.id}:enable`);
+    try {
+      const res = await api.enablePlugin(deviceId, plugin.id);
+      if (res.output) {
+        setLastLog({ title: `Log Aktifkan ${plugin.shortName}`, output: res.output });
+      }
+      onNotify('success', `Plugin ${plugin.shortName} diaktifkan`);
+      await loadPlugins();
+    } catch (err) {
+      onNotify('error', err instanceof Error ? err.message : 'Gagal mengaktifkan plugin');
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleConfirmDisable = async () => {
+    if (!disableTarget) return;
+    setBusyId(`${disableTarget.id}:disable`);
+    try {
+      const res = await api.disablePlugin(deviceId, disableTarget.id, dropCacheOnDisable);
+      setDisableTarget(null);
+      setDropCacheOnDisable(false);
+      if (res.output) {
+        setLastLog({ title: `Log Nonaktifkan ${disableTarget.shortName}`, output: res.output });
+      }
+      onNotify('success', `Plugin ${disableTarget.shortName} dinonaktifkan`);
+      await loadPlugins();
+    } catch (err) {
+      onNotify('error', err instanceof Error ? err.message : 'Gagal menonaktifkan plugin');
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleConfirmDelete = async () => {
+    if (!deleteTarget) return;
+    if (deleteTarget.id === 'casaos' && purgeApps && confirmText !== 'HAPUS') {
+      onNotify('error', 'Ketik HAPUS untuk konfirmasi penghapusan CasaOS');
+      return;
+    }
+    setBusyId(`${deleteTarget.id}:delete`);
+    try {
+      const res = await api.deletePlugin(deviceId, deleteTarget.id, {
+        purgeApps: deleteTarget.id === 'casaos' ? purgeApps : false,
+        confirmText,
+      });
+      setDeleteTarget(null);
+      setPurgeApps(false);
+      setConfirmText('');
+      setLastLog({ title: `Log Hapus ${deleteTarget.shortName}`, output: res.output });
+      onNotify('success', `Plugin ${deleteTarget.shortName} dihapus`);
+      await loadPlugins();
+    } catch (err) {
+      onNotify('error', err instanceof Error ? err.message : 'Gagal menghapus plugin');
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const openConfigModal = (plugin: PluginItem) => {
+    setConfigTarget(plugin);
+    if (plugin.id === 'casaos') {
+      const cfg = plugin.config as CasaOsConfig;
+      const live = isCasaOsLive(plugin.live) ? plugin.live : null;
+      setCfgPort(cfg?.casaosPort || live?.casaosPort || 81);
+    } else if (plugin.id === 'docker') {
+      const cfg = plugin.config as DockerConfig;
+      setCfgRemember(cfg?.rememberContainers !== false);
+    }
+  };
+
+  const handleSaveConfig = async () => {
+    if (!configTarget) return;
+    setSavingConfig(true);
+    try {
+      const payload =
+        configTarget.id === 'casaos'
+          ? { casaosPort: cfgPort }
+          : { rememberContainers: cfgRemember };
+      const res = await api.updatePluginConfig(deviceId, configTarget.id, payload);
+      onNotify('success', `Pengaturan ${configTarget.shortName} disimpan`);
+      if (res.output) {
+        setLastLog({ title: `Log Simpan ${configTarget.shortName}`, output: res.output });
+      }
+      setConfigTarget(null);
+      await loadPlugins();
+    } catch (err) {
+      onNotify('error', err instanceof Error ? err.message : 'Gagal menyimpan pengaturan');
+    } finally {
+      setSavingConfig(false);
+    }
+  };
+
+  const scanWifi = useCallback(async () => {
+    setWifiScanning(true);
+    setWifiError(null);
+    try {
+      const res = await api.scanWifiNetworks(deviceId);
+      setWifiNetworks(res.networks);
+    } catch (err) {
+      setWifiError(err instanceof Error ? err.message : 'Gagal memindai jaringan WiFi');
+    } finally {
+      setWifiScanning(false);
+    }
+  }, [deviceId]);
+
+  const openWifiModal = () => {
+    setWifiOpen(true);
+    setWifiSelected(null);
+    setWifiPassword('');
+    void scanWifi();
+  };
+
+  const handleWifiConnect = async () => {
+    if (!wifiSelected) return;
+    setWifiBusy(true);
+    try {
+      const res = await api.connectWifiNetwork(deviceId, {
+        ssid: wifiSelected.ssid,
+        password: wifiPassword || undefined,
+        iface: wifiSelected.device || undefined,
+      });
+      onNotify('success', `Terhubung ke WiFi ${wifiSelected.ssid}`);
+      setLastLog({ title: `Log WiFi Connect (${wifiSelected.ssid})`, output: res.output });
+      setWifiSelected(null);
+      setWifiPassword('');
+      await scanWifi();
+      await loadPlugins();
+    } catch (err) {
+      onNotify('error', err instanceof Error ? err.message : 'Gagal terhubung ke WiFi');
+    } finally {
+      setWifiBusy(false);
+    }
+  };
+
+  const handleWifiDisconnect = async (iface?: string) => {
+    setWifiBusy(true);
+    try {
+      const res = await api.disconnectWifiNetwork(deviceId, iface);
+      onNotify('success', 'Koneksi WiFi diputus');
+      setLastLog({ title: 'Log WiFi Disconnect', output: res.output });
+      await scanWifi();
+      await loadPlugins();
+    } catch (err) {
+      onNotify('error', err instanceof Error ? err.message : 'Gagal memutuskan WiFi');
+    } finally {
+      setWifiBusy(false);
+    }
+  };
+
+  const loadSambaShares = useCallback(async () => {
+    setSambaLoading(true);
+    try {
+      const res = await api.listSambaShares(deviceId);
+      setSambaShares(res.shares);
+    } catch (err) {
+      onNotify('error', err instanceof Error ? err.message : 'Gagal membaca daftar share Samba');
+    } finally {
+      setSambaLoading(false);
+    }
+  }, [deviceId, onNotify]);
+
+  const openSambaModal = () => {
+    setSambaOpen(true);
+    void loadSambaShares();
+  };
+
+  const handleSaveShare = async () => {
+    if (!shareName.trim() || !sharePath.trim()) {
+      onNotify('error', 'Nama share dan path folder wajib diisi');
+      return;
+    }
+    setSambaBusy(true);
+    try {
+      const res = await api.saveSambaShare(deviceId, {
+        name: shareName.trim(),
+        path: sharePath.trim(),
+        comment: shareComment.trim() || undefined,
+        readOnly: shareReadOnly,
+        guestOk: shareGuestOk,
+      });
+      onNotify('success', `Share [${shareName.trim()}] disimpan`);
+      setLastLog({ title: `Log Samba Share (${shareName.trim()})`, output: res.output });
+      setShareName('');
+      setShareComment('');
+      await loadSambaShares();
+    } catch (err) {
+      onNotify('error', err instanceof Error ? err.message : 'Gagal menyimpan share Samba');
+    } finally {
+      setSambaBusy(false);
+    }
+  };
+
+  const handleDeleteShare = async (name: string) => {
+    setSambaBusy(true);
+    try {
+      const res = await api.deleteSambaShare(deviceId, name);
+      onNotify('success', `Share [${name}] dihapus`);
+      setLastLog({ title: `Log Hapus Samba Share (${name})`, output: res.output });
+      await loadSambaShares();
+    } catch (err) {
+      onNotify('error', err instanceof Error ? err.message : 'Gagal menghapus share Samba');
+    } finally {
+      setSambaBusy(false);
+    }
+  };
+
+  const handleSaveSambaUser = async () => {
+    if (!smbUser.trim() || !smbPass) {
+      onNotify('error', 'Username dan password Samba wajib diisi');
+      return;
+    }
+    setSambaBusy(true);
+    try {
+      const res = await api.saveSambaUser(deviceId, {
+        username: smbUser.trim(),
+        password: smbPass,
+      });
+      onNotify('success', `User Samba "${smbUser.trim()}" disimpan`);
+      setLastLog({ title: `Log Samba User (${smbUser.trim()})`, output: res.output });
+      setSmbUser('');
+      setSmbPass('');
+    } catch (err) {
+      onNotify('error', err instanceof Error ? err.message : 'Gagal menyimpan user Samba');
+    } finally {
+      setSambaBusy(false);
+    }
+  };
+
+  const loadTunnelStatus = useCallback(async () => {
+    setTunnelLoading(true);
+    try {
+      const st = await api.getTunnelStatus(deviceId);
+      setTunnelStatus(st);
+    } catch (err) {
+      onNotify('error', err instanceof Error ? err.message : 'Gagal membaca status Tunnel');
+    } finally {
+      setTunnelLoading(false);
+    }
+  }, [deviceId, onNotify]);
+
+  const openTunnelModal = () => {
+    setTunnelOpen(true);
+    void loadTunnelStatus();
+  };
+
+  const handleTailscaleAction = async (action: 'serve' | 'funnel' | 'reset', port?: number) => {
+    setTunnelBusy(true);
+    try {
+      const res = await api.runTailscaleTunnel(deviceId, { action, port });
+      onNotify('success', `Tailscale ${action} selesai`);
+      setLastLog({ title: `Log Tailscale ${action}`, output: res.output });
+      await loadTunnelStatus();
+    } catch (err) {
+      onNotify('error', err instanceof Error ? err.message : `Gagal menjalankan tailscale ${action}`);
+    } finally {
+      setTunnelBusy(false);
+    }
+  };
+
+  const filtered = plugins.filter((p) => {
+    if (filter === 'installed') return p.installed;
+    if (filter === 'active') return p.enabled;
+    return true;
+  });
+
+  return (
+    <div className="space-y-6">
+      {/* Header */}
+      <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-800 bg-[#0f172a]/90 p-5">
+        <div className="flex items-center gap-3">
+          <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-gradient-to-br from-cyan-500/20 to-emerald-500/20 text-cyan-300 ring-1 ring-cyan-500/30">
+            <Puzzle className="h-5 w-5" />
+          </div>
+          <div>
+            <h2 className="text-base font-bold text-slate-100">Plugin Manager</h2>
+            <p className="text-xs text-slate-400">
+              Pasang, aktifkan, nonaktifkan, atau hapus setiap plugin secara terpisah per STB.
+            </p>
+          </div>
+        </div>
+        <div className="flex items-center gap-2">
+          <div className="flex rounded-xl border border-slate-800 bg-slate-950/70 p-1 text-xs">
+            {(
+              [
+                ['all', 'Semua'],
+                ['installed', 'Terpasang'],
+                ['active', 'Aktif'],
+              ] as Array<[FilterTab, string]>
+            ).map(([key, label]) => (
+              <button
+                key={key}
+                onClick={() => setFilter(key)}
+                className={`rounded-lg px-3 py-1.5 font-medium transition ${
+                  filter === key
+                    ? 'bg-cyan-500/20 text-cyan-300'
+                    : 'text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+          <button
+            onClick={() => void loadPlugins()}
+            disabled={loading}
+            className="inline-flex items-center gap-1.5 rounded-xl border border-slate-700 bg-slate-900 px-3 py-2 text-xs font-medium text-slate-200 transition hover:bg-slate-800 disabled:opacity-60"
+          >
+            <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
+            Refresh
+          </button>
+        </div>
+      </div>
+
+      {/* Plugin Cards Grid */}
+      <div className="grid gap-4 md:grid-cols-2">
+        {filtered.map((plugin) => {
+          const isComingSoon = Boolean(plugin.comingSoon);
+          const webLive = plugin.id === 'web-stack' && isWebStackLive(plugin.live) ? plugin.live : null;
+          const casaLive = plugin.id === 'casaos' && isCasaOsLive(plugin.live) ? plugin.live : null;
+          const dockerLive = plugin.id === 'docker' && isDockerLive(plugin.live) ? plugin.live : null;
+          const tunnelLive = plugin.id === 'tunnel-helper' && isTunnelLive(plugin.live) ? plugin.live : null;
+          const sambaLive = plugin.id === 'samba-nas' && isSambaLive(plugin.live) ? plugin.live : null;
+          const wifiLive = plugin.id === 'wifi-nmcli' && isWifiLive(plugin.live) ? plugin.live : null;
+          const casaCfg = plugin.id === 'casaos' ? (plugin.config as CasaOsConfig) : null;
+          const PluginIcon =
+            plugin.id === 'web-stack'
+              ? Globe
+              : plugin.id === 'casaos'
+              ? Puzzle
+              : plugin.id === 'docker'
+              ? Container
+              : plugin.id === 'tunnel-helper'
+              ? Network
+              : plugin.id === 'samba-nas'
+              ? HardDrive
+              : plugin.id === 'wifi-nmcli'
+              ? Wifi
+              : Puzzle;
+
+          return (
+            <div
+              key={plugin.id}
+              className="flex flex-col justify-between rounded-2xl border border-slate-800 bg-[#0f172a]/90 p-5 transition hover:border-slate-700"
+            >
+              <div>
+                <div className="flex items-start justify-between gap-3">
+                  <div className="flex items-start gap-3">
+                    <div className="mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-slate-700/80 bg-slate-900 text-cyan-300">
+                      <PluginIcon className="h-4 w-4" />
+                    </div>
+                    <div>
+                      <div className="flex items-center gap-2">
+                        <h3 className="text-sm font-bold text-slate-100">{plugin.name}</h3>
+                        <span className="text-[10px] text-slate-500">v{plugin.version}</span>
+                      </div>
+                      <div className="mt-1 flex items-center gap-2">
+                        {statusBadge(plugin.status)}
+                        <span className="rounded bg-slate-800 px-1.5 py-0.5 text-[10px] uppercase tracking-wider text-slate-400">
+                          {plugin.category}
+                        </span>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                <p className="mt-3 text-xs leading-relaxed text-slate-400">{plugin.description}</p>
+
+                <div className="mt-3 flex flex-wrap gap-1.5">
+                  {plugin.requirements.map((req) => (
+                    <span
+                      key={req}
+                      className="rounded-md border border-slate-800 bg-slate-950/60 px-2 py-0.5 text-[10px] text-slate-400"
+                    >
+                      {req}
+                    </span>
+                  ))}
+                </div>
+
+                {/* Live status pills for Web Stack */}
+                {webLive && (
+                  <div className="mt-3 flex flex-wrap gap-1.5">
+                    {servicePill('Nginx', webLive.services.nginx)}
+                    {servicePill('MariaDB', webLive.services.mariadb)}
+                    {servicePill(webLive.phpFpmUnit || 'PHP-FPM', webLive.services.phpFpm)}
+                  </div>
+                )}
+
+                {/* Live status pills for CasaOS */}
+                {casaLive && (
+                  <div className="mt-3 space-y-2">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {servicePill('CasaOS', casaLive.services.casaos)}
+                      {(casaCfg?.casaosPort || casaLive.casaosPort) && (
+                        <span className="rounded-lg border border-slate-700/80 bg-slate-900/80 px-2 py-0.5 text-[10px] font-medium text-slate-300">
+                          Port: :{casaCfg?.casaosPort || casaLive.casaosPort}
+                        </span>
+                      )}
+                    </div>
+                    {casaLive.warnings.length > 0 && (
+                      <div className="space-y-1 rounded-xl border border-amber-500/30 bg-amber-500/10 p-2.5 text-[11px] text-amber-200">
+                        {casaLive.warnings.map((w, i) => (
+                          <div key={i} className="flex items-start gap-1.5">
+                            <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-400" />
+                            <span>{w}</span>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {/* Live status pills for Docker */}
+                {dockerLive && (
+                  <div className="mt-3 space-y-2">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {servicePill('Docker', dockerLive.services.docker)}
+                      {dockerLive.dockerDataRoot && (
+                        <span className="rounded-lg border border-slate-700/80 bg-slate-900/80 px-2 py-0.5 text-[10px] font-medium text-slate-400">
+                          {dockerLive.dockerDataRoot}
+                        </span>
+                      )}
+                      {dockerLive.runningContainers.length > 0 && (
+                        <span className="rounded-lg border border-slate-700/80 bg-slate-900/80 px-2 py-0.5 text-[10px] font-medium text-cyan-300">
+                          {dockerLive.runningContainers.length} container aktif
+                        </span>
+                      )}
+                    </div>
+                    {dockerLive.warnings.length > 0 && (
+                      <div className="space-y-1 rounded-xl border border-amber-500/30 bg-amber-500/10 p-2.5 text-[11px] text-amber-200">
+                        {dockerLive.warnings.map((w, i) => (
+                          <div key={i} className="flex items-start gap-1.5">
+                            <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-400" />
+                            <span>{w}</span>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {/* Live status pills for Samba / NAS Share */}
+                {sambaLive && (
+                  <div className="mt-3 flex flex-wrap items-center gap-1.5">
+                    {sambaLive.sambaInstalled ? (
+                      <>
+                        {servicePill('smbd', sambaLive.services.smbd)}
+                        {servicePill('nmbd', sambaLive.services.nmbd)}
+                      </>
+                    ) : (
+                      <span className="text-[10px] text-slate-500">Samba (smbd) belum terpasang</span>
+                    )}
+                  </div>
+                )}
+
+                {/* Live status pills for WiFi Manager (nmcli) */}
+                {wifiLive && (
+                  <div className="mt-3 flex flex-wrap items-center gap-1.5">
+                    {wifiLive.nmcliInstalled ? (
+                      <>
+                        {servicePill('NetworkManager', wifiLive.services.networkManager)}
+                        {wifiLive.wifiSsid && (
+                          <span className="rounded-lg border border-slate-700/80 bg-slate-900/80 px-2 py-0.5 text-[10px] font-medium text-emerald-300">
+                            SSID: {wifiLive.wifiSsid}
+                          </span>
+                        )}
+                      </>
+                    ) : (
+                      <span className="text-[10px] text-slate-500">NetworkManager (nmcli) belum terpasang</span>
+                    )}
+                  </div>
+                )}
+
+                {/* Live status pills for Tunnel & HTTPS Helper */}
+                {tunnelLive && (
+                  <div className="mt-3 flex flex-wrap items-center gap-1.5">
+                    {tunnelLive.tailscaleInstalled && servicePill('Tailscale', tunnelLive.services.tailscaled)}
+                    {tunnelLive.cloudflaredInstalled && servicePill('Cloudflared', tunnelLive.services.cloudflared)}
+                    {tunnelLive.tailscaleIp && (
+                      <span className="rounded-lg border border-slate-700/80 bg-slate-900/80 px-2 py-0.5 text-[10px] font-medium text-slate-300">
+                        IP: {tunnelLive.tailscaleIp}
+                      </span>
+                    )}
+                    {!tunnelLive.tailscaleInstalled && !tunnelLive.cloudflaredInstalled && (
+                      <span className="text-[10px] text-slate-500">Tailscale / Cloudflared belum terpasang</span>
+                    )}
+                  </div>
+                )}
+              </div>
+
+              <div className="mt-5 flex flex-wrap items-center gap-2 border-t border-slate-800/80 pt-3">
+                {isComingSoon ? (
+                  <span className="text-[11px] text-slate-500">Menunggu rilis berikutnya</span>
+                ) : !plugin.installed ? (
+                  <button
+                    onClick={() => void openInstallModal(plugin)}
+                    disabled={busyId !== null}
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-cyan-600 px-3 py-1.5 text-xs font-semibold text-white transition hover:bg-cyan-500 disabled:opacity-60"
+                  >
+                    <Download className="h-3.5 w-3.5" />
+                    Install
+                  </button>
+                ) : (
+                  <>
+                    {plugin.enabled ? (
+                      <button
+                        onClick={() => {
+                          setDisableTarget(plugin);
+                          setDropCacheOnDisable(false);
+                        }}
+                        disabled={busyId !== null}
+                        className="inline-flex items-center gap-1.5 rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-1.5 text-xs font-semibold text-amber-200 transition hover:bg-amber-500/20 disabled:opacity-60"
+                      >
+                        <PowerOff className="h-3.5 w-3.5" />
+                        Disable
+                      </button>
+                    ) : (
+                      <button
+                        onClick={() => void handleEnable(plugin)}
+                        disabled={busyId !== null}
+                        className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white transition hover:bg-emerald-500 disabled:opacity-60"
+                      >
+                        {busyId === `${plugin.id}:enable` ? (
+                          <RefreshCw className="h-3.5 w-3.5 animate-spin" />
+                        ) : (
+                          <Power className="h-3.5 w-3.5" />
+                        )}
+                        Aktifkan
+                      </button>
+                    )}
+                    {plugin.id === 'wifi-nmcli' && wifiLive?.nmcliInstalled && (
+                      <button
+                        onClick={openWifiModal}
+                        disabled={busyId !== null}
+                        className="inline-flex items-center gap-1.5 rounded-lg border border-cyan-500/40 bg-cyan-500/10 px-3 py-1.5 text-xs font-semibold text-cyan-200 transition hover:bg-cyan-500/20 disabled:opacity-60"
+                      >
+                        <Wifi className="h-3.5 w-3.5" />
+                        Kelola WiFi
+                      </button>
+                    )}
+                    {plugin.id === 'samba-nas' && sambaLive?.sambaInstalled && (
+                      <button
+                        onClick={openSambaModal}
+                        disabled={busyId !== null}
+                        className="inline-flex items-center gap-1.5 rounded-lg border border-cyan-500/40 bg-cyan-500/10 px-3 py-1.5 text-xs font-semibold text-cyan-200 transition hover:bg-cyan-500/20 disabled:opacity-60"
+                      >
+                        <HardDrive className="h-3.5 w-3.5" />
+                        Kelola Samba
+                      </button>
+                    )}
+                    {plugin.id === 'tunnel-helper' &&
+                      (tunnelLive?.tailscaleInstalled || tunnelLive?.cloudflaredInstalled) && (
+                        <button
+                          onClick={openTunnelModal}
+                          disabled={busyId !== null}
+                          className="inline-flex items-center gap-1.5 rounded-lg border border-cyan-500/40 bg-cyan-500/10 px-3 py-1.5 text-xs font-semibold text-cyan-200 transition hover:bg-cyan-500/20 disabled:opacity-60"
+                        >
+                          <Network className="h-3.5 w-3.5" />
+                          Kelola Tunnel
+                        </button>
+                      )}
+                    {(plugin.id === 'casaos' || plugin.id === 'docker') && (
+                      <button
+                        onClick={() => openConfigModal(plugin)}
+                        disabled={busyId !== null}
+                        className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs font-medium text-slate-200 transition hover:bg-slate-800 disabled:opacity-60"
+                      >
+                        <Settings className="h-3.5 w-3.5" />
+                        Pengaturan
+                      </button>
+                    )}
+                    <button
+                      onClick={() => {
+                        setDeleteTarget(plugin);
+                        setPurgeApps(false);
+                        setConfirmText('');
+                      }}
+                      disabled={busyId !== null}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-rose-500/40 bg-rose-500/10 px-3 py-1.5 text-xs font-semibold text-rose-200 transition hover:bg-rose-500/20 disabled:opacity-60"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                      Hapus
+                    </button>
+                  </>
+                )}
+              </div>
+            </div>
+          );
+        })}
+      </div>
+
+      {/* Last Log Viewer */}
+      {lastLog && (
+        <div className="rounded-2xl border border-slate-800 bg-slate-950/90 p-4">
+          <div className="mb-2 flex items-center justify-between">
+            <span className="text-xs font-semibold text-slate-200">{lastLog.title}</span>
+            <button
+              onClick={() => setLastLog(null)}
+              className="rounded p-1 text-slate-400 hover:bg-slate-800 hover:text-slate-100"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+          <pre className="max-h-56 overflow-auto rounded-lg bg-slate-900 p-3 font-mono text-[11px] leading-relaxed text-emerald-300 whitespace-pre-wrap">
+            {lastLog.output}
+          </pre>
+        </div>
+      )}
+
+      {/* WiFi Manager Modal */}
+      {wifiOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm">
+          <div className="flex max-h-[85vh] w-full max-w-lg flex-col rounded-2xl border border-slate-700 bg-[#0f172a] p-5 shadow-2xl">
+            <div className="flex items-center justify-between border-b border-slate-800 pb-3">
+              <div className="flex items-center gap-2">
+                <Wifi className="h-4 w-4 text-cyan-400" />
+                <h3 className="text-sm font-bold text-slate-100">WiFi Manager (nmcli)</h3>
+              </div>
+              <div className="flex items-center gap-1.5">
+                <button
+                  onClick={() => void scanWifi()}
+                  disabled={wifiScanning || wifiBusy}
+                  className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1 text-[11px] font-medium text-slate-200 hover:bg-slate-800 disabled:opacity-60"
+                >
+                  <RefreshCw className={`h-3 w-3 ${wifiScanning ? 'animate-spin' : ''}`} />
+                  Scan
+                </button>
+                <button
+                  onClick={() => setWifiOpen(false)}
+                  className="rounded p-1 text-slate-400 hover:bg-slate-800 hover:text-slate-100"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+            </div>
+
+            <div className="mt-3 flex items-start gap-2 rounded-xl border border-amber-500/30 bg-amber-500/10 p-2.5 text-[11px] text-amber-200">
+              <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-400" />
+              <span>
+                Jika STB terhubung ke SSH melalui WiFi, mengganti atau memutus jaringan dapat memutuskan sesi SSH sementara.
+              </span>
+            </div>
+
+            {wifiError && (
+              <div className="mt-3 rounded-xl border border-rose-500/30 bg-rose-500/10 p-3 text-xs text-rose-200">
+                {wifiError}
+              </div>
+            )}
+
+            <div className="mt-3 flex-1 space-y-1.5 overflow-y-auto pr-1">
+              {wifiScanning && wifiNetworks.length === 0 ? (
+                <div className="flex items-center justify-center gap-2 py-8 text-xs text-slate-400">
+                  <RefreshCw className="h-4 w-4 animate-spin text-cyan-400" />
+                  Memindai WiFi di sekitar STB...
+                </div>
+              ) : wifiNetworks.length === 0 ? (
+                <div className="py-8 text-center text-xs text-slate-500">
+                  Tidak ada jaringan WiFi yang terdeteksi. Pastikan interface WiFi tersedia dan NetworkManager aktif.
+                </div>
+              ) : (
+                wifiNetworks.map((net) => {
+                  const selected = wifiSelected?.ssid === net.ssid;
+                  const secured = net.security && net.security !== 'Open' && net.security !== '--';
+                  return (
+                    <div
+                      key={`${net.ssid}-${net.device}`}
+                      className={`flex items-center justify-between rounded-xl border px-3 py-2.5 text-xs transition ${
+                        net.active
+                          ? 'border-emerald-500/40 bg-emerald-500/10'
+                          : selected
+                          ? 'border-cyan-500/50 bg-cyan-500/10'
+                          : 'border-slate-800 bg-slate-900/70 hover:border-slate-700'
+                      }`}
+                    >
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-2">
+                          <span className="truncate font-semibold text-slate-100">{net.ssid}</span>
+                          {net.active && (
+                            <span className="rounded-full bg-emerald-500/20 px-1.5 py-0.5 text-[9px] font-bold text-emerald-300">
+                              Terhubung
+                            </span>
+                          )}
+                        </div>
+                        <div className="mt-0.5 flex items-center gap-2 text-[10px] text-slate-400">
+                          <span>Sinyal: {net.signal}%</span>
+                          <span className="inline-flex items-center gap-0.5">
+                            {secured && <Lock className="h-2.5 w-2.5" />}
+                            {net.security || 'Open'}
+                          </span>
+                          {net.device && <span>{net.device}</span>}
+                        </div>
+                      </div>
+                      <div className="ml-2 shrink-0">
+                        {net.active ? (
+                          <button
+                            onClick={() => void handleWifiDisconnect(net.device || undefined)}
+                            disabled={wifiBusy}
+                            className="rounded-lg border border-rose-500/40 bg-rose-500/10 px-2.5 py-1 text-[11px] font-semibold text-rose-200 hover:bg-rose-500/20 disabled:opacity-60"
+                          >
+                            Putus
+                          </button>
+                        ) : (
+                          <button
+                            onClick={() => {
+                              setWifiSelected(net);
+                              setWifiPassword('');
+                            }}
+                            disabled={wifiBusy}
+                            className="rounded-lg bg-cyan-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-cyan-500 disabled:opacity-60"
+                          >
+                            Pilih
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })
+              )}
+            </div>
+
+            {wifiSelected && (
+              <div className="mt-3 space-y-2.5 rounded-xl border border-cyan-500/30 bg-slate-950/80 p-3 text-xs">
+                <div className="font-semibold text-cyan-200">
+                  Hubungkan ke: {wifiSelected.ssid}
+                </div>
+                {wifiSelected.security && wifiSelected.security !== 'Open' && wifiSelected.security !== '--' && (
+                  <input
+                    type="password"
+                    value={wifiPassword}
+                    onChange={(e) => setWifiPassword(e.target.value)}
+                    placeholder="Masukkan password WiFi"
+                    className="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs text-slate-100 outline-none focus:border-cyan-500"
+                  />
+                )}
+                <div className="flex justify-end gap-2">
+                  <button
+                    onClick={() => setWifiSelected(null)}
+                    className="rounded-lg border border-slate-700 px-3 py-1 text-[11px] text-slate-300 hover:bg-slate-800"
+                  >
+                    Batal
+                  </button>
+                  <button
+                    onClick={() => void handleWifiConnect()}
+                    disabled={wifiBusy}
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-cyan-600 px-3 py-1 text-[11px] font-semibold text-white hover:bg-cyan-500 disabled:opacity-60"
+                  >
+                    {wifiBusy && <RefreshCw className="h-3 w-3 animate-spin" />}
+                    Connect
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Samba / NAS Share Modal */}
+      {sambaOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm">
+          <div className="flex max-h-[88vh] w-full max-w-xl flex-col rounded-2xl border border-slate-700 bg-[#0f172a] p-5 shadow-2xl">
+            <div className="flex items-center justify-between border-b border-slate-800 pb-3">
+              <div className="flex items-center gap-2">
+                <HardDrive className="h-4 w-4 text-cyan-400" />
+                <h3 className="text-sm font-bold text-slate-100">Samba / NAS Share</h3>
+              </div>
+              <div className="flex items-center gap-1.5">
+                <button
+                  onClick={() => void loadSambaShares()}
+                  disabled={sambaLoading || sambaBusy}
+                  className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1 text-[11px] font-medium text-slate-200 hover:bg-slate-800 disabled:opacity-60"
+                >
+                  <RefreshCw className={`h-3 w-3 ${sambaLoading ? 'animate-spin' : ''}`} />
+                  Refresh
+                </button>
+                <button
+                  onClick={() => setSambaOpen(false)}
+                  className="rounded p-1 text-slate-400 hover:bg-slate-800 hover:text-slate-100"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+            </div>
+
+            <div className="mt-3 flex-1 space-y-4 overflow-y-auto pr-1 text-xs">
+              {/* Existing shares */}
+              <div>
+                <div className="mb-2 font-semibold text-slate-300">Daftar Folder Share (`/etc/samba/smb.conf`)</div>
+                {sambaLoading && sambaShares.length === 0 ? (
+                  <div className="flex items-center justify-center gap-2 py-6 text-slate-400">
+                    <RefreshCw className="h-4 w-4 animate-spin text-cyan-400" />
+                    Membaca smb.conf...
+                  </div>
+                ) : sambaShares.length === 0 ? (
+                  <div className="rounded-xl border border-slate-800 bg-slate-950/60 p-4 text-center text-slate-500">
+                    Belum ada folder share kustom. Tambahkan di bawah.
+                  </div>
+                ) : (
+                  <div className="space-y-1.5">
+                    {sambaShares.map((s) => (
+                      <div
+                        key={s.name}
+                        className="flex items-center justify-between rounded-xl border border-slate-800 bg-slate-900/70 px-3 py-2"
+                      >
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-2">
+                            <span className="font-semibold text-slate-100">[{s.name}]</span>
+                            <span className="truncate font-mono text-[10px] text-cyan-300">{s.path || '-'}</span>
+                          </div>
+                          <div className="mt-0.5 flex flex-wrap gap-2 text-[10px] text-slate-400">
+                            <span>{s.readOnly ? 'Read-Only' : 'Read/Write'}</span>
+                            <span>{s.guestOk ? 'Guest OK' : 'Auth Required'}</span>
+                            {s.comment && <span>· {s.comment}</span>}
+                          </div>
+                        </div>
+                        <button
+                          onClick={() => void handleDeleteShare(s.name)}
+                          disabled={sambaBusy}
+                          className="ml-2 shrink-0 rounded-lg border border-rose-500/40 bg-rose-500/10 px-2.5 py-1 text-[11px] font-semibold text-rose-200 hover:bg-rose-500/20 disabled:opacity-60"
+                        >
+                          Hapus
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              {/* Add share form */}
+              <div className="space-y-2.5 rounded-xl border border-slate-800 bg-slate-950/70 p-3">
+                <div className="font-semibold text-slate-200">Tambah / Update Folder Share</div>
+                <div className="grid gap-2 sm:grid-cols-2">
+                  <input
+                    type="text"
+                    value={shareName}
+                    onChange={(e) => setShareName(e.target.value)}
+                    placeholder="Nama share (mis: nas-usb)"
+                    className="rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs text-slate-100 outline-none focus:border-cyan-500"
+                  />
+                  <input
+                    type="text"
+                    value={sharePath}
+                    onChange={(e) => setSharePath(e.target.value)}
+                    placeholder="Path folder (mis: /mnt/usb/share)"
+                    className="rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs text-slate-100 outline-none focus:border-cyan-500"
+                  />
+                </div>
+                <input
+                  type="text"
+                  value={shareComment}
+                  onChange={(e) => setShareComment(e.target.value)}
+                  placeholder="Keterangan (opsional)"
+                  className="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs text-slate-100 outline-none focus:border-cyan-500"
+                />
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center gap-4 text-[11px] text-slate-300">
+                    <label className="inline-flex cursor-pointer items-center gap-1.5">
+                      <input
+                        type="checkbox"
+                        checked={shareReadOnly}
+                        onChange={(e) => setShareReadOnly(e.target.checked)}
+                      />
+                      Read-only
+                    </label>
+                    <label className="inline-flex cursor-pointer items-center gap-1.5">
+                      <input
+                        type="checkbox"
+                        checked={shareGuestOk}
+                        onChange={(e) => setShareGuestOk(e.target.checked)}
+                      />
+                      Guest OK (tanpa login)
+                    </label>
+                  </div>
+                  <button
+                    onClick={() => void handleSaveShare()}
+                    disabled={sambaBusy}
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-cyan-600 px-3 py-1.5 text-[11px] font-semibold text-white hover:bg-cyan-500 disabled:opacity-60"
+                  >
+                    {sambaBusy && <RefreshCw className="h-3 w-3 animate-spin" />}
+                    Simpan Share
+                  </button>
+                </div>
+              </div>
+
+              {/* Add/update Samba user */}
+              <div className="space-y-2.5 rounded-xl border border-slate-800 bg-slate-950/70 p-3">
+                <div className="font-semibold text-slate-200">Tambah / Ubah Password User Samba</div>
+                <div className="grid gap-2 sm:grid-cols-2">
+                  <input
+                    type="text"
+                    value={smbUser}
+                    onChange={(e) => setSmbUser(e.target.value)}
+                    placeholder="Username (mis: stbuser)"
+                    className="rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs text-slate-100 outline-none focus:border-cyan-500"
+                  />
+                  <input
+                    type="password"
+                    value={smbPass}
+                    onChange={(e) => setSmbPass(e.target.value)}
+                    placeholder="Password Samba (min. 4 karakter)"
+                    className="rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs text-slate-100 outline-none focus:border-cyan-500"
+                  />
+                </div>
+                <div className="flex justify-end">
+                  <button
+                    onClick={() => void handleSaveSambaUser()}
+                    disabled={sambaBusy}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-500/40 bg-emerald-500/15 px-3 py-1.5 text-[11px] font-semibold text-emerald-200 hover:bg-emerald-500/25 disabled:opacity-60"
+                  >
+                    Simpan User Samba
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Tunnel & HTTPS Helper Modal */}
+      {tunnelOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm">
+          <div className="flex max-h-[88vh] w-full max-w-xl flex-col rounded-2xl border border-slate-700 bg-[#0f172a] p-5 shadow-2xl">
+            <div className="flex items-center justify-between border-b border-slate-800 pb-3">
+              <div className="flex items-center gap-2">
+                <Network className="h-4 w-4 text-cyan-400" />
+                <h3 className="text-sm font-bold text-slate-100">Tunnel &amp; HTTPS Helper</h3>
+              </div>
+              <div className="flex items-center gap-1.5">
+                <button
+                  onClick={() => void loadTunnelStatus()}
+                  disabled={tunnelLoading || tunnelBusy}
+                  className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1 text-[11px] font-medium text-slate-200 hover:bg-slate-800 disabled:opacity-60"
+                >
+                  <RefreshCw className={`h-3 w-3 ${tunnelLoading ? 'animate-spin' : ''}`} />
+                  Refresh
+                </button>
+                <button
+                  onClick={() => setTunnelOpen(false)}
+                  className="rounded p-1 text-slate-400 hover:bg-slate-800 hover:text-slate-100"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+            </div>
+
+            {tunnelLoading && !tunnelStatus ? (
+              <div className="flex items-center justify-center gap-2 py-10 text-xs text-slate-400">
+                <RefreshCw className="h-4 w-4 animate-spin text-cyan-400" />
+                Memeriksa status Tailscale &amp; Cloudflared...
+              </div>
+            ) : tunnelStatus ? (
+              <div className="mt-3 flex-1 space-y-4 overflow-y-auto pr-1 text-xs">
+                <div className="flex flex-wrap gap-2">
+                  {servicePill('Tailscale', tunnelStatus.tailscaleActive)}
+                  {tunnelStatus.tailscaleIp && (
+                    <span className="rounded-lg border border-slate-700/80 bg-slate-900/80 px-2 py-0.5 text-[10px] font-medium text-cyan-300">
+                      IP: {tunnelStatus.tailscaleIp}
+                    </span>
+                  )}
+                  {servicePill('Cloudflared', tunnelStatus.cloudflaredActive)}
+                  {tunnelStatus.cloudflaredVersion && (
+                    <span className="rounded-lg border border-slate-700/80 bg-slate-900/80 px-2 py-0.5 text-[10px] font-medium text-slate-400">
+                      {tunnelStatus.cloudflaredVersion}
+                    </span>
+                  )}
+                </div>
+
+                {tunnelStatus.tailscaleInstalled && (
+                  <div className="space-y-2.5 rounded-xl border border-slate-800 bg-slate-950/70 p-3">
+                    <div className="font-semibold text-slate-200">Preset Cepat Tailscale Serve / Funnel</div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <input
+                        type="number"
+                        min={1}
+                        max={65535}
+                        value={tunnelPort}
+                        onChange={(e) => setTunnelPort(Number(e.target.value))}
+                        className="w-24 rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-xs text-slate-100 outline-none focus:border-cyan-500"
+                        placeholder="Port"
+                      />
+                      <button
+                        onClick={() => void handleTailscaleAction('serve', tunnelPort)}
+                        disabled={tunnelBusy}
+                        className="rounded-lg bg-cyan-600 px-3 py-1.5 text-[11px] font-semibold text-white hover:bg-cyan-500 disabled:opacity-60"
+                      >
+                        Serve :{tunnelPort}
+                      </button>
+                      <button
+                        onClick={() => void handleTailscaleAction('funnel', tunnelPort)}
+                        disabled={tunnelBusy}
+                        className="rounded-lg border border-emerald-500/40 bg-emerald-500/15 px-3 py-1.5 text-[11px] font-semibold text-emerald-200 hover:bg-emerald-500/25 disabled:opacity-60"
+                      >
+                        Funnel :{tunnelPort}
+                      </button>
+                      <button
+                        onClick={() => void handleTailscaleAction('reset')}
+                        disabled={tunnelBusy}
+                        className="rounded-lg border border-rose-500/40 bg-rose-500/10 px-3 py-1.5 text-[11px] font-semibold text-rose-200 hover:bg-rose-500/20 disabled:opacity-60"
+                      >
+                        Reset
+                      </button>
+                    </div>
+                    <div className="flex flex-wrap gap-1.5 pt-1 text-[10px]">
+                      <button
+                        onClick={() => setTunnelPort(80)}
+                        className="rounded border border-slate-700 bg-slate-900 px-2 py-0.5 text-slate-300 hover:bg-slate-800"
+                      >
+                        Preset Web :80
+                      </button>
+                      <button
+                        onClick={() => setTunnelPort(81)}
+                        className="rounded border border-slate-700 bg-slate-900 px-2 py-0.5 text-slate-300 hover:bg-slate-800"
+                      >
+                        Preset CasaOS :81
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                {tunnelStatus.tailscaleInstalled && (
+                  <div className="space-y-2">
+                    <div>
+                      <div className="mb-1 text-[11px] font-semibold text-slate-300">Tailscale Serve Status</div>
+                      <pre className="max-h-32 overflow-auto rounded-lg bg-slate-900 p-2.5 font-mono text-[10px] text-emerald-300 whitespace-pre-wrap">
+                        {tunnelStatus.tailscaleServeStatus || '(tidak ada konfigurasi serve)'}
+                      </pre>
+                    </div>
+                    <div>
+                      <div className="mb-1 text-[11px] font-semibold text-slate-300">Tailscale Funnel Status</div>
+                      <pre className="max-h-32 overflow-auto rounded-lg bg-slate-900 p-2.5 font-mono text-[10px] text-cyan-300 whitespace-pre-wrap">
+                        {tunnelStatus.tailscaleFunnelStatus || '(tidak ada konfigurasi funnel)'}
+                      </pre>
+                    </div>
+                  </div>
+                )}
+              </div>
+            ) : null}
+          </div>
+        </div>
+      )}
+
+      {/* Install Modal */}
+      {installTarget && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm">
+          <div className="w-full max-w-lg rounded-2xl border border-slate-700 bg-[#0f172a] p-5 shadow-2xl">
+            <div className="flex items-center justify-between border-b border-slate-800 pb-3">
+              <h3 className="text-sm font-bold text-slate-100">
+                Install Plugin: {installTarget.name}
+              </h3>
+              <button
+                onClick={() => setInstallTarget(null)}
+                className="rounded p-1 text-slate-400 hover:bg-slate-800 hover:text-slate-100"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            {preflightLoading ? (
+              <div className="flex items-center justify-center gap-2 py-10 text-xs text-slate-400">
+                <RefreshCw className="h-4 w-4 animate-spin text-cyan-400" />
+                Memeriksa status STB...
+              </div>
+            ) : preflight ? (
+              <div className="mt-4 space-y-4 text-xs">
+                <div className="grid grid-cols-2 gap-2 rounded-xl border border-slate-800 bg-slate-950/70 p-3 text-[11px]">
+                  <div>OS: <strong className="text-slate-200">{preflight.os}</strong></div>
+                  <div>Arch: <strong className="text-slate-200">{preflight.arch}</strong></div>
+                  <div>RAM Bebas: <strong className="text-slate-200">{formatBytes(preflight.memAvailBytes)}</strong></div>
+                  <div>eMMC Bebas: <strong className="text-slate-200">{formatBytes(preflight.rootDisk.availBytes)}</strong></div>
+                  {installTarget.id === 'web-stack' ? (
+                    <>
+                      <div>Nginx: <strong className={preflight.nginxInstalled ? 'text-emerald-300' : 'text-amber-300'}>{preflight.nginxInstalled ? 'Terpasang' : 'Belum ada'}</strong></div>
+                      <div>MariaDB: <strong className={preflight.mariadbInstalled ? 'text-emerald-300' : 'text-amber-300'}>{preflight.mariadbInstalled ? 'Terpasang' : 'Belum ada'}</strong></div>
+                    </>
+                  ) : installTarget.id === 'tunnel-helper' ? (
+                    <>
+                      <div>Tailscale: <strong className={preflight.tailscaleInstalled ? 'text-emerald-300' : 'text-amber-300'}>{preflight.tailscaleInstalled ? 'Terpasang' : 'Belum ada'}</strong></div>
+                      <div>Cloudflared: <strong className={preflight.cloudflaredInstalled ? 'text-emerald-300' : 'text-amber-300'}>{preflight.cloudflaredInstalled ? 'Terpasang' : 'Belum ada'}</strong></div>
+                    </>
+                  ) : installTarget.id === 'samba-nas' ? (
+                    <>
+                      <div>Samba (smbd): <strong className={preflight.sambaInstalled ? 'text-emerald-300' : 'text-amber-300'}>{preflight.sambaInstalled ? 'Terpasang' : 'Belum ada'}</strong></div>
+                      <div>Status: <strong className="text-slate-200">{preflight.services.smbd}</strong></div>
+                    </>
+                  ) : installTarget.id === 'wifi-nmcli' ? (
+                    <>
+                      <div>nmcli: <strong className={preflight.nmcliInstalled ? 'text-emerald-300' : 'text-amber-300'}>{preflight.nmcliInstalled ? 'Terpasang' : 'Belum ada'}</strong></div>
+                      <div>Status: <strong className="text-slate-200">{preflight.services.networkManager}</strong></div>
+                    </>
+                  ) : installTarget.id === 'docker' ? (
+                    <>
+                      <div>Docker: <strong className={preflight.dockerInstalled ? 'text-emerald-300' : 'text-amber-300'}>{preflight.dockerInstalled ? 'Terpasang' : 'Belum ada'}</strong></div>
+                      <div>Data Root: <strong className="text-slate-200">{preflight.dockerDataRoot || '/var/lib/docker'}</strong></div>
+                    </>
+                  ) : (
+                    <>
+                      <div>CasaOS: <strong className={preflight.casaosInstalled ? 'text-emerald-300' : 'text-amber-300'}>{preflight.casaosInstalled ? 'Terpasang' : 'Belum ada'}</strong></div>
+                      <div>Port Saat Ini: <strong className="text-slate-200">{preflight.casaosPort ? `:${preflight.casaosPort}` : '-'}</strong></div>
+                    </>
+                  )}
+                </div>
+
+                {installTarget.id === 'casaos' && (
+                  <>
+                    <label className="block text-slate-300">
+                      <span className="mb-1 block font-medium">
+                        Port CasaOS (disarankan :81 agar tidak bentrok dengan Nginx :80)
+                      </span>
+                      <input
+                        type="number"
+                        min={80}
+                        max={65535}
+                        value={casaosPort}
+                        onChange={(e) => setCasaosPort(Number(e.target.value))}
+                        className="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-xs text-slate-100"
+                      />
+                    </label>
+                    {!preflight.casaosInstalled && (
+                      <label className="flex cursor-pointer items-center gap-2 rounded-xl border border-slate-800 bg-slate-900/60 p-3 text-slate-200">
+                        <input
+                          type="checkbox"
+                          checked={installCasaos}
+                          onChange={(e) => setInstallCasaos(e.target.checked)}
+                        />
+                        Auto-install CasaOS (`get.casaos.io`)
+                      </label>
+                    )}
+                    {preflight.casaosInstalled && (
+                      <div className="flex items-center gap-2 text-emerald-300">
+                        <CheckCircle2 className="h-3.5 w-3.5" />
+                        CasaOS sudah terpasang — siap didaftarkan sebagai plugin.
+                      </div>
+                    )}
+                  </>
+                )}
+
+                {installTarget.id === 'docker' && (
+                  <>
+                    {preflight.usbMounts.length > 0 && (
+                      <label className="block text-slate-300">
+                        <span className="mb-1 inline-flex items-center gap-1.5 font-medium">
+                          <HardDrive className="h-3.5 w-3.5 text-cyan-400" />
+                          Penyimpanan USB Eksternal (`/mnt/*`)
+                        </span>
+                        <select
+                          value={usbMount}
+                          onChange={(e) => setUsbMount(e.target.value)}
+                          className="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-xs text-slate-100"
+                        >
+                          <option value="">Tidak pakai USB (gunakan eMMC)</option>
+                          {preflight.usbMounts.map((m) => (
+                            <option key={m.mount} value={m.mount}>
+                              {m.mount} ({formatBytes(m.availBytes)} bebas)
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+                    )}
+                    <div className="space-y-2 rounded-xl border border-slate-800 bg-slate-900/60 p-3">
+                      {!preflight.dockerInstalled && (
+                        <label className="flex cursor-pointer items-center gap-2 text-slate-200">
+                          <input
+                            type="checkbox"
+                            checked={installDocker}
+                            onChange={(e) => setInstallDocker(e.target.checked)}
+                          />
+                          Auto-install Docker Engine (`get.docker.com`)
+                        </label>
+                      )}
+                      {usbMount && (
+                        <label className="flex cursor-pointer items-center gap-2 text-slate-200">
+                          <input
+                            type="checkbox"
+                            checked={configureDockerUsb}
+                            onChange={(e) => setConfigureDockerUsb(e.target.checked)}
+                          />
+                          Arahkan Docker `data-root` ke <code>{usbMount}/docker</code>
+                        </label>
+                      )}
+                      {preflight.dockerInstalled && !usbMount && (
+                        <div className="flex items-center gap-2 text-emerald-300">
+                          <CheckCircle2 className="h-3.5 w-3.5" />
+                          Docker sudah terpasang — siap didaftarkan sebagai plugin.
+                        </div>
+                      )}
+                    </div>
+                  </>
+                )}
+
+                <label className="flex cursor-pointer items-center gap-2 rounded-xl border border-slate-800 bg-slate-900/60 p-3 text-slate-200">
+                  <input
+                    type="checkbox"
+                    checked={startNow}
+                    onChange={(e) => setStartNow(e.target.checked)}
+                  />
+                  Langsung aktifkan (start service) setelah dipasang
+                </label>
+              </div>
+            ) : null}
+
+            <div className="mt-5 flex justify-end gap-2">
+              <button
+                onClick={() => setInstallTarget(null)}
+                className="rounded-lg border border-slate-700 px-3 py-1.5 text-xs text-slate-300 hover:bg-slate-800"
+              >
+                Batal
+              </button>
+              <button
+                onClick={() => void handleInstall()}
+                disabled={preflightLoading || busyId !== null}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-cyan-600 px-4 py-1.5 text-xs font-semibold text-white hover:bg-cyan-500 disabled:opacity-60"
+              >
+                {busyId === `${installTarget.id}:install` && (
+                  <RefreshCw className="h-3.5 w-3.5 animate-spin" />
+                )}
+                Pasang Plugin
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Disable Modal */}
+      {disableTarget && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm">
+          <div className="w-full max-w-md rounded-2xl border border-slate-700 bg-[#0f172a] p-5 shadow-2xl">
+            <h3 className="text-sm font-bold text-slate-100">
+              Nonaktifkan {disableTarget.name}?
+            </h3>
+            <p className="mt-2 text-xs text-slate-400">
+              Service milik plugin ini akan dihentikan tanpa memengaruhi plugin lainnya maupun menghapus konfigurasi.
+            </p>
+            <label className="mt-4 flex cursor-pointer items-center gap-2 rounded-xl border border-slate-800 bg-slate-900/70 p-3 text-xs text-slate-200">
+              <input
+                type="checkbox"
+                checked={dropCacheOnDisable}
+                onChange={(e) => setDropCacheOnDisable(e.target.checked)}
+              />
+              Bersihkan cache RAM setelah disable
+            </label>
+            <div className="mt-5 flex justify-end gap-2">
+              <button
+                onClick={() => setDisableTarget(null)}
+                className="rounded-lg border border-slate-700 px-3 py-1.5 text-xs text-slate-300 hover:bg-slate-800"
+              >
+                Batal
+              </button>
+              <button
+                onClick={() => void handleConfirmDisable()}
+                disabled={busyId !== null}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-amber-600 px-4 py-1.5 text-xs font-semibold text-white hover:bg-amber-500 disabled:opacity-60"
+              >
+                {busyId === `${disableTarget.id}:disable` && (
+                  <RefreshCw className="h-3.5 w-3.5 animate-spin" />
+                )}
+                Disable Plugin
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Config Modal (CasaOS / Docker) */}
+      {configTarget && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm">
+          <div className="w-full max-w-md rounded-2xl border border-slate-700 bg-[#0f172a] p-5 shadow-2xl">
+            <div className="flex items-center justify-between border-b border-slate-800 pb-3">
+              <h3 className="text-sm font-bold text-slate-100">
+                Pengaturan {configTarget.shortName}
+              </h3>
+              <button
+                onClick={() => setConfigTarget(null)}
+                className="rounded p-1 text-slate-400 hover:bg-slate-800 hover:text-slate-100"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <div className="mt-4 space-y-4 text-xs">
+              {configTarget.id === 'casaos' ? (
+                <label className="block text-slate-300">
+                  <span className="mb-1 block font-medium">Port CasaOS</span>
+                  <input
+                    type="number"
+                    min={80}
+                    max={65535}
+                    value={cfgPort}
+                    onChange={(e) => setCfgPort(Number(e.target.value))}
+                    className="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-xs text-slate-100 outline-none focus:border-cyan-500"
+                  />
+                </label>
+              ) : (
+                <label className="flex cursor-pointer items-center gap-2 text-slate-200">
+                  <input
+                    type="checkbox"
+                    checked={cfgRemember}
+                    onChange={(e) => setCfgRemember(e.target.checked)}
+                  />
+                  Ingat &amp; jalankan ulang container terakhir saat Docker diaktifkan kembali
+                </label>
+              )}
+            </div>
+            <div className="mt-5 flex justify-end gap-2">
+              <button
+                onClick={() => setConfigTarget(null)}
+                className="rounded-lg border border-slate-700 px-3 py-1.5 text-xs text-slate-300 hover:bg-slate-800"
+              >
+                Batal
+              </button>
+              <button
+                onClick={() => void handleSaveConfig()}
+                disabled={savingConfig}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-cyan-600 px-4 py-1.5 text-xs font-semibold text-white hover:bg-cyan-500 disabled:opacity-60"
+              >
+                {savingConfig && <RefreshCw className="h-3.5 w-3.5 animate-spin" />}
+                Simpan
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Delete Modal */}
+      {deleteTarget && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm">
+          <div className="w-full max-w-md rounded-2xl border border-rose-500/40 bg-[#0f172a] p-5 shadow-2xl">
+            <h3 className="text-sm font-bold text-rose-200">
+              Hapus {deleteTarget.name}?
+            </h3>
+            <p className="mt-2 text-xs text-slate-400">
+              Secara default hanya menghapus plugin dari MyLight Panel tanpa menghapus paket di STB.
+            </p>
+            {deleteTarget.id === 'casaos' && (
+              <div className="mt-4 space-y-3 rounded-xl border border-slate-800 bg-slate-950/70 p-3 text-xs">
+                <label className="flex cursor-pointer items-center gap-2 text-rose-200">
+                  <input
+                    type="checkbox"
+                    checked={purgeApps}
+                    onChange={(e) => setPurgeApps(e.target.checked)}
+                  />
+                  Hapus juga CasaOS dari STB (opsional)
+                </label>
+                {purgeApps && (
+                  <label className="block text-slate-300">
+                    <span className="mb-1 block text-[11px]">
+                      Ketik <strong>HAPUS</strong> untuk konfirmasi uninstall CasaOS:
+                    </span>
+                    <input
+                      type="text"
+                      value={confirmText}
+                      onChange={(e) => setConfirmText(e.target.value)}
+                      placeholder="HAPUS"
+                      className="w-full rounded-lg border border-rose-500/40 bg-slate-900 px-3 py-1.5 text-xs text-slate-100 outline-none focus:border-rose-400"
+                    />
+                  </label>
+                )}
+              </div>
+            )}
+            <div className="mt-5 flex justify-end gap-2">
+              <button
+                onClick={() => setDeleteTarget(null)}
+                className="rounded-lg border border-slate-700 px-3 py-1.5 text-xs text-slate-300 hover:bg-slate-800"
+              >
+                Batal
+              </button>
+              <button
+                onClick={() => void handleConfirmDelete()}
+                disabled={busyId !== null || (deleteTarget.id === 'casaos' && purgeApps && confirmText !== 'HAPUS')}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-rose-600 px-4 py-1.5 text-xs font-semibold text-white hover:bg-rose-500 disabled:opacity-50"
+              >
+                Hapus Plugin
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

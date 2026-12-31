@@ -1,0 +1,19 @@
+[Unit]
+Description=MyLight Panel - Multi-Server SSH/SFTP Dashboard
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/mylight-panel/server
+EnvironmentFile=-/opt/mylight-panel/.env
+ExecStart=/usr/bin/node /opt/mylight-panel/server/dist/index.js
+Restart=always
+RestartSec=5
+MemoryMax=256M
+NoNewPrivileges=true
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

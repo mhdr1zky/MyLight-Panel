@@ -1,0 +1,128 @@
+import cors from 'cors';
+import express from 'express';
+import fs from 'fs';
+import http from 'http';
+import path from 'path';
+import { authRouter, isAuthEnabled, requireAuth } from './auth';
+import alertsRouter from './routes/alerts';
+import backupsRouter from './routes/backups';
+import databasesRouter from './routes/databases';
+import deployRouter from './routes/deploy';
+import devicesRouter from './routes/devices';
+import dockerRouter from './routes/docker';
+import exportImportRouter from './routes/exportImport';
+import filesRouter from './routes/files';
+import fleetRouter from './routes/fleet';
+import healthRouter from './routes/health';
+import networkStorageRouter from './routes/networkStorage';
+import nginxRouter from './routes/nginx';
+import pluginsRouter from './routes/plugins';
+import securityRouter from './routes/security';
+import storageRouter from './routes/storage';
+import systemRouter from './routes/system';
+import { startWatchdog } from './alerts/watchdog';
+import { startBackupScheduler } from './backups/runner';
+import { startDeployPoller } from './deploy/poller';
+import { attachWebSocketServer } from './ws/wsServer';
+
+const PORT = Number(process.env.PORT) || 4100;
+const HOST = process.env.HOST || '127.0.0.1';
+const ALLOWED_ORIGINS = (process.env.MYLIGHT_ALLOWED_ORIGINS || process.env.STBPANEL_ALLOWED_ORIGINS || '')
+  .split(',')
+  .map((s) => s.trim().toLowerCase())
+  .filter(Boolean);
+
+function isLoopbackHost(host: string): boolean {
+  return host === '127.0.0.1' || host === 'localhost' || host === '::1';
+}
+
+const app = express();
+app.set('trust proxy', 1);
+app.use(express.json({ limit: '15mb' }));
+app.use(
+  cors((req, cb) => {
+    const origin = req.headers.origin;
+    if (!origin) {
+      cb(null, { origin: true, credentials: true });
+      return;
+    }
+    const lowerOrigin = origin.toLowerCase();
+    const isLocal = /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(origin);
+    const matchesAllowedList = ALLOWED_ORIGINS.includes(lowerOrigin);
+    let isSameHost = false;
+    try {
+      const reqHost = String(req.headers.host || '').toLowerCase();
+      const originHost = new URL(origin).host.toLowerCase();
+      isSameHost = Boolean(reqHost && originHost && reqHost === originHost);
+    } catch {
+      isSameHost = false;
+    }
+
+    if (isLocal || isSameHost || matchesAllowedList) {
+      cb(null, { origin: true, credentials: true });
+    } else {
+      cb(new Error('Origin not allowed by MyLight Panel CORS policy'));
+    }
+  })
+);
+
+app.get('/api/health', (_req, res) => {
+  res.json({ ok: true, service: 'mylight-panel-server', timestamp: Date.now() });
+});
+
+app.use('/api/auth', authRouter);
+
+app.use('/api/devices', requireAuth, devicesRouter);
+app.use('/api/devices', requireAuth, systemRouter);
+app.use('/api/devices', requireAuth, nginxRouter);
+app.use('/api/devices', requireAuth, databasesRouter);
+app.use('/api/devices', requireAuth, networkStorageRouter);
+app.use('/api/devices', requireAuth, storageRouter);
+app.use('/api/devices', requireAuth, deployRouter);
+app.use('/api/devices', requireAuth, backupsRouter);
+app.use('/api/devices', requireAuth, alertsRouter);
+app.use('/api/devices', requireAuth, healthRouter);
+app.use('/api/devices', requireAuth, filesRouter);
+app.use('/api/devices', requireAuth, dockerRouter);
+app.use('/api/devices', requireAuth, pluginsRouter);
+app.use('/api/devices', requireAuth, securityRouter);
+app.use('/api/fleet', requireAuth, fleetRouter);
+app.use('/api/config', requireAuth, exportImportRouter);
+
+const clientDistPath = path.resolve(__dirname, '..', '..', 'client', 'dist');
+if (fs.existsSync(clientDistPath)) {
+  app.use(express.static(clientDistPath));
+  app.get('*', (req, res, next) => {
+    if (req.path.startsWith('/api') || req.path.startsWith('/ws')) return next();
+    res.sendFile(path.join(clientDistPath, 'index.html'));
+  });
+}
+
+const server = http.createServer(app);
+attachWebSocketServer(server);
+
+server.listen(PORT, HOST, () => {
+  console.log(`[MyLight Panel] Listening on http://${HOST}:${PORT}`);
+  if (isAuthEnabled()) {
+    console.log('[MyLight Panel] Dashboard login auth: ENABLED');
+  } else if (!isLoopbackHost(HOST)) {
+    console.warn(
+      '[MyLight Panel] WARNING: HOST is non-loopback and MYLIGHT_PASSWORD is NOT set! Anyone who can reach this port has full control over your servers.'
+    );
+  }
+  if (process.env.DISABLE_DEPLOY_POLLER !== '1') {
+    startDeployPoller();
+  } else {
+    console.log('[MyLight Panel] Deploy poller disabled via env.');
+  }
+  if (process.env.DISABLE_BACKUP_SCHEDULER !== '1') {
+    startBackupScheduler();
+  } else {
+    console.log('[MyLight Panel] Backup scheduler disabled via env.');
+  }
+  if (process.env.DISABLE_WATCHDOG !== '1') {
+    startWatchdog();
+  } else {
+    console.log('[MyLight Panel] Alert watchdog disabled via env.');
+  }
+});

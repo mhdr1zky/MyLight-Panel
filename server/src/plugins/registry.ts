@@ -1,0 +1,77 @@
+export interface PluginDefinition {
+  id: string;
+  name: string;
+  shortName: string;
+  version: string;
+  category: 'stack' | 'network' | 'storage' | 'system';
+  description: string;
+  requirements: string[];
+  comingSoon?: boolean;
+}
+
+export const PLUGIN_REGISTRY: PluginDefinition[] = [
+  {
+    id: 'web-stack',
+    name: 'Web Stack (Nginx, PHP, MariaDB)',
+    shortName: 'Web Stack',
+    version: '1.0.0',
+    category: 'stack',
+    description:
+      'Jalankan atau hentikan stack web (Nginx, PHP-FPM, MariaDB) langsung dari dashboard sebagai plugin terpisah. Bisa diaktifkan sendiri atau bersamaan dengan CasaOS.',
+    requirements: ['Debian / Armbian', 'systemd', 'SSH root'],
+  },
+  {
+    id: 'casaos',
+    name: 'CasaOS',
+    shortName: 'CasaOS',
+    version: '1.0.0',
+    category: 'stack',
+    description:
+      'Pasang, aktifkan, atau nonaktifkan dashboard CasaOS secara terpisah dengan opsi port kustom (default :81 agar tidak bentrok dengan Nginx :80).',
+    requirements: ['Debian / Armbian', 'systemd', 'SSH root'],
+  },
+  {
+    id: 'docker',
+    name: 'Docker Engine',
+    shortName: 'Docker',
+    version: '1.0.0',
+    category: 'stack',
+    description:
+      'Pasang, aktifkan, atau nonaktifkan Docker Engine secara mandiri (dukungan data-root USB /mnt/* dan remember running containers).',
+    requirements: ['Debian / Armbian', 'systemd', 'SSH root'],
+  },
+  {
+    id: 'samba-nas',
+    name: 'Samba / NAS Share',
+    shortName: 'Samba NAS',
+    version: '1.0.0',
+    category: 'storage',
+    description:
+      'Deteksi dan kelola layanan Samba/SMB (smbd/nmbd) untuk folder share jaringan lokal langsung dari dashboard.',
+    requirements: ['samba', 'systemd'],
+  },
+  {
+    id: 'wifi-nmcli',
+    name: 'WiFi Manager (nmcli)',
+    shortName: 'WiFi Control',
+    version: '1.0.0',
+    category: 'network',
+    description:
+      'Deteksi dan kelola layanan NetworkManager (nmcli) serta pantau status koneksi WiFi langsung dari dashboard.',
+    requirements: ['NetworkManager (nmcli)'],
+  },
+  {
+    id: 'tunnel-helper',
+    name: 'Tunnel & HTTPS Helper',
+    shortName: 'Tunnel Helper',
+    version: '1.0.0',
+    category: 'network',
+    description:
+      'Deteksi dan kelola Tailscale / Cloudflared untuk akses HTTPS & expose service lokal (termasuk Web Stack & CasaOS) langsung dari dashboard.',
+    requirements: ['tailscale atau cloudflared'],
+  },
+];
+
+export function getPluginDefinition(pluginId: string): PluginDefinition | null {
+  return PLUGIN_REGISTRY.find((p) => p.id === pluginId) || null;
+}

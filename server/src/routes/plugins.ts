@@ -1,0 +1,1589 @@
+import { Router } from 'express';
+import { getPluginDefinition, PLUGIN_REGISTRY } from '../plugins/registry';
+import { sshPool } from '../ssh/sshPool';
+import {
+  pluginStore,
+  sanitizeCasaOsConfig,
+  sanitizeDockerConfig,
+  sanitizeWebStackConfig,
+  type CasaOsConfig,
+  type DockerConfig,
+  type WebStackConfig,
+} from '../store/pluginStore';
+import { assertValidMountPoint, shellQuote } from '../utils/sanitize';
+
+const router = Router();
+
+function parseBool(v: string | undefined): boolean {
+  return v?.trim() === '1' || v?.trim() === 'yes' || v?.trim() === 'true';
+}
+
+function parseKeyValues(block: string): Record<string, string> {
+  const map: Record<string, string> = {};
+  for (const line of block.split(/\r?\n/)) {
+    const idx = line.indexOf('=');
+    if (idx <= 0) continue;
+    map[line.slice(0, idx).trim()] = line.slice(idx + 1).trim();
+  }
+  return map;
+}
+
+function extractSection(stdout: string, name: string): string {
+  const lines = stdout.split(/\r?\n/);
+  const marker = `===${name}===`;
+  const start = lines.findIndex((l) => l.trim() === marker);
+  if (start < 0) return '';
+  const out: string[] = [];
+  for (let i = start + 1; i < lines.length; i++) {
+    if (/^===[A-Z0-9_]+===$/.test(lines[i].trim())) break;
+    out.push(lines[i]);
+  }
+  return out.join('\n').trim();
+}
+
+function normalizeSvcState(raw: string | undefined): string {
+  const first = (raw || '').split(/\s+/)[0]?.trim();
+  return first || 'inactive';
+}
+
+async function probeHost(deviceId: string) {
+  const cmd = [
+    'svc_state() { systemctl is-active "$1" 2>/dev/null | head -n 1 || echo inactive; }',
+    'echo "===HOST==="',
+    'echo "os=$(. /etc/os-release 2>/dev/null && echo "${PRETTY_NAME:-Linux}" || echo Linux)"',
+    'echo "arch=$(uname -m)"',
+    'echo "memTotalKb=$(awk \'/MemTotal/{print $2}\' /proc/meminfo)"',
+    'echo "memAvailKb=$(awk \'/MemAvailable/{print $2}\' /proc/meminfo)"',
+    'echo "dockerInstalled=$( command -v docker >/dev/null 2>&1 && echo 1 || echo 0 )"',
+    'echo "casaosInstalled=$( (command -v casaos >/dev/null 2>&1 || [ -f /etc/casaos/gateway.ini ]) && echo 1 || echo 0 )"',
+    'echo "nginxInstalled=$( command -v nginx >/dev/null 2>&1 && echo 1 || echo 0 )"',
+    'echo "mariadbInstalled=$( (command -v mariadbd >/dev/null 2>&1 || command -v mysqld >/dev/null 2>&1) && echo 1 || echo 0 )"',
+    'phpUnit=$(ls /lib/systemd/system/php*-fpm.service /etc/systemd/system/php*-fpm.service 2>/dev/null | head -n 1 | xargs -r basename | sed "s/\\.service$//")',
+    'echo "phpFpmUnit=${phpUnit:-php8.2-fpm}"',
+    'echo "nginxActive=$(svc_state nginx)"',
+    'mariadbSt=$(svc_state mariadb)',
+    'if [ "$mariadbSt" = "inactive" ]; then mariadbSt=$(svc_state mysql); fi',
+    'echo "mariadbActive=$mariadbSt"',
+    'echo "phpFpmActive=$(svc_state "${phpUnit:-php8.2-fpm}")"',
+    'echo "dockerActive=$(svc_state docker)"',
+    'casaSt=$(svc_state casaos)',
+    'if [ "$casaSt" = "inactive" ]; then casaSt=$(svc_state casaos-gateway); fi',
+    'echo "casaosActive=$casaSt"',
+    'echo "tailscaleInstalled=$( command -v tailscale >/dev/null 2>&1 && echo 1 || echo 0 )"',
+    'echo "cloudflaredInstalled=$( command -v cloudflared >/dev/null 2>&1 && echo 1 || echo 0 )"',
+    'echo "tailscaleActive=$(svc_state tailscaled)"',
+    'echo "cloudflaredActive=$(svc_state cloudflared)"',
+    'echo "tailscaleIp=$( command -v tailscale >/dev/null 2>&1 && timeout 3 tailscale ip -4 2>/dev/null | head -n 1 || true )"',
+    'echo "sambaInstalled=$( (command -v smbd >/dev/null 2>&1 || [ -f /etc/samba/smb.conf ]) && echo 1 || echo 0 )"',
+    'echo "smbdActive=$(svc_state smbd)"',
+    'echo "nmbdActive=$(svc_state nmbd)"',
+    'echo "nmcliInstalled=$( command -v nmcli >/dev/null 2>&1 && echo 1 || echo 0 )"',
+    'echo "nmActive=$(svc_state NetworkManager)"',
+    'echo "wifiSsid=$( command -v nmcli >/dev/null 2>&1 && timeout 3 nmcli -t -f ACTIVE,SSID dev wifi 2>/dev/null | grep "^yes:" | head -n 1 | cut -d: -f2- || true )"',
+    'echo "casaosPort=$( grep -E "^port[[:space:]]*=" /etc/casaos/gateway.ini 2>/dev/null | head -n 1 | cut -d= -f2 | tr -d " \\t\\r\\n" )"',
+    'echo "dockerDataRoot=$( if [ -f /etc/docker/daemon.json ]; then grep -o \'"data-root"[[:space:]]*:[[:space:]]*"[^"]*"\' /etc/docker/daemon.json 2>/dev/null | cut -d\'"\' -f4; fi )"',
+    'echo "===ROOT_DF==="',
+    'df -P -B1 / 2>/dev/null | tail -n 1 || true',
+    'echo "===USB_MOUNTS==="',
+    'df -P -B1 2>/dev/null | awk \'$6 ~ /^\\/mnt\\// {print $6"|"$2"|"$3"|"$4"|"$5}\' || true',
+    'echo "===PORTS==="',
+    'ss -tlnp 2>/dev/null | awk \'NR>1 {print $4"|"$6}\' | grep -E ":(80|443|81|8080)\\|" || true',
+    'echo "===CONTAINERS==="',
+    'if command -v docker >/dev/null 2>&1 && [ "$(svc_state docker)" = "active" ]; then timeout 4 docker ps --format "{{.Names}}" 2>/dev/null || true; fi',
+    'echo "===CASAOS_UNITS==="',
+    'for u in casaos-message-bus casaos-local-storage casaos-user-service casaos-app-management casaos-gateway casaos; do',
+    '  if [ -f "/lib/systemd/system/${u}.service" ] || [ -f "/etc/systemd/system/${u}.service" ]; then echo "$u"; fi',
+    'done',
+  ].join('\n');
+
+  const res = await sshPool.exec(deviceId, cmd, 30000);
+  const host = parseKeyValues(extractSection(res.stdout, 'HOST'));
+  const rootParts = extractSection(res.stdout, 'ROOT_DF').split(/\s+/);
+  const rootSize = Number(rootParts[1]) || 0;
+  const rootUsed = Number(rootParts[2]) || 0;
+  const rootAvail = Number(rootParts[3]) || 0;
+  const rootUsePercent = rootSize > 0 ? Math.round((rootUsed / rootSize) * 1000) / 10 : 0;
+
+  const usbMounts = extractSection(res.stdout, 'USB_MOUNTS')
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter(Boolean)
+    .map((line) => {
+      const [mount, size, used, avail, pct] = line.split('|');
+      return {
+        mount,
+        sizeBytes: Number(size) || 0,
+        usedBytes: Number(used) || 0,
+        availBytes: Number(avail) || 0,
+        usePercent: parseFloat(String(pct || '0').replace('%', '')) || 0,
+      };
+    });
+
+  const busyPorts = extractSection(res.stdout, 'PORTS')
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter(Boolean)
+    .map((line) => {
+      const [addr, proc] = line.split('|');
+      const portMatch = addr?.match(/:(\d+)$/);
+      const procMatch = proc?.match(/"([^"]+)"/);
+      return {
+        port: portMatch ? Number(portMatch[1]) : 0,
+        address: addr || '',
+        process: procMatch ? procMatch[1] : proc || 'unknown',
+      };
+    })
+    .filter((p) => p.port > 0);
+
+  const runningContainers = extractSection(res.stdout, 'CONTAINERS')
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter(Boolean);
+
+  const casaosUnits = extractSection(res.stdout, 'CASAOS_UNITS')
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter(Boolean);
+
+  const nginxState = normalizeSvcState(host.nginxActive);
+  const mariadbState = normalizeSvcState(host.mariadbActive);
+  const phpFpmState = normalizeSvcState(host.phpFpmActive);
+  const dockerState = normalizeSvcState(host.dockerActive);
+  const casaosState = normalizeSvcState(host.casaosActive);
+  const tailscaleState = normalizeSvcState(host.tailscaleActive);
+  const cloudflaredState = normalizeSvcState(host.cloudflaredActive);
+  const smbdState = normalizeSvcState(host.smbdActive);
+  const nmbdState = normalizeSvcState(host.nmbdActive);
+  const nmState = normalizeSvcState(host.nmActive);
+  const phpFpmUnit = host.phpFpmUnit || 'php8.2-fpm';
+
+  const casaosPort = Number(host.casaosPort) || 0;
+  const nginxInstalled = parseBool(host.nginxInstalled);
+  const mariadbInstalled = parseBool(host.mariadbInstalled);
+  const dockerInstalled = parseBool(host.dockerInstalled);
+  const casaosInstalled = parseBool(host.casaosInstalled);
+  const tailscaleInstalled = parseBool(host.tailscaleInstalled);
+  const cloudflaredInstalled = parseBool(host.cloudflaredInstalled);
+  const tailscaleIp = (host.tailscaleIp || '').trim() || null;
+  const sambaInstalled = parseBool(host.sambaInstalled);
+  const nmcliInstalled = parseBool(host.nmcliInstalled);
+  const wifiSsid = (host.wifiSsid || '').trim() || null;
+
+  const casaosWarnings: string[] = [];
+  if (casaosPort === 80 && nginxInstalled) {
+    casaosWarnings.push(
+      'Port CasaOS masih :80 sementara Nginx terpasang. Ubah port CasaOS ke :81 agar keduanya bisa aktif bersamaan tanpa bentrok.'
+    );
+  }
+
+  const dockerWarnings: string[] = [];
+  if (rootAvail > 0 && rootAvail < 1024 * 1024 * 1024) {
+    dockerWarnings.push(
+      'Ruang kosong eMMC / kurang dari 1 GB — disarankan arahkan Docker data-root ke USB /mnt/*.'
+    );
+  }
+
+  return {
+    os: host.os || 'Linux',
+    arch: host.arch || 'unknown',
+    memTotalBytes: (Number(host.memTotalKb) || 0) * 1024,
+    memAvailBytes: (Number(host.memAvailKb) || 0) * 1024,
+    rootDisk: {
+      sizeBytes: rootSize,
+      usedBytes: rootUsed,
+      availBytes: rootAvail,
+      usePercent: rootUsePercent,
+    },
+    usbMounts,
+    nginxInstalled,
+    mariadbInstalled,
+    phpFpmUnit,
+    dockerInstalled,
+    casaosInstalled,
+    tailscaleInstalled,
+    cloudflaredInstalled,
+    tailscaleIp,
+    sambaInstalled,
+    nmcliInstalled,
+    wifiSsid,
+    casaosPort: casaosPort || null,
+    dockerDataRoot: host.dockerDataRoot || null,
+    casaosUnits,
+    runningContainers,
+    busyPorts,
+    services: {
+      nginx: nginxState,
+      mariadb: mariadbState,
+      phpFpm: phpFpmState,
+      docker: dockerState,
+      casaos: casaosState,
+      tailscaled: tailscaleState,
+      cloudflared: cloudflaredState,
+      smbd: smbdState,
+      nmbd: nmbdState,
+      networkManager: nmState,
+    },
+    webRunning: nginxState === 'active' || mariadbState === 'active' || phpFpmState === 'active',
+    casaosRunning: casaosState === 'active',
+    dockerRunning: dockerState === 'active',
+    tunnelRunning: tailscaleState === 'active' || cloudflaredState === 'active',
+    sambaRunning: smbdState === 'active' || nmbdState === 'active',
+    wifiRunning: nmState === 'active',
+    casaosWarnings,
+    dockerWarnings,
+  };
+}
+
+function buildServiceCommand(op: 'start' | 'stop' | 'enable' | 'disable', services: string[]): string {
+  const list = services.map((s) => shellQuote(s)).join(' ');
+  return [
+    `for s in ${list}; do`,
+    '  if [ -f "/lib/systemd/system/${s}.service" ] || [ -f "/etc/systemd/system/${s}.service" ] || [ -f "/lib/systemd/system/${s}.socket" ] || [ -f "/etc/systemd/system/${s}.socket" ] || [ -f "/lib/systemd/system/${s}" ] || [ -f "/etc/systemd/system/${s}" ]; then',
+    `    systemctl ${op} "$s" 2>/dev/null || true`,
+    `    echo "${op}:$s"`,
+    '  fi',
+    'done',
+  ].join('\n');
+}
+
+function parseNmcliEscapedLine(line: string): string[] {
+  const fields: string[] = [];
+  let current = '';
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i];
+    if (ch === '\\' && i + 1 < line.length) {
+      current += line[i + 1];
+      i++;
+    } else if (ch === ':') {
+      fields.push(current);
+      current = '';
+    } else {
+      current += ch;
+    }
+  }
+  fields.push(current);
+  return fields;
+}
+
+// 1) List all plugins for a device (catalog + saved state + live auto-detect)
+router.get('/:id/plugins', async (req, res) => {
+  const deviceId = req.params.id;
+  const savedList = pluginStore.listByDevice(deviceId);
+  const savedMap = new Map(savedList.map((s) => [s.pluginId, s]));
+
+  let hostProbe: Awaited<ReturnType<typeof probeHost>> | null = null;
+  let probeError: string | null = null;
+  try {
+    hostProbe = await probeHost(deviceId);
+  } catch (err) {
+    probeError = err instanceof Error ? err.message : 'Gagal membaca status STB';
+  }
+
+  const plugins = PLUGIN_REGISTRY.map((def) => {
+    const saved = savedMap.get(def.id) || null;
+
+    if (def.id === 'web-stack') {
+      const detectedInstalled = Boolean(
+        hostProbe && (hostProbe.nginxInstalled || hostProbe.mariadbInstalled)
+      );
+      const installed = Boolean(saved?.installed) || detectedInstalled;
+      const enabled = installed
+        ? hostProbe
+          ? hostProbe.webRunning
+          : Boolean(saved?.enabled)
+        : false;
+      const cfg = sanitizeWebStackConfig(
+        (saved?.config as Partial<WebStackConfig>) || {
+          webServices: ['nginx', 'mariadb', hostProbe?.phpFpmUnit || 'php8.2-fpm'],
+        }
+      );
+      return {
+        ...def,
+        installed,
+        enabled,
+        status: !installed ? 'not_installed' : enabled ? 'active' : 'disabled',
+        installedAt: saved?.installedAt || null,
+        updatedAt: saved?.updatedAt || null,
+        config: cfg,
+        live: hostProbe
+          ? {
+              os: hostProbe.os,
+              arch: hostProbe.arch,
+              memTotalBytes: hostProbe.memTotalBytes,
+              memAvailBytes: hostProbe.memAvailBytes,
+              nginxInstalled: hostProbe.nginxInstalled,
+              mariadbInstalled: hostProbe.mariadbInstalled,
+              phpFpmUnit: hostProbe.phpFpmUnit,
+              running: hostProbe.webRunning,
+              services: {
+                nginx: hostProbe.services.nginx,
+                mariadb: hostProbe.services.mariadb,
+                phpFpm: hostProbe.services.phpFpm,
+              },
+              warnings: [],
+            }
+          : null,
+        probeError,
+      };
+    }
+
+    if (def.id === 'casaos') {
+      const detectedInstalled = Boolean(hostProbe && hostProbe.casaosInstalled);
+      const installed = Boolean(saved?.installed) || detectedInstalled;
+      const enabled = installed
+        ? hostProbe
+          ? hostProbe.casaosRunning
+          : Boolean(saved?.enabled)
+        : false;
+      const savedCfg = (saved?.config as Partial<CasaOsConfig>) || {};
+      const cfg = sanitizeCasaOsConfig({
+        ...savedCfg,
+        casaosPort: savedCfg.casaosPort ?? hostProbe?.casaosPort ?? 81,
+        casaosServices:
+          savedCfg.casaosServices && savedCfg.casaosServices.length > 0
+            ? savedCfg.casaosServices
+            : hostProbe && hostProbe.casaosUnits.length > 0
+            ? hostProbe.casaosUnits
+            : undefined,
+      });
+      return {
+        ...def,
+        installed,
+        enabled,
+        status: !installed ? 'not_installed' : enabled ? 'active' : 'disabled',
+        installedAt: saved?.installedAt || null,
+        updatedAt: saved?.updatedAt || null,
+        config: cfg,
+        live: hostProbe
+          ? {
+              os: hostProbe.os,
+              arch: hostProbe.arch,
+              casaosInstalled: hostProbe.casaosInstalled,
+              casaosPort: hostProbe.casaosPort,
+              casaosUnits: hostProbe.casaosUnits,
+              running: hostProbe.casaosRunning,
+              services: {
+                casaos: hostProbe.services.casaos,
+              },
+              warnings: hostProbe.casaosWarnings,
+            }
+          : null,
+        probeError,
+      };
+    }
+
+    if (def.id === 'docker') {
+      const detectedInstalled = Boolean(hostProbe && hostProbe.dockerInstalled);
+      const installed = Boolean(saved?.installed) || detectedInstalled;
+      const enabled = installed
+        ? hostProbe
+          ? hostProbe.dockerRunning
+          : Boolean(saved?.enabled)
+        : false;
+      const savedCfg = (saved?.config as Partial<DockerConfig>) || {};
+      const cfg = sanitizeDockerConfig({
+        ...savedCfg,
+        dockerDataRoot: savedCfg.dockerDataRoot ?? hostProbe?.dockerDataRoot ?? undefined,
+      });
+      return {
+        ...def,
+        installed,
+        enabled,
+        status: !installed ? 'not_installed' : enabled ? 'active' : 'disabled',
+        installedAt: saved?.installedAt || null,
+        updatedAt: saved?.updatedAt || null,
+        config: cfg,
+        live: hostProbe
+          ? {
+              os: hostProbe.os,
+              arch: hostProbe.arch,
+              rootDisk: hostProbe.rootDisk,
+              usbMounts: hostProbe.usbMounts,
+              dockerInstalled: hostProbe.dockerInstalled,
+              dockerDataRoot: hostProbe.dockerDataRoot,
+              runningContainers: hostProbe.runningContainers,
+              running: hostProbe.dockerRunning,
+              services: {
+                docker: hostProbe.services.docker,
+              },
+              warnings: hostProbe.dockerWarnings,
+            }
+          : null,
+        probeError,
+      };
+    }
+
+    if (def.id === 'samba-nas') {
+      const detectedInstalled = Boolean(hostProbe && hostProbe.sambaInstalled);
+      const installed = Boolean(saved?.installed) || detectedInstalled;
+      const enabled = installed
+        ? hostProbe
+          ? hostProbe.sambaRunning
+          : Boolean(saved?.enabled)
+        : false;
+      return {
+        ...def,
+        installed,
+        enabled,
+        status: !installed ? 'not_installed' : enabled ? 'active' : 'disabled',
+        installedAt: saved?.installedAt || null,
+        updatedAt: saved?.updatedAt || null,
+        config: saved?.config || {},
+        live: hostProbe
+          ? {
+              sambaInstalled: hostProbe.sambaInstalled,
+              running: hostProbe.sambaRunning,
+              services: {
+                smbd: hostProbe.services.smbd,
+                nmbd: hostProbe.services.nmbd,
+              },
+              warnings: [],
+            }
+          : null,
+        probeError,
+      };
+    }
+
+    if (def.id === 'wifi-nmcli') {
+      const detectedInstalled = Boolean(hostProbe && hostProbe.nmcliInstalled);
+      const installed = Boolean(saved?.installed) || detectedInstalled;
+      const enabled = installed
+        ? hostProbe
+          ? hostProbe.wifiRunning
+          : Boolean(saved?.enabled)
+        : false;
+      return {
+        ...def,
+        installed,
+        enabled,
+        status: !installed ? 'not_installed' : enabled ? 'active' : 'disabled',
+        installedAt: saved?.installedAt || null,
+        updatedAt: saved?.updatedAt || null,
+        config: saved?.config || {},
+        live: hostProbe
+          ? {
+              nmcliInstalled: hostProbe.nmcliInstalled,
+              wifiSsid: hostProbe.wifiSsid,
+              running: hostProbe.wifiRunning,
+              services: {
+                networkManager: hostProbe.services.networkManager,
+              },
+              warnings: [],
+            }
+          : null,
+        probeError,
+      };
+    }
+
+    if (def.id === 'tunnel-helper') {
+      const detectedInstalled = Boolean(
+        hostProbe && (hostProbe.tailscaleInstalled || hostProbe.cloudflaredInstalled)
+      );
+      const installed = Boolean(saved?.installed) || detectedInstalled;
+      const enabled = installed
+        ? hostProbe
+          ? hostProbe.tunnelRunning
+          : Boolean(saved?.enabled)
+        : false;
+      return {
+        ...def,
+        installed,
+        enabled,
+        status: !installed ? 'not_installed' : enabled ? 'active' : 'disabled',
+        installedAt: saved?.installedAt || null,
+        updatedAt: saved?.updatedAt || null,
+        config: saved?.config || {},
+        live: hostProbe
+          ? {
+              tailscaleInstalled: hostProbe.tailscaleInstalled,
+              cloudflaredInstalled: hostProbe.cloudflaredInstalled,
+              tailscaleIp: hostProbe.tailscaleIp,
+              running: hostProbe.tunnelRunning,
+              services: {
+                tailscaled: hostProbe.services.tailscaled,
+                cloudflared: hostProbe.services.cloudflared,
+              },
+              warnings: [],
+            }
+          : null,
+        probeError,
+      };
+    }
+
+    return {
+      ...def,
+      installed: Boolean(saved?.installed),
+      enabled: Boolean(saved?.enabled),
+      status: def.comingSoon
+        ? 'coming_soon'
+        : saved?.installed
+        ? saved.enabled
+          ? 'active'
+          : 'disabled'
+        : 'not_installed',
+      installedAt: saved?.installedAt || null,
+      updatedAt: saved?.updatedAt || null,
+      config: saved?.config || {},
+      live: null,
+      probeError: null,
+    };
+  });
+
+  res.json({ plugins });
+});
+
+// 2) Pre-flight check for a plugin
+router.get('/:id/plugins/:pluginId/preflight', async (req, res) => {
+  try {
+    const hostProbe = await probeHost(req.params.id);
+    res.json(hostProbe);
+  } catch (err) {
+    res.status(502).json({
+      error: err instanceof Error ? err.message : 'Gagal menjalankan pre-flight check',
+    });
+  }
+});
+
+// 3) WiFi Manager: scan nearby networks via nmcli
+router.get('/:id/plugins/wifi-nmcli/scan', async (req, res) => {
+  const deviceId = req.params.id;
+  try {
+    const cmd = [
+      'if ! command -v nmcli >/dev/null 2>&1; then echo "ERROR:NO_NMCLI"; exit 1; fi',
+      'nmcli -t -f IN-USE,SSID,SIGNAL,SECURITY,DEVICE dev wifi list --rescan yes 2>&1',
+    ].join('\n');
+    const out = await sshPool.exec(deviceId, cmd, 25000);
+    if (out.stdout.includes('ERROR:NO_NMCLI')) {
+      res.status(400).json({ error: 'NetworkManager (nmcli) belum terpasang di STB.' });
+      return;
+    }
+    if (out.code !== 0) {
+      res.status(400).json({ error: out.stderr || out.stdout || 'Gagal memindai WiFi sekitar.' });
+      return;
+    }
+
+    const bySsid = new Map<
+      string,
+      {
+        ssid: string;
+        signal: number;
+        security: string;
+        device: string;
+        active: boolean;
+      }
+    >();
+
+    for (const rawLine of out.stdout.split(/\r?\n/)) {
+      const line = rawLine.trim();
+      if (!line) continue;
+      const parts = parseNmcliEscapedLine(line);
+      if (parts.length < 5) continue;
+      const [inUse, ssid, signalStr, security, device] = parts;
+      if (!ssid) continue;
+      const signal = Number(signalStr) || 0;
+      const active = inUse.trim() === '*';
+      const existing = bySsid.get(ssid);
+      if (!existing || active || (!existing.active && signal > existing.signal)) {
+        bySsid.set(ssid, {
+          ssid,
+          signal,
+          security: security || 'Open',
+          device: device || '',
+          active,
+        });
+      }
+    }
+
+    const networks = Array.from(bySsid.values()).sort((a, b) => {
+      if (a.active !== b.active) return a.active ? -1 : 1;
+      return b.signal - a.signal;
+    });
+
+    res.json({ networks });
+  } catch (err) {
+    res.status(502).json({
+      error: err instanceof Error ? err.message : 'Gagal memindai jaringan WiFi',
+    });
+  }
+});
+
+// 4) WiFi Manager: connect to an SSID via nmcli
+router.post('/:id/plugins/wifi-nmcli/connect', async (req, res) => {
+  const deviceId = req.params.id;
+  const ssid = String(req.body?.ssid || '').trim();
+  const password = String(req.body?.password || '');
+  const iface = String(req.body?.iface || '').trim();
+
+  if (!ssid) {
+    res.status(400).json({ error: 'SSID WiFi tidak boleh kosong.' });
+    return;
+  }
+
+  try {
+    const args = ['nmcli', 'dev', 'wifi', 'connect', shellQuote(ssid)];
+    if (password) {
+      args.push('password', shellQuote(password));
+    }
+    if (iface) {
+      args.push('ifname', shellQuote(iface));
+    }
+    const out = await sshPool.exec(deviceId, `${args.join(' ')} 2>&1`, 30000);
+    if (out.code !== 0) {
+      res.status(400).json({
+        error: out.stdout.trim() || out.stderr.trim() || `Gagal terhubung ke ${ssid}.`,
+      });
+      return;
+    }
+    res.json({
+      ok: true,
+      output: out.stdout.trim() || `Terhubung ke ${ssid}.`,
+    });
+  } catch (err) {
+    res.status(502).json({
+      error: err instanceof Error ? err.message : `Gagal terhubung ke ${ssid}`,
+    });
+  }
+});
+
+// 5) WiFi Manager: disconnect a WiFi interface via nmcli
+router.post('/:id/plugins/wifi-nmcli/disconnect', async (req, res) => {
+  const deviceId = req.params.id;
+  const iface = String(req.body?.iface || '').trim();
+
+  try {
+    const cmd = iface
+      ? `nmcli dev disconnect ${shellQuote(iface)} 2>&1`
+      : `IFACE=$(nmcli -t -f DEVICE,TYPE,STATE dev status 2>/dev/null | awk -F: '$2=="wifi" && $3=="connected"{print $1; exit}'); if [ -z "$IFACE" ]; then echo "Tidak ada WiFi aktif."; exit 0; fi; nmcli dev disconnect "$IFACE" 2>&1`;
+    const out = await sshPool.exec(deviceId, cmd, 20000);
+    if (out.code !== 0) {
+      res.status(400).json({
+        error: out.stdout.trim() || out.stderr.trim() || 'Gagal memutuskan koneksi WiFi.',
+      });
+      return;
+    }
+    res.json({
+      ok: true,
+      output: out.stdout.trim() || 'Koneksi WiFi diputus.',
+    });
+  } catch (err) {
+    res.status(502).json({
+      error: err instanceof Error ? err.message : 'Gagal memutuskan koneksi WiFi',
+    });
+  }
+});
+
+// 5b) Samba / NAS Share: list shares from /etc/samba/smb.conf
+router.get('/:id/plugins/samba-nas/shares', async (req, res) => {
+  const deviceId = req.params.id;
+  try {
+    const cmd = [
+      'if [ ! -f /etc/samba/smb.conf ]; then echo "NO_CONF"; exit 0; fi',
+      'cat /etc/samba/smb.conf',
+    ].join('\n');
+    const out = await sshPool.exec(deviceId, cmd, 15000);
+    if (out.stdout.trim() === 'NO_CONF') {
+      res.json({ configExists: false, shares: [] });
+      return;
+    }
+
+    const ignored = new Set(['global', 'homes', 'printers', 'print$']);
+    const shares: Array<{
+      name: string;
+      path: string;
+      comment: string;
+      readOnly: boolean;
+      guestOk: boolean;
+      browseable: boolean;
+    }> = [];
+
+    let current: {
+      name: string;
+      path: string;
+      comment: string;
+      readOnly: boolean;
+      guestOk: boolean;
+      browseable: boolean;
+    } | null = null;
+
+    for (const rawLine of out.stdout.split(/\r?\n/)) {
+      const line = rawLine.trim();
+      if (!line || line.startsWith('#') || line.startsWith(';')) continue;
+      const secMatch = line.match(/^\[([^\]]+)\]$/);
+      if (secMatch) {
+        if (current && !ignored.has(current.name.toLowerCase())) {
+          shares.push(current);
+        }
+        current = {
+          name: secMatch[1].trim(),
+          path: '',
+          comment: '',
+          readOnly: false,
+          guestOk: false,
+          browseable: true,
+        };
+        continue;
+      }
+      if (!current) continue;
+      const eqIdx = line.indexOf('=');
+      if (eqIdx <= 0) continue;
+      const key = line.slice(0, eqIdx).trim().toLowerCase();
+      const val = line.slice(eqIdx + 1).trim();
+      const boolVal = val.toLowerCase() === 'yes' || val.toLowerCase() === 'true' || val === '1';
+      if (key === 'path') current.path = val;
+      else if (key === 'comment') current.comment = val;
+      else if (key === 'read only') current.readOnly = boolVal;
+      else if (key === 'writable' || key === 'writeable') current.readOnly = !boolVal;
+      else if (key === 'guest ok' || key === 'public') current.guestOk = boolVal;
+      else if (key === 'browseable' || key === 'browsable') current.browseable = boolVal;
+    }
+    if (current && !ignored.has(current.name.toLowerCase())) {
+      shares.push(current);
+    }
+
+    res.json({ configExists: true, shares });
+  } catch (err) {
+    res.status(502).json({
+      error: err instanceof Error ? err.message : 'Gagal membaca konfigurasi Samba',
+    });
+  }
+});
+
+// 5c) Samba / NAS Share: add or update share in /etc/samba/smb.conf
+router.post('/:id/plugins/samba-nas/shares', async (req, res) => {
+  const deviceId = req.params.id;
+  const name = String(req.body?.name || '').trim();
+  const sharePath = String(req.body?.path || '').trim();
+  const comment = String(req.body?.comment || '').trim().replace(/[\r\n]/g, ' ');
+  const readOnly = Boolean(req.body?.readOnly);
+  const guestOk = req.body?.guestOk !== false;
+
+  if (!/^[a-zA-Z0-9_-]{1,32}$/.test(name)) {
+    res.status(400).json({ error: 'Nama share hanya boleh huruf, angka, _ atau - (maks 32 karakter).' });
+    return;
+  }
+  if (['global', 'homes', 'printers', 'print$'].includes(name.toLowerCase())) {
+    res.status(400).json({ error: 'Nama share tersebut dicadangkan oleh sistem Samba.' });
+    return;
+  }
+  if (!sharePath.startsWith('/') || /[\r\n"'`$\\]/.test(sharePath)) {
+    res.status(400).json({ error: 'Path folder harus path absolut yang valid (contoh: /mnt/usb/share).' });
+    return;
+  }
+
+  try {
+    const block = [
+      `[${name}]`,
+      comment ? `   comment = ${comment}` : `   comment = STB Panel Share (${name})`,
+      `   path = ${sharePath}`,
+      `   browseable = yes`,
+      `   read only = ${readOnly ? 'yes' : 'no'}`,
+      `   guest ok = ${guestOk ? 'yes' : 'no'}`,
+      `   create mask = 0775`,
+      `   directory mask = 0775`,
+    ].join('\n');
+    const blockB64 = Buffer.from(block + '\n', 'utf8').toString('base64');
+
+    const pyScript = [
+      'import base64, os, re, sys',
+      'p = "/etc/samba/smb.conf"',
+      `name = ${JSON.stringify(name)}`,
+      `block = base64.b64decode(${JSON.stringify(blockB64)}).decode("utf-8")`,
+      'txt = open(p, "r", encoding="utf-8", errors="ignore").read() if os.path.exists(p) else ""',
+      'lines = txt.splitlines(True)',
+      'out, skip = [], False',
+      'for ln in lines:',
+      '  m = re.match(r"^\\s*\\[([^\\]]+)\\]\\s*$", ln)',
+      '  if m:',
+      '    skip = (m.group(1).strip().lower() == name.lower())',
+      '  if not skip:',
+      '    out.append(ln)',
+      'new_txt = "".join(out).rstrip() + "\\n\\n" + block',
+      'open(p, "w", encoding="utf-8").write(new_txt)',
+    ].join('\n');
+    const pyB64 = Buffer.from(pyScript, 'utf8').toString('base64');
+
+    const cmd = [
+      `mkdir -p ${shellQuote(sharePath)}`,
+      'mkdir -p /etc/samba',
+      'if [ -f /etc/samba/smb.conf ] && [ ! -f /etc/samba/smb.conf.stbpanel.bak ]; then cp /etc/samba/smb.conf /etc/samba/smb.conf.stbpanel.bak; fi',
+      `echo ${shellQuote(pyB64)} | base64 -d | python3 -`,
+      'if systemctl is-active --quiet smbd 2>/dev/null; then systemctl reload smbd 2>/dev/null || systemctl restart smbd 2>/dev/null || true; fi',
+      `echo "SHARE_SAVED=${name}"`,
+    ].join('\n');
+
+    const out = await sshPool.exec(deviceId, cmd, 25000);
+    if (out.code !== 0) {
+      res.status(400).json({ error: out.stderr || out.stdout || 'Gagal menyimpan share Samba.' });
+      return;
+    }
+    res.json({ ok: true, output: `Share [${name}] -> ${sharePath} disimpan dan smbd di-reload.` });
+  } catch (err) {
+    res.status(502).json({
+      error: err instanceof Error ? err.message : 'Gagal menambah share Samba',
+    });
+  }
+});
+
+// 5d) Samba / NAS Share: remove share section (keeps files on disk)
+router.delete('/:id/plugins/samba-nas/shares/:name', async (req, res) => {
+  const deviceId = req.params.id;
+  const name = String(req.params.name || '').trim();
+  if (!/^[a-zA-Z0-9_-]{1,32}$/.test(name)) {
+    res.status(400).json({ error: 'Nama share tidak valid.' });
+    return;
+  }
+
+  try {
+    const pyScript = [
+      'import os, re',
+      'p = "/etc/samba/smb.conf"',
+      `name = ${JSON.stringify(name)}`,
+      'if not os.path.exists(p): raise SystemExit(0)',
+      'lines = open(p, "r", encoding="utf-8", errors="ignore").read().splitlines(True)',
+      'out, skip = [], False',
+      'for ln in lines:',
+      '  m = re.match(r"^\\s*\\[([^\\]]+)\\]\\s*$", ln)',
+      '  if m:',
+      '    skip = (m.group(1).strip().lower() == name.lower())',
+      '  if not skip:',
+      '    out.append(ln)',
+      'open(p, "w", encoding="utf-8").write("".join(out).rstrip() + "\\n")',
+    ].join('\n');
+    const pyB64 = Buffer.from(pyScript, 'utf8').toString('base64');
+
+    const cmd = [
+      `echo ${shellQuote(pyB64)} | base64 -d | python3 -`,
+      'if systemctl is-active --quiet smbd 2>/dev/null; then systemctl reload smbd 2>/dev/null || systemctl restart smbd 2>/dev/null || true; fi',
+      `echo "SHARE_DELETED=${name}"`,
+    ].join('\n');
+
+    const out = await sshPool.exec(deviceId, cmd, 20000);
+    if (out.code !== 0) {
+      res.status(400).json({ error: out.stderr || out.stdout || 'Gagal menghapus share Samba.' });
+      return;
+    }
+    res.json({ ok: true, output: `Share [${name}] dihapus dari smb.conf (folder & file di disk tetap aman).` });
+  } catch (err) {
+    res.status(502).json({
+      error: err instanceof Error ? err.message : 'Gagal menghapus share Samba',
+    });
+  }
+});
+
+// 5e) Samba / NAS Share: add or update Samba user password
+router.post('/:id/plugins/samba-nas/users', async (req, res) => {
+  const deviceId = req.params.id;
+  const username = String(req.body?.username || '').trim();
+  const password = String(req.body?.password || '');
+
+  if (!/^[a-z_][a-z0-9_-]{0,31}$/.test(username)) {
+    res.status(400).json({ error: 'Username Linux tidak valid.' });
+    return;
+  }
+  if (!password || password.length < 4) {
+    res.status(400).json({ error: 'Password Samba minimal 4 karakter.' });
+    return;
+  }
+
+  try {
+    const cmd = [
+      `if ! command -v smbpasswd >/dev/null 2>&1; then echo "ERR:NO_SMBPASSWD"; exit 1; fi`,
+      `if ! id ${shellQuote(username)} >/dev/null 2>&1; then useradd -M -s /usr/sbin/nologin ${shellQuote(username)} 2>&1 || true; fi`,
+      `printf '%s\\n%s\\n' ${shellQuote(password)} ${shellQuote(password)} | smbpasswd -s -a ${shellQuote(username)} 2>&1`,
+      `smbpasswd -e ${shellQuote(username)} 2>&1 || true`,
+    ].join('\n');
+    const out = await sshPool.exec(deviceId, cmd, 20000);
+    if (out.stdout.includes('ERR:NO_SMBPASSWD')) {
+      res.status(400).json({ error: 'Perintah smbpasswd tidak ditemukan. Pastikan paket samba sudah terpasang.' });
+      return;
+    }
+    if (out.code !== 0) {
+      res.status(400).json({ error: out.stdout.trim() || out.stderr.trim() || 'Gagal menambah user Samba.' });
+      return;
+    }
+    res.json({ ok: true, output: `User Samba "${username}" berhasil ditambahkan/diperbarui.` });
+  } catch (err) {
+    res.status(502).json({
+      error: err instanceof Error ? err.message : 'Gagal menambah user Samba',
+    });
+  }
+});
+
+// 5f) Tunnel & HTTPS Helper: live Tailscale Serve/Funnel & Cloudflared status
+router.get('/:id/plugins/tunnel-helper/status', async (req, res) => {
+  const deviceId = req.params.id;
+  try {
+    const cmd = [
+      'svc_state() { systemctl is-active "$1" 2>/dev/null | head -n 1 || echo inactive; }',
+      'echo "===INFO==="',
+      'echo "tailscaleInstalled=$( command -v tailscale >/dev/null 2>&1 && echo 1 || echo 0 )"',
+      'echo "tailscaleActive=$(svc_state tailscaled)"',
+      'echo "tailscaleIp=$( command -v tailscale >/dev/null 2>&1 && timeout 3 tailscale ip -4 2>/dev/null | head -n 1 || true )"',
+      'echo "cloudflaredInstalled=$( command -v cloudflared >/dev/null 2>&1 && echo 1 || echo 0 )"',
+      'echo "cloudflaredActive=$(svc_state cloudflared)"',
+      'echo "cloudflaredVersion=$( command -v cloudflared >/dev/null 2>&1 && timeout 3 cloudflared --version 2>/dev/null | head -n 1 || true )"',
+      'echo "===SERVE==="',
+      'if command -v tailscale >/dev/null 2>&1; then timeout 4 tailscale serve status 2>&1 || true; fi',
+      'echo "===FUNNEL==="',
+      'if command -v tailscale >/dev/null 2>&1; then timeout 4 tailscale funnel status 2>&1 || true; fi',
+    ].join('\n');
+    const out = await sshPool.exec(deviceId, cmd, 20000);
+    const info = parseKeyValues(extractSection(out.stdout, 'INFO'));
+    res.json({
+      tailscaleInstalled: parseBool(info.tailscaleInstalled),
+      tailscaleActive: normalizeSvcState(info.tailscaleActive),
+      tailscaleIp: (info.tailscaleIp || '').trim() || null,
+      tailscaleServeStatus: extractSection(out.stdout, 'SERVE') || '',
+      tailscaleFunnelStatus: extractSection(out.stdout, 'FUNNEL') || '',
+      cloudflaredInstalled: parseBool(info.cloudflaredInstalled),
+      cloudflaredActive: normalizeSvcState(info.cloudflaredActive),
+      cloudflaredVersion: (info.cloudflaredVersion || '').trim() || null,
+    });
+  } catch (err) {
+    res.status(502).json({
+      error: err instanceof Error ? err.message : 'Gagal membaca status Tunnel',
+    });
+  }
+});
+
+// 5g) Tunnel & HTTPS Helper: quick Tailscale Serve / Funnel / Reset
+router.post('/:id/plugins/tunnel-helper/tailscale', async (req, res) => {
+  const deviceId = req.params.id;
+  const action = String(req.body?.action || '').trim();
+  const port = Number(req.body?.port ?? 80);
+
+  if (!['serve', 'funnel', 'reset'].includes(action)) {
+    res.status(400).json({ error: 'Aksi harus serve, funnel, atau reset.' });
+    return;
+  }
+  if (action !== 'reset' && (!Number.isInteger(port) || port < 1 || port > 65535)) {
+    res.status(400).json({ error: 'Port tidak valid (1–65535).' });
+    return;
+  }
+
+  try {
+    const cmd =
+      action === 'reset'
+        ? 'tailscale serve reset 2>&1 || true; tailscale funnel reset 2>&1 || true; echo "RESET_DONE"'
+        : `tailscale ${action} --bg http://127.0.0.1:${port} 2>&1 || tailscale ${action} --bg ${port} 2>&1`;
+    const out = await sshPool.exec(deviceId, cmd, 25000);
+    if (out.code !== 0 && action !== 'reset') {
+      res.status(400).json({
+        error: out.stdout.trim() || out.stderr.trim() || `Gagal menjalankan tailscale ${action}.`,
+      });
+      return;
+    }
+    res.json({
+      ok: true,
+      output: out.stdout.trim() || `tailscale ${action} berhasil dijalankan.`,
+    });
+  } catch (err) {
+    res.status(502).json({
+      error: err instanceof Error ? err.message : `Gagal menjalankan tailscale ${action}`,
+    });
+  }
+});
+
+// 6) Install plugin (independent)
+router.post('/:id/plugins/:pluginId/install', async (req, res) => {
+  const { id: deviceId, pluginId } = req.params;
+  const def = getPluginDefinition(pluginId);
+  if (!def || def.comingSoon) {
+    res.status(404).json({ error: `Plugin "${pluginId}" belum tersedia untuk dipasang` });
+    return;
+  }
+
+  try {
+    const logs: string[] = [];
+    const probe = await probeHost(deviceId);
+    const startNow = req.body?.startNow !== false;
+
+    if (pluginId === 'web-stack') {
+      const webServices = ['nginx', 'mariadb', probe.phpFpmUnit || 'php8.2-fpm'];
+      const cfg = sanitizeWebStackConfig({ webServices });
+
+      if (startNow) {
+        const sRes = await sshPool.exec(deviceId, buildServiceCommand('start', cfg.webServices), 30000);
+        if (sRes.stdout.trim()) logs.push(sRes.stdout.trim());
+        logs.push('Service Web Stack (Nginx, MariaDB, PHP-FPM) dijalankan.');
+      }
+
+      const stored = pluginStore.upsert({
+        deviceId,
+        pluginId,
+        installed: true,
+        enabled: startNow,
+        version: def.version,
+        config: cfg,
+      });
+
+      res.json({
+        ok: true,
+        plugin: stored,
+        output: logs.join('\n') || 'Plugin Web Stack berhasil dipasang.',
+      });
+      return;
+    }
+
+    if (pluginId === 'docker') {
+      const rawUsbMount = String(req.body?.usbMount || '').trim();
+      const usbMount = rawUsbMount ? assertValidMountPoint(rawUsbMount) : undefined;
+      const installDocker = Boolean(req.body?.installDocker);
+      const configureDockerUsb = Boolean(req.body?.configureDockerUsb && usbMount);
+
+      if (installDocker && !probe.dockerInstalled) {
+        logs.push('Menginstall Docker Engine via get.docker.com ...');
+        const dRes = await sshPool.exec(
+          deviceId,
+          'curl -fsSL https://get.docker.com | sh 2>&1',
+          300000
+        );
+        if (dRes.code !== 0) {
+          throw new Error(`Install Docker gagal:\n${dRes.stdout || dRes.stderr}`);
+        }
+        logs.push('Docker Engine berhasil dipasang.');
+      }
+
+      if (configureDockerUsb && usbMount) {
+        const dataRoot = `${usbMount}/docker`;
+        logs.push(`Mengarahkan Docker data-root ke ${dataRoot} ...`);
+        const rootCmd = [
+          `mkdir -p /etc/docker ${shellQuote(dataRoot)}`,
+          `if [ -f /etc/docker/daemon.json ]; then cp /etc/docker/daemon.json /etc/docker/daemon.json.stbpanel.bak; fi`,
+          `python3 -c "import json, os; p='/etc/docker/daemon.json'; d=json.load(open(p)) if os.path.exists(p) and os.path.getsize(p)>0 else {}; d['data-root']=${JSON.stringify(dataRoot)}; open(p,'w').write(json.dumps(d, indent=2))" 2>/dev/null || echo '{"data-root": "${dataRoot}"}' > /etc/docker/daemon.json`,
+          'if systemctl is-active docker >/dev/null 2>&1; then systemctl restart docker 2>/dev/null || true; fi',
+        ].join('\n');
+        await sshPool.exec(deviceId, rootCmd, 30000);
+        logs.push(`Docker data-root diarahkan ke ${dataRoot}.`);
+      }
+
+      const cfg = sanitizeDockerConfig({
+        usbMount,
+        dockerDataRoot:
+          configureDockerUsb && usbMount
+            ? `${usbMount}/docker`
+            : probe.dockerDataRoot || undefined,
+        rememberContainers: true,
+        lastContainers: probe.runningContainers,
+        dockerServices: ['docker', 'docker.socket', 'containerd'],
+      });
+
+      if (startNow) {
+        const sRes = await sshPool.exec(deviceId, buildServiceCommand('start', cfg.dockerServices), 45000);
+        if (sRes.stdout.trim()) logs.push(sRes.stdout.trim());
+        logs.push('Service Docker Engine dijalankan.');
+      }
+
+      const stored = pluginStore.upsert({
+        deviceId,
+        pluginId,
+        installed: true,
+        enabled: startNow,
+        version: def.version,
+        config: cfg,
+      });
+
+      res.json({
+        ok: true,
+        plugin: stored,
+        output: logs.join('\n') || 'Plugin Docker Engine berhasil dipasang.',
+      });
+      return;
+    }
+
+    if (pluginId === 'casaos') {
+      const rawPort = Number(req.body?.casaosPort ?? 81);
+      const casaosPort =
+        Number.isInteger(rawPort) && rawPort >= 80 && rawPort <= 65535 ? rawPort : 81;
+      const installCasaos = Boolean(req.body?.installCasaos);
+
+      if (installCasaos && !probe.casaosInstalled) {
+        if (probe.rootDisk.availBytes > 0 && probe.rootDisk.availBytes < 512 * 1024 * 1024) {
+          throw new Error(
+            'Ruang kosong eMMC / kurang dari 512 MB. Kosongkan ruang terlebih dahulu sebelum install CasaOS.'
+          );
+        }
+        logs.push('Menginstall CasaOS via get.casaos.io ...');
+        const cRes = await sshPool.exec(
+          deviceId,
+          'curl -fsSL https://get.casaos.io | bash 2>&1',
+          360000
+        );
+        if (cRes.code !== 0) {
+          throw new Error(`Install CasaOS gagal:\n${cRes.stdout || cRes.stderr}`);
+        }
+        logs.push('CasaOS berhasil dipasang.');
+      }
+
+      if (casaosPort !== 80) {
+        const portCmd = [
+          'if [ -f /etc/casaos/gateway.ini ]; then',
+          '  if [ ! -f /etc/casaos/gateway.ini.stbpanel.bak ]; then cp /etc/casaos/gateway.ini /etc/casaos/gateway.ini.stbpanel.bak; fi',
+          `  sed -i -E 's/^port[[:space:]]*=.*/port=${casaosPort}/' /etc/casaos/gateway.ini`,
+          '  if systemctl is-active --quiet casaos-gateway 2>/dev/null; then systemctl restart casaos-gateway 2>/dev/null || true; fi',
+          `  echo "PORT_UPDATED=${casaosPort}"`,
+          'fi',
+        ].join('\n');
+        const pRes = await sshPool.exec(deviceId, portCmd, 15000);
+        if (pRes.stdout.includes('PORT_UPDATED=')) {
+          logs.push(`Port CasaOS diatur ke :${casaosPort}.`);
+        }
+      }
+
+      const casaosServices =
+        probe.casaosUnits.length > 0
+          ? probe.casaosUnits
+          : [
+              'casaos-message-bus',
+              'casaos-local-storage',
+              'casaos-user-service',
+              'casaos-app-management',
+              'casaos-gateway',
+              'casaos',
+            ];
+
+      const cfg = sanitizeCasaOsConfig({
+        casaosPort,
+        casaosServices,
+      });
+
+      if (startNow) {
+        const sRes = await sshPool.exec(deviceId, buildServiceCommand('start', cfg.casaosServices), 45000);
+        if (sRes.stdout.trim()) logs.push(sRes.stdout.trim());
+        logs.push('Service CasaOS dijalankan.');
+      }
+
+      const stored = pluginStore.upsert({
+        deviceId,
+        pluginId,
+        installed: true,
+        enabled: startNow,
+        version: def.version,
+        config: cfg,
+      });
+
+      res.json({
+        ok: true,
+        plugin: stored,
+        output: logs.join('\n') || 'Plugin CasaOS berhasil dipasang.',
+      });
+      return;
+    }
+
+    if (pluginId === 'samba-nas') {
+      if (!probe.sambaInstalled) {
+        throw new Error('Paket Samba (smbd) belum terpasang di STB.');
+      }
+      const svcs = ['smbd', 'nmbd'];
+      if (startNow) {
+        const sRes = await sshPool.exec(deviceId, buildServiceCommand('start', svcs), 30000);
+        if (sRes.stdout.trim()) logs.push(sRes.stdout.trim());
+        logs.push('Service Samba (smbd/nmbd) dijalankan.');
+      }
+      const stored = pluginStore.upsert({
+        deviceId,
+        pluginId,
+        installed: true,
+        enabled: startNow,
+        version: def.version,
+        config: { sambaServices: svcs },
+      });
+      res.json({
+        ok: true,
+        plugin: stored,
+        output: logs.join('\n') || 'Plugin Samba / NAS Share berhasil didaftarkan.',
+      });
+      return;
+    }
+
+    if (pluginId === 'wifi-nmcli') {
+      if (!probe.nmcliInstalled) {
+        throw new Error('NetworkManager (nmcli) belum terpasang di STB.');
+      }
+      const svcs = ['NetworkManager'];
+      if (startNow) {
+        const sRes = await sshPool.exec(deviceId, buildServiceCommand('start', svcs), 30000);
+        if (sRes.stdout.trim()) logs.push(sRes.stdout.trim());
+        logs.push('Service NetworkManager dijalankan.');
+      }
+      const stored = pluginStore.upsert({
+        deviceId,
+        pluginId,
+        installed: true,
+        enabled: startNow,
+        version: def.version,
+        config: { wifiServices: svcs },
+      });
+      res.json({
+        ok: true,
+        plugin: stored,
+        output: logs.join('\n') || 'Plugin WiFi Manager (nmcli) berhasil didaftarkan.',
+      });
+      return;
+    }
+
+    if (pluginId === 'tunnel-helper') {
+      const svcs: string[] = [];
+      if (probe.tailscaleInstalled) svcs.push('tailscaled');
+      if (probe.cloudflaredInstalled) svcs.push('cloudflared');
+      if (svcs.length === 0) {
+        throw new Error('Tailscale maupun Cloudflared belum terpasang di STB.');
+      }
+      if (startNow) {
+        const sRes = await sshPool.exec(deviceId, buildServiceCommand('start', svcs), 30000);
+        if (sRes.stdout.trim()) logs.push(sRes.stdout.trim());
+        logs.push(`Service tunnel dijalankan: ${svcs.join(', ')}`);
+      }
+      const stored = pluginStore.upsert({
+        deviceId,
+        pluginId,
+        installed: true,
+        enabled: startNow,
+        version: def.version,
+        config: { tunnelServices: svcs },
+      });
+      res.json({
+        ok: true,
+        plugin: stored,
+        output: logs.join('\n') || 'Plugin Tunnel & HTTPS Helper berhasil didaftarkan.',
+      });
+      return;
+    }
+
+    res.status(400).json({ error: `Plugin "${pluginId}" belum didukung.` });
+  } catch (err) {
+    res.status(400).json({
+      error: err instanceof Error ? err.message : 'Gagal memasang plugin',
+    });
+  }
+});
+
+async function ensureSavedPlugin(deviceId: string, pluginId: string, defaultEnabled: boolean) {
+  const def = getPluginDefinition(pluginId);
+  if (!def || def.comingSoon) return null;
+  let saved = pluginStore.get(deviceId, pluginId);
+  if (saved) return saved;
+
+  const probe = await probeHost(deviceId);
+  if (pluginId === 'web-stack' && (probe.nginxInstalled || probe.mariadbInstalled)) {
+    saved = pluginStore.upsert({
+      deviceId,
+      pluginId,
+      installed: true,
+      enabled: defaultEnabled,
+      version: def.version,
+      config: sanitizeWebStackConfig({
+        webServices: ['nginx', 'mariadb', probe.phpFpmUnit || 'php8.2-fpm'],
+      }),
+    });
+  } else if (pluginId === 'casaos' && probe.casaosInstalled) {
+    saved = pluginStore.upsert({
+      deviceId,
+      pluginId,
+      installed: true,
+      enabled: defaultEnabled,
+      version: def.version,
+      config: sanitizeCasaOsConfig({
+        casaosPort: probe.casaosPort || 81,
+        casaosServices: probe.casaosUnits.length > 0 ? probe.casaosUnits : undefined,
+      }),
+    });
+  } else if (pluginId === 'docker' && probe.dockerInstalled) {
+    saved = pluginStore.upsert({
+      deviceId,
+      pluginId,
+      installed: true,
+      enabled: defaultEnabled,
+      version: def.version,
+      config: sanitizeDockerConfig({
+        dockerDataRoot: probe.dockerDataRoot || undefined,
+      }),
+    });
+  } else if (pluginId === 'samba-nas' && probe.sambaInstalled) {
+    saved = pluginStore.upsert({
+      deviceId,
+      pluginId,
+      installed: true,
+      enabled: defaultEnabled,
+      version: def.version,
+      config: { sambaServices: ['smbd', 'nmbd'] },
+    });
+  } else if (pluginId === 'wifi-nmcli' && probe.nmcliInstalled) {
+    saved = pluginStore.upsert({
+      deviceId,
+      pluginId,
+      installed: true,
+      enabled: defaultEnabled,
+      version: def.version,
+      config: { wifiServices: ['NetworkManager'] },
+    });
+  } else if (pluginId === 'tunnel-helper' && (probe.tailscaleInstalled || probe.cloudflaredInstalled)) {
+    const svcs: string[] = [];
+    if (probe.tailscaleInstalled) svcs.push('tailscaled');
+    if (probe.cloudflaredInstalled) svcs.push('cloudflared');
+    saved = pluginStore.upsert({
+      deviceId,
+      pluginId,
+      installed: true,
+      enabled: defaultEnabled,
+      version: def.version,
+      config: { tunnelServices: svcs },
+    });
+  }
+  return saved;
+}
+
+// 7) Enable (Active) plugin — starts only this plugin's services
+router.post('/:id/plugins/:pluginId/enable', async (req, res) => {
+  const { id: deviceId, pluginId } = req.params;
+  try {
+    const saved = await ensureSavedPlugin(deviceId, pluginId, false);
+    if (!saved) {
+      res.status(400).json({ error: 'Plugin belum terpasang. Silakan Install terlebih dahulu.' });
+      return;
+    }
+
+    const logs: string[] = [];
+
+    if (pluginId === 'web-stack') {
+      const cfg = sanitizeWebStackConfig(saved.config as Partial<WebStackConfig>);
+      const sRes = await sshPool.exec(deviceId, buildServiceCommand('start', cfg.webServices), 45000);
+      if (sRes.stdout.trim()) logs.push(sRes.stdout.trim());
+      logs.push('Web Stack diaktifkan.');
+    } else if (pluginId === 'casaos') {
+      const cfg = sanitizeCasaOsConfig(saved.config as Partial<CasaOsConfig>);
+      const sRes = await sshPool.exec(deviceId, buildServiceCommand('start', cfg.casaosServices), 60000);
+      if (sRes.stdout.trim()) logs.push(sRes.stdout.trim());
+      logs.push('CasaOS diaktifkan.');
+    } else if (pluginId === 'docker') {
+      const cfg = sanitizeDockerConfig(saved.config as Partial<DockerConfig>);
+      const sRes = await sshPool.exec(deviceId, buildServiceCommand('start', cfg.dockerServices), 60000);
+      if (sRes.stdout.trim()) logs.push(sRes.stdout.trim());
+      if (cfg.rememberContainers && cfg.lastContainers.length > 0) {
+        const restoreCmd = cfg.lastContainers
+          .map((c) => `timeout 15 docker start ${shellQuote(c)} >/dev/null 2>&1 || true`)
+          .join('\n');
+        await sshPool.exec(deviceId, restoreCmd, 45000);
+        logs.push(`Restore container terakhir: ${cfg.lastContainers.join(', ')}`);
+      }
+      logs.push('Docker Engine diaktifkan.');
+    } else if (pluginId === 'samba-nas') {
+      const sRes = await sshPool.exec(deviceId, buildServiceCommand('start', ['smbd', 'nmbd']), 30000);
+      if (sRes.stdout.trim()) logs.push(sRes.stdout.trim());
+      logs.push('Samba / NAS Share diaktifkan.');
+    } else if (pluginId === 'wifi-nmcli') {
+      const sRes = await sshPool.exec(deviceId, buildServiceCommand('start', ['NetworkManager']), 30000);
+      if (sRes.stdout.trim()) logs.push(sRes.stdout.trim());
+      logs.push('WiFi Manager (NetworkManager) diaktifkan.');
+    } else if (pluginId === 'tunnel-helper') {
+      const rawSvcs = (saved.config as { tunnelServices?: string[] })?.tunnelServices;
+      const svcs = Array.isArray(rawSvcs) && rawSvcs.length > 0 ? rawSvcs : ['tailscaled', 'cloudflared'];
+      const sRes = await sshPool.exec(deviceId, buildServiceCommand('start', svcs), 30000);
+      if (sRes.stdout.trim()) logs.push(sRes.stdout.trim());
+      logs.push('Tunnel & HTTPS Helper diaktifkan.');
+    }
+
+    const updated = pluginStore.upsert({
+      ...saved,
+      installed: true,
+      enabled: true,
+    });
+    res.json({ ok: true, plugin: updated, output: logs.join('\n') });
+  } catch (err) {
+    res.status(400).json({
+      error: err instanceof Error ? err.message : 'Gagal mengaktifkan plugin',
+    });
+  }
+});
+
+// 8) Disable plugin — stops only this plugin's services
+router.post('/:id/plugins/:pluginId/disable', async (req, res) => {
+  const { id: deviceId, pluginId } = req.params;
+  try {
+    const saved = await ensureSavedPlugin(deviceId, pluginId, true);
+    if (!saved) {
+      res.status(400).json({ error: 'Plugin belum terpasang.' });
+      return;
+    }
+
+    const logs: string[] = [];
+    const dropCache = Boolean(req.body?.dropCache);
+    let nextConfig = saved.config;
+
+    if (pluginId === 'web-stack') {
+      const cfg = sanitizeWebStackConfig(saved.config as Partial<WebStackConfig>);
+      const sRes = await sshPool.exec(deviceId, buildServiceCommand('stop', cfg.webServices), 45000);
+      if (sRes.stdout.trim()) logs.push(sRes.stdout.trim());
+      logs.push('Web Stack dinonaktifkan.');
+    } else if (pluginId === 'casaos') {
+      const cfg = sanitizeCasaOsConfig(saved.config as Partial<CasaOsConfig>);
+      const sRes = await sshPool.exec(deviceId, buildServiceCommand('stop', cfg.casaosServices), 60000);
+      if (sRes.stdout.trim()) logs.push(sRes.stdout.trim());
+      logs.push('CasaOS dinonaktifkan.');
+    } else if (pluginId === 'docker') {
+      const cfg = sanitizeDockerConfig(saved.config as Partial<DockerConfig>);
+      if (cfg.rememberContainers) {
+        const psRes = await sshPool.exec(
+          deviceId,
+          'if command -v docker >/dev/null 2>&1 && systemctl is-active --quiet docker 2>/dev/null; then timeout 5 docker ps --format "{{.Names}}" 2>/dev/null || true; fi',
+          15000
+        );
+        const running = psRes.stdout
+          .split(/\r?\n/)
+          .map((l) => l.trim())
+          .filter(Boolean);
+        if (running.length > 0) {
+          cfg.lastContainers = running;
+          nextConfig = cfg;
+          logs.push(`Menyimpan container aktif: ${running.join(', ')}`);
+        }
+      }
+      const sRes = await sshPool.exec(deviceId, buildServiceCommand('stop', cfg.dockerServices), 60000);
+      if (sRes.stdout.trim()) logs.push(sRes.stdout.trim());
+      logs.push('Docker Engine dinonaktifkan.');
+    } else if (pluginId === 'samba-nas') {
+      const sRes = await sshPool.exec(deviceId, buildServiceCommand('stop', ['smbd', 'nmbd']), 30000);
+      if (sRes.stdout.trim()) logs.push(sRes.stdout.trim());
+      logs.push('Samba / NAS Share dinonaktifkan.');
+    } else if (pluginId === 'wifi-nmcli') {
+      const sRes = await sshPool.exec(deviceId, buildServiceCommand('stop', ['NetworkManager']), 30000);
+      if (sRes.stdout.trim()) logs.push(sRes.stdout.trim());
+      logs.push('WiFi Manager (NetworkManager) dinonaktifkan.');
+    } else if (pluginId === 'tunnel-helper') {
+      const rawSvcs = (saved.config as { tunnelServices?: string[] })?.tunnelServices;
+      const svcs = Array.isArray(rawSvcs) && rawSvcs.length > 0 ? rawSvcs : ['tailscaled', 'cloudflared'];
+      const sRes = await sshPool.exec(deviceId, buildServiceCommand('stop', svcs), 30000);
+      if (sRes.stdout.trim()) logs.push(sRes.stdout.trim());
+      logs.push('Tunnel & HTTPS Helper dinonaktifkan.');
+    }
+
+    if (dropCache) {
+      await sshPool.exec(deviceId, 'sync && echo 3 > /proc/sys/vm/drop_caches 2>/dev/null || true', 10000);
+      logs.push('Cache RAM dibersihkan.');
+    }
+
+    const updated = pluginStore.upsert({
+      ...saved,
+      installed: true,
+      enabled: false,
+      config: nextConfig,
+    });
+    res.json({ ok: true, plugin: updated, output: logs.join('\n') });
+  } catch (err) {
+    res.status(400).json({
+      error: err instanceof Error ? err.message : 'Gagal menonaktifkan plugin',
+    });
+  }
+});
+
+// 9) Delete (Uninstall) plugin
+router.delete('/:id/plugins/:pluginId', async (req, res) => {
+  const { id: deviceId, pluginId } = req.params;
+  const purgeApps = Boolean(req.body?.purgeApps);
+  const confirmText = String(req.body?.confirmText || '').trim();
+
+  if (pluginId === 'casaos' && purgeApps && confirmText !== 'HAPUS') {
+    res.status(400).json({
+      error: 'Untuk menghapus CasaOS dari STB, ketik HAPUS sebagai konfirmasi.',
+    });
+    return;
+  }
+
+  const logs: string[] = [];
+  try {
+    if (pluginId === 'casaos' && purgeApps) {
+      logs.push('Menghentikan dan menghapus CasaOS dari STB...');
+      const purgeCmd = [
+        'systemctl stop casaos casaos-gateway casaos-app-management casaos-local-storage casaos-user-service casaos-message-bus 2>/dev/null || true',
+        'if command -v casaos-uninstall >/dev/null 2>&1; then yes | casaos-uninstall 2>&1 || true; fi',
+        'echo "PURGE_DONE"',
+      ].join('\n');
+      const pRes = await sshPool.exec(deviceId, purgeCmd, 120000);
+      if (pRes.stdout.trim()) logs.push(pRes.stdout.trim());
+    }
+
+    pluginStore.remove(deviceId, pluginId);
+    logs.push(`Plugin ${pluginId} dihapus dari STB Panel.`);
+    res.json({ ok: true, output: logs.join('\n') });
+  } catch (err) {
+    res.status(500).json({
+      error: err instanceof Error ? err.message : 'Gagal menghapus plugin',
+    });
+  }
+});
+
+// 10) Update plugin config
+router.put('/:id/plugins/:pluginId/config', async (req, res) => {
+  const { id: deviceId, pluginId } = req.params;
+  try {
+    const saved = await ensureSavedPlugin(deviceId, pluginId, true);
+    if (!saved) {
+      res.status(400).json({ error: 'Plugin belum terpasang.' });
+      return;
+    }
+
+    const logs: string[] = [];
+    if (pluginId === 'web-stack') {
+      const nextCfg = sanitizeWebStackConfig(
+        req.body || {},
+        saved.config as Partial<WebStackConfig>
+      );
+      const updated = pluginStore.upsert({ ...saved, config: nextCfg });
+      res.json({ ok: true, plugin: updated, output: 'Pengaturan Web Stack disimpan.' });
+      return;
+    }
+
+    if (pluginId === 'casaos') {
+      const nextCfg = sanitizeCasaOsConfig(
+        req.body || {},
+        saved.config as Partial<CasaOsConfig>
+      );
+      if (nextCfg.casaosPort) {
+        const pRes = await sshPool.exec(
+          deviceId,
+          [
+            'if [ -f /etc/casaos/gateway.ini ]; then',
+            '  if [ ! -f /etc/casaos/gateway.ini.stbpanel.bak ]; then cp /etc/casaos/gateway.ini /etc/casaos/gateway.ini.stbpanel.bak; fi',
+            `  sed -i -E 's/^port[[:space:]]*=.*/port=${nextCfg.casaosPort}/' /etc/casaos/gateway.ini`,
+            '  if systemctl is-active --quiet casaos-gateway 2>/dev/null; then systemctl restart casaos-gateway 2>/dev/null || true; fi',
+            '  echo "PORT_UPDATED"',
+            'fi',
+          ].join('\n'),
+          15000
+        );
+        if (pRes.stdout.includes('PORT_UPDATED')) {
+          logs.push(`Port CasaOS diperbarui ke :${nextCfg.casaosPort}.`);
+        }
+      }
+      const updated = pluginStore.upsert({ ...saved, config: nextCfg });
+      res.json({
+        ok: true,
+        plugin: updated,
+        output: logs.join('\n') || 'Pengaturan CasaOS disimpan.',
+      });
+      return;
+    }
+
+    if (pluginId === 'docker') {
+      const nextCfg = sanitizeDockerConfig(
+        req.body || {},
+        saved.config as Partial<DockerConfig>
+      );
+      const updated = pluginStore.upsert({ ...saved, config: nextCfg });
+      res.json({
+        ok: true,
+        plugin: updated,
+        output: 'Pengaturan Docker Engine disimpan.',
+      });
+      return;
+    }
+
+    res.status(400).json({ error: `Konfigurasi plugin "${pluginId}" belum didukung.` });
+  } catch (err) {
+    res.status(400).json({
+      error: err instanceof Error ? err.message : 'Gagal menyimpan konfigurasi plugin',
+    });
+  }
+});
+
+export default router;
