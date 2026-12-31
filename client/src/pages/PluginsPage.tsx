@@ -961,9 +961,9 @@ export function PluginsPage({
                   <div className="mt-3 space-y-2">
                     <div className="flex flex-wrap items-center gap-1.5">
                       {servicePill('CasaOS', casaLive.services.casaos)}
-                      {(casaCfg?.casaosPort || casaLive.casaosPort) && (
+                      {(casaLive.casaosPort || casaCfg?.casaosPort) && (
                         <span className="rounded-lg border border-slate-700/80 bg-slate-900/80 px-2 py-0.5 text-[10px] font-medium text-slate-300">
-                          Port: :{casaCfg?.casaosPort || casaLive.casaosPort}
+                          Port: :{casaLive.casaosPort || casaCfg?.casaosPort}
                         </span>
                       )}
                       {casaLive.devmonInstalled && (
@@ -979,7 +979,7 @@ export function PluginsPage({
                       )}
                     </div>
                     {casaLive.running && (() => {
-                      const port = casaCfg?.casaosPort || casaLive.casaosPort || 81;
+                      const port = casaLive.casaosPort || casaCfg?.casaosPort || 81;
                       const url = `http://${effectiveHost}:${port}`;
                       return (
                         <a
@@ -993,6 +993,23 @@ export function PluginsPage({
                         </a>
                       );
                     })()}
+                    {casaLive.running && !plugins.find((x) => x.id === 'docker')?.enabled && (
+                      <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-700/80 bg-slate-900/80 p-2.5 text-[11px] text-slate-300">
+                        <span>
+                          <strong>Mode Ringan (Docker OFF):</strong> Files &amp; Storage CasaOS tetap normal. Pesan <em>Failed to load apps</em> di dashboard CasaOS adalah bawaan CasaOS saat Docker mati.
+                        </span>
+                        <button
+                          onClick={() => {
+                            const d = plugins.find((x) => x.id === 'docker');
+                            if (d) void handleEnable(d);
+                          }}
+                          disabled={busyId !== null}
+                          className="shrink-0 rounded-lg bg-emerald-600 px-2.5 py-1 text-[10px] font-semibold text-white hover:bg-emerald-500 disabled:opacity-60"
+                        >
+                          Nyalakan Docker
+                        </button>
+                      </div>
+                    )}
                     {casaLive.warnings.length > 0 && (
                       <div className="space-y-1 rounded-xl border border-amber-500/30 bg-amber-500/10 p-2.5 text-[11px] text-amber-200">
                         {casaLive.warnings.map((w, i) => (
