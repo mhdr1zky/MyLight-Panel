@@ -154,11 +154,23 @@ export interface MetricHistoryPoint {
 
 export type NginxSiteSource = 'nginx' | 'conf.d' | 'aapanel';
 
+export interface NginxEnvironment {
+  flavor: 'aapanel' | 'system' | 'unknown';
+  defaultSource: NginxSiteSource;
+  defaultVhostDir: string;
+  defaultWebRoot: string;
+  phpInclude: string | null;
+  phpSocket: string | null;
+  phpIncludes: string[];
+  phpSockets: string[];
+}
+
 export interface NginxSiteSummary {
   name: string;
   source?: NginxSiteSource;
   configPath?: string;
   enabled: boolean;
+  stopped?: boolean;
   hasBackup: boolean;
   serverNames: string[];
   listenPorts: string[];

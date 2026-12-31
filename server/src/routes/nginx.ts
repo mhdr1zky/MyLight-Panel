@@ -10,16 +10,80 @@ const router = Router();
 
 export type NginxSiteSource = 'nginx' | 'conf.d' | 'aapanel';
 
+export interface NginxEnvironment {
+  flavor: 'aapanel' | 'system' | 'unknown';
+  defaultSource: NginxSiteSource;
+  defaultVhostDir: string;
+  defaultWebRoot: string;
+  phpInclude: string | null;
+  phpSocket: string | null;
+  phpIncludes: string[];
+  phpSockets: string[];
+}
+
 const NGINX_BIN_SETUP =
   'NGINX_BIN=$(command -v nginx 2>/dev/null || ([ -x /www/server/nginx/sbin/nginx ] && echo /www/server/nginx/sbin/nginx) || echo nginx)';
 const NGINX_RELOAD_CMD =
   'if systemctl is-active --quiet nginx 2>/dev/null; then systemctl reload nginx 2>&1; else "$NGINX_BIN" -s reload 2>&1; fi';
+
+const NGINX_ENV_PROBE_LINES = [
+  'echo "===ENV==="',
+  'MASTER=$(ps -eo args 2>/dev/null | grep "[n]ginx: master process" | head -n 1 || true)',
+  'FLAVOR="unknown"',
+  'if echo "$MASTER" | grep -q "/www/server/nginx"; then',
+  '  FLAVOR="aapanel"',
+  'elif [ -f /www/server/nginx/conf/nginx.conf ] && grep -qs "/www/server/panel/vhost/nginx" /www/server/nginx/conf/nginx.conf; then',
+  '  FLAVOR="aapanel"',
+  'elif [ -d /etc/nginx/sites-available ] || command -v nginx >/dev/null 2>&1; then',
+  '  FLAVOR="system"',
+  'fi',
+  'echo "flavor=$FLAVOR"',
+  'echo "phpIncludes=$(ls -1 /www/server/nginx/conf/enable-php-*.conf 2>/dev/null | xargs -r -n1 basename | grep -v "^enable-php-00\\.conf$" | sort -V | paste -sd, - || true)"',
+  'echo "phpSockets=$(ls -1 /tmp/php-cgi-*.sock /run/php/php*-fpm.sock 2>/dev/null | sort -V | paste -sd, - || true)"',
+];
+
+function parseNginxEnvironment(raw: string): NginxEnvironment {
+  const kv: Record<string, string> = {};
+  for (const line of raw.split(/\r?\n/)) {
+    const idx = line.indexOf('=');
+    if (idx <= 0) continue;
+    kv[line.slice(0, idx).trim()] = line.slice(idx + 1).trim();
+  }
+  const flavorRaw = kv.flavor;
+  const flavor: NginxEnvironment['flavor'] =
+    flavorRaw === 'aapanel' || flavorRaw === 'system' ? flavorRaw : 'unknown';
+  const phpIncludes = (kv.phpIncludes || '')
+    .split(',')
+    .map((s) => s.trim())
+    .filter((s) => /^enable-php-\d{2,3}\.conf$/.test(s));
+  const phpSockets = (kv.phpSockets || '')
+    .split(',')
+    .map((s) => s.trim())
+    .filter((s) => s.startsWith('/') && s.endsWith('.sock'));
+
+  const isAaPanel = flavor === 'aapanel';
+  return {
+    flavor,
+    defaultSource: isAaPanel ? 'aapanel' : 'nginx',
+    defaultVhostDir: isAaPanel ? '/www/server/panel/vhost/nginx' : '/etc/nginx/sites-available',
+    defaultWebRoot: isAaPanel ? '/www/wwwroot' : '/var/www',
+    phpInclude: phpIncludes.length > 0 ? phpIncludes[phpIncludes.length - 1] : null,
+    phpSocket: phpSockets.length > 0 ? phpSockets[phpSockets.length - 1] : null,
+    phpIncludes,
+    phpSockets,
+  };
+}
+
+function isAaPanelStopRoot(target: string): boolean {
+  return /^\/www\/server\/stop(?:\/|$)/.test(target.trim());
+}
 
 interface NginxSiteSummary {
   name: string;
   source: NginxSiteSource;
   configPath: string;
   enabled: boolean;
+  stopped: boolean;
   hasBackup: boolean;
   serverNames: string[];
   listenPorts: string[];
@@ -183,14 +247,26 @@ function detectSiteMeta(content: string): {
 
 function buildNginxConfig(opts: {
   name: string;
+  source?: NginxSiteSource;
   mode: 'proxy' | 'php' | 'static';
   serverName: string;
   listenPort: number;
   rootPath?: string;
   proxyPass?: string;
+  phpInclude?: string | null;
+  phpSocket?: string | null;
 }): string {
   const safeServerName = opts.serverName.trim() || '_';
   const port = Math.max(1, Math.min(65535, Math.floor(opts.listenPort || 80)));
+  const isAaPanel = opts.source === 'aapanel';
+  const logBase = opts.name.replace(/\.conf$/i, '');
+  const accessLog = isAaPanel
+    ? `/www/wwwlogs/${logBase}.log`
+    : `/var/log/nginx/${logBase}_access.log`;
+  const errorLog = isAaPanel
+    ? `/www/wwwlogs/${logBase}.error.log`
+    : `/var/log/nginx/${logBase}_error.log`;
+  const defaultWebRoot = isAaPanel ? '/www/wwwroot' : '/var/www';
 
   if (opts.mode === 'proxy') {
     const proxyUrl = (opts.proxyPass || 'http://127.0.0.1:8080').trim();
@@ -204,8 +280,8 @@ function buildNginxConfig(opts: {
     listen ${port};
     server_name ${safeServerName};
 ${rootComment}
-    access_log /var/log/nginx/${opts.name}_access.log;
-    error_log /var/log/nginx/${opts.name}_error.log;
+    access_log ${accessLog};
+    error_log ${errorLog};
 
     location / {
         proxy_pass ${proxyUrl};
@@ -221,25 +297,45 @@ ${rootComment}
 `;
   }
 
-  const root = assertSafeUnixPath(opts.rootPath || `/var/www/${opts.name}`);
+  const root = assertSafeUnixPath(opts.rootPath || `${defaultWebRoot}/${logBase}`);
   if (opts.mode === 'php') {
+    const safePhpInclude =
+      opts.phpInclude && /^enable-php-\d{2,3}\.conf$/.test(opts.phpInclude)
+        ? opts.phpInclude
+        : null;
+    const safePhpSocket =
+      opts.phpSocket && /^\/[a-zA-Z0-9._/-]+\.sock$/.test(opts.phpSocket)
+        ? opts.phpSocket
+        : null;
+
+    const phpBlock =
+      isAaPanel && safePhpInclude
+        ? `    include ${safePhpInclude};`
+        : isAaPanel && safePhpSocket
+          ? `    location ~ \\.php$ {
+        fastcgi_pass unix:${safePhpSocket};
+        fastcgi_index index.php;
+        include fastcgi.conf;
+    }`
+          : `    location ~ \\.php$ {
+        include snippets/fastcgi-php.conf;
+        fastcgi_pass unix:${safePhpSocket || '/run/php/php8.2-fpm.sock'};
+    }`;
+
     return `server {
     listen ${port};
     server_name ${safeServerName};
     root ${root};
     index index.php index.html index.htm;
 
-    access_log /var/log/nginx/${opts.name}_access.log;
-    error_log /var/log/nginx/${opts.name}_error.log;
+    access_log ${accessLog};
+    error_log ${errorLog};
 
     location / {
         try_files $uri $uri/ /index.php?$query_string;
     }
 
-    location ~ \\.php$ {
-        include snippets/fastcgi-php.conf;
-        fastcgi_pass unix:/run/php/php8.2-fpm.sock;
-    }
+${phpBlock}
 
     location ~ /\\.ht {
         deny all;
@@ -254,8 +350,8 @@ ${rootComment}
     root ${root};
     index index.html index.htm;
 
-    access_log /var/log/nginx/${opts.name}_access.log;
-    error_log /var/log/nginx/${opts.name}_error.log;
+    access_log ${accessLog};
+    error_log ${errorLog};
 
     location / {
         try_files $uri $uri/ =404;
@@ -336,6 +432,7 @@ router.get('/:id/nginx/sites', async (req, res) => {
       'st=$(systemctl is-active nginx 2>/dev/null || echo inactive)',
       'if [ "$st" != "active" ] && pgrep -x nginx >/dev/null 2>&1; then st="active"; fi',
       'echo "$st"',
+      ...NGINX_ENV_PROBE_LINES,
       'echo "===TS_SERVE==="',
       'command -v tailscale >/dev/null 2>&1 && tailscale serve status 2>/dev/null || true',
     ].join('\n');
@@ -352,6 +449,8 @@ router.get('/:id/nginx/sites', async (req, res) => {
     const wwwrootRaw = result.stdout.match(/===WWWROOT===\n([\s\S]*?)===STATUS===/)?.[1] || '';
     const statusMatch = result.stdout.match(/===STATUS===\n([^\n]+)/);
     const nginxStatus = statusMatch?.[1]?.trim() || 'unknown';
+    const envRaw = result.stdout.match(/===ENV===\n([\s\S]*?)===TS_SERVE===/)?.[1] || '';
+    const env = parseNginxEnvironment(envRaw);
     const tsServeRaw = result.stdout.match(/===TS_SERVE===\n([\s\S]*)$/)?.[1] || '';
     const funnelMap = parseTailscaleFunnelPortMap(tsServeRaw);
 
@@ -403,18 +502,23 @@ router.get('/:id/nginx/sites', async (req, res) => {
           referencedRoots.add(meta.target.replace(/\/+$/, '') || '/');
         }
         const mtimeSec = Number(mtimeStr) || 0;
-        const enabled = b.source === 'nginx' ? enabledSet.has(b.name) : !b.isDisabledFile;
+        const stopped = b.source === 'aapanel' && isAaPanelStopRoot(meta.target);
+        const enabled =
+          b.source === 'nginx'
+            ? enabledSet.has(b.name)
+            : !b.isDisabledFile && !stopped;
         return {
           name: b.name,
           source: b.source,
           configPath: b.configPath,
           enabled,
+          stopped,
           hasBackup: rawKeys.has(`${b.source}:${b.name}.bak`),
           serverNames: meta.serverNames,
           listenPorts: meta.listenPorts,
           mode: meta.mode,
           target: meta.target,
-          publicUrl: resolvePublicUrl(meta.listenPorts, meta.serverNames, funnelMap),
+          publicUrl: stopped ? null : resolvePublicUrl(meta.listenPorts, meta.serverNames, funnelMap),
           sizeBytes: Number(sizeStr) || 0,
           modifiedAt: mtimeSec > 0 ? new Date(mtimeSec * 1000).toISOString() : '',
         };
@@ -437,7 +541,7 @@ router.get('/:id/nginx/sites', async (req, res) => {
       .filter((d) => d.name && d.path && !referencedRoots.has(d.path))
       .sort((a, b) => a.name.localeCompare(b.name));
 
-    res.json({ nginxStatus, sites, wwwrootDirs });
+    res.json({ nginxStatus, sites, wwwrootDirs, env });
   } catch (err) {
     res.status(502).json({ error: err instanceof Error ? err.message : 'Gagal memuat site Nginx' });
   }
@@ -477,10 +581,10 @@ router.get('/:id/nginx/sites/:name', async (req, res) => {
   }
 });
 
-// Create new site
+// Create new site (auto-detects aaPanel vs system Nginx & PHP handler)
 router.post('/:id/nginx/sites', async (req, res) => {
   try {
-    const name = assertValidSiteName(String(req.body?.name || ''));
+    const rawName = assertValidSiteName(String(req.body?.name || ''));
     const mode = req.body?.mode as 'proxy' | 'php' | 'static';
     if (!['proxy', 'php', 'static'].includes(mode)) {
       res.status(400).json({ error: 'Mode site harus proxy, php, atau static' });
@@ -493,32 +597,76 @@ router.post('/:id/nginx/sites', async (req, res) => {
     }
     const listenPort = Number(req.body?.listenPort) || 80;
     const enabled = req.body?.enabled !== false;
+    const rawSource = String(req.body?.source || 'auto').trim();
+    const replaceStopped = Boolean(req.body?.replaceStopped);
+    const requestedPhpHandler = req.body?.phpHandler ? String(req.body.phpHandler).trim() : '';
+
+    const envRes = await sshPool.exec(req.params.id, NGINX_ENV_PROBE_LINES.join('\n'), 10000);
+    const envRaw = envRes.stdout.match(/===ENV===\n([\s\S]*)$/)?.[1] || envRes.stdout;
+    const env = parseNginxEnvironment(envRaw);
+
+    const effectiveSource: NginxSiteSource =
+      rawSource === 'auto' ? env.defaultSource : assertValidSiteSource(rawSource);
+
+    const effectiveName =
+      effectiveSource !== 'nginx' && !rawName.endsWith('.conf')
+        ? assertValidSiteName(`${rawName}.conf`)
+        : rawName;
+    const logBase = effectiveName.replace(/\.conf$/i, '');
+
     const rawRootPath = req.body?.rootPath ? String(req.body.rootPath).trim() : '';
     const createRootDir = req.body?.createRootDir !== false;
     const resolvedRootPath =
-      rawRootPath || (mode !== 'proxy' ? `/var/www/${name}` : '');
+      rawRootPath || (mode !== 'proxy' ? `${env.defaultWebRoot}/${logBase}` : '');
     const safeRootPath = resolvedRootPath ? assertSafeUnixPath(resolvedRootPath) : '';
+
+    const chosenPhpInclude =
+      requestedPhpHandler && /^enable-php-\d{2,3}\.conf$/.test(requestedPhpHandler)
+        ? requestedPhpHandler
+        : env.phpInclude;
+    const chosenPhpSocket =
+      requestedPhpHandler && requestedPhpHandler.startsWith('/') && requestedPhpHandler.endsWith('.sock')
+        ? requestedPhpHandler
+        : env.phpSocket;
 
     const content =
       typeof req.body?.content === 'string' && req.body.content.trim().length > 0
         ? req.body.content
         : buildNginxConfig({
-            name,
+            name: effectiveName,
+            source: effectiveSource,
             mode,
             serverName,
             listenPort,
             rootPath: safeRootPath || undefined,
             proxyPass: req.body?.proxyPass ? String(req.body.proxyPass) : undefined,
+            phpInclude: chosenPhpInclude,
+            phpSocket: chosenPhpSocket,
           });
 
-    const availPath = `/etc/nginx/sites-available/${name}`;
-    const enabledPath = `/etc/nginx/sites-enabled/${name}`;
-    const qAvail = shellQuote(availPath);
-    const qEnabled = shellQuote(enabledPath);
+    const paths = resolveSitePaths(effectiveName, effectiveSource);
+    const targetPath =
+      effectiveSource !== 'nginx' && !enabled && paths.disabledPath
+        ? paths.disabledPath
+        : paths.activePath;
+    const qTarget = shellQuote(targetPath);
+    const qBak = shellQuote(`${paths.activePath}.bak`);
+    const qEnabled = paths.enabledLink ? shellQuote(paths.enabledLink) : "''";
 
-    const existsCheck = await sshPool.exec(req.params.id, `[ -e ${qAvail} ] && echo EXISTS || echo OK`, 8000);
-    if (existsCheck.stdout.trim() === 'EXISTS') {
-      res.status(409).json({ error: `Site "${name}" sudah ada` });
+    const existsCheck = await sshPool.exec(
+      req.params.id,
+      `if [ -e ${qTarget} ]; then if grep -Eq '^[[:space:]]*root[[:space:]]+/www/server/stop([;/[:space:]]|$)' ${qTarget} 2>/dev/null; then echo STOPPED; else echo EXISTS; fi; else echo OK; fi`,
+      8000
+    );
+    const existsState = existsCheck.stdout.trim();
+    const backedUpStopped = existsState === 'STOPPED' && replaceStopped;
+    if (existsState === 'EXISTS' || (existsState === 'STOPPED' && !replaceStopped)) {
+      res.status(409).json({
+        error:
+          existsState === 'STOPPED'
+            ? `Site "${effectiveName}" sudah ada dalam status Stopped (aaPanel). Gunakan "Aktifkan / Atur Ulang" untuk menggantinya dengan aman.`
+            : `Site "${effectiveName}" sudah ada di ${paths.dir}`,
+      });
       return;
     }
 
@@ -526,7 +674,7 @@ router.post('/:id/nginx/sites', async (req, res) => {
       const qRoot = shellQuote(safeRootPath);
       const mkdirRes = await sshPool.exec(
         req.params.id,
-        `if [ ! -d ${qRoot} ]; then mkdir -p ${qRoot} && (chown www-data:www-data ${qRoot} 2>/dev/null || true); fi`,
+        `if [ ! -d ${qRoot} ]; then mkdir -p ${qRoot} && (id -u www >/dev/null 2>&1 && chown www:www ${qRoot} 2>/dev/null || chown www-data:www-data ${qRoot} 2>/dev/null || true); fi`,
         10000
       );
       if (mkdirRes.code !== 0) {
@@ -537,20 +685,42 @@ router.post('/:id/nginx/sites', async (req, res) => {
       }
     }
 
-    await writeFileViaSsh(req.params.id, availPath, content);
-    if (enabled) {
-      await sshPool.exec(req.params.id, `ln -sf ${qAvail} ${qEnabled}`, 8000);
+    if (effectiveSource === 'aapanel') {
+      await sshPool.exec(req.params.id, 'mkdir -p /www/wwwlogs 2>/dev/null || true', 6000);
+    }
+    if (backedUpStopped) {
+      await sshPool.exec(req.params.id, `cp -f ${qTarget} ${qBak}`, 8000);
+    }
+
+    await writeFileViaSsh(req.params.id, targetPath, content);
+    if (effectiveSource === 'nginx' && enabled && paths.enabledLink) {
+      await sshPool.exec(req.params.id, `ln -sf ${qTarget} ${qEnabled}`, 8000);
     }
 
     const testRes = await sshPool.exec(req.params.id, `${NGINX_BIN_SETUP}; "$NGINX_BIN" -t 2>&1`, 10000);
     if (testRes.code !== 0) {
-      await sshPool.exec(req.params.id, `rm -f ${qEnabled} ${qAvail}`, 8000);
-      res.status(400).json({ error: `Validasi nginx -t gagal (rollback otomatis):\n${testRes.stdout}${testRes.stderr}` });
+      if (backedUpStopped) {
+        await sshPool.exec(req.params.id, `cp -f ${qBak} ${qTarget}`, 8000);
+      } else {
+        const rmCmd =
+          effectiveSource === 'nginx' ? `rm -f ${qEnabled} ${qTarget}` : `rm -f ${qTarget}`;
+        await sshPool.exec(req.params.id, rmCmd, 8000);
+      }
+      res.status(400).json({
+        error: `Validasi nginx -t gagal (rollback otomatis):\n${testRes.stdout}${testRes.stderr}`,
+      });
       return;
     }
 
     await sshPool.exec(req.params.id, `${NGINX_BIN_SETUP}; ${NGINX_RELOAD_CMD}`, 10000);
-    res.status(201).json({ ok: true, name, source: 'nginx', configPath: availPath, enabled, testOutput: testRes.stdout.trim() });
+    res.status(201).json({
+      ok: true,
+      name: effectiveName,
+      source: effectiveSource,
+      configPath: targetPath,
+      enabled,
+      testOutput: testRes.stdout.trim(),
+    });
   } catch (err) {
     res.status(400).json({ error: err instanceof Error ? err.message : 'Gagal membuat site Nginx' });
   }
@@ -622,6 +792,20 @@ router.post('/:id/nginx/sites/:name/toggle', async (req, res) => {
       revert = enable ? `rm -f ${qEnabled}` : `ln -sf ${qActive} ${qEnabled}`;
     } else {
       const qDisabled = shellQuote(paths.disabledPath || `${paths.activePath}.disabled`);
+      if (enable && source === 'aapanel') {
+        const stopCheck = await sshPool.exec(
+          req.params.id,
+          `if [ -f ${qActive} ] && grep -Eq '^[[:space:]]*root[[:space:]]+/www/server/stop([;/[:space:]]|$)' ${qActive} 2>/dev/null; then echo STOPPED; fi`,
+          8000
+        );
+        if (stopCheck.stdout.trim() === 'STOPPED') {
+          res.status(400).json({
+            error:
+              'Site ini berstatus Stopped dari aaPanel (root /www/server/stop). Klik "Aktifkan / Atur Ulang" atau "Edit Config" untuk mengarahkannya ke folder web/PHP/proxy.',
+          });
+          return;
+        }
+      }
       cmd = enable
         ? `if [ -f ${qActive} ]; then exit 0; elif [ -f ${qDisabled} ]; then mv -f ${qDisabled} ${qActive}; else exit 44; fi`
         : `if [ -f ${qDisabled} ]; then exit 0; elif [ -f ${qActive} ]; then mv -f ${qActive} ${qDisabled}; else exit 44; fi`;

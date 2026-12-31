@@ -18,7 +18,14 @@ import {
 } from 'lucide-react';
 import { api } from '../api';
 import { ConfirmModal } from '../components/ConfirmModal';
-import type { FileEntry, NginxSiteSource, NginxSiteSummary, NginxWwwrootDir, WebRootCandidate } from '../types';
+import type {
+  FileEntry,
+  NginxEnvironment,
+  NginxSiteSource,
+  NginxSiteSummary,
+  NginxWwwrootDir,
+  WebRootCandidate,
+} from '../types';
 
 interface WebsitesPageProps {
   deviceId: string;
@@ -42,6 +49,7 @@ function getVisitUrl(site: NginxSiteSummary, deviceHost?: string): string | null
 export function WebsitesPage({ deviceId, deviceHost, onNotify, onOpenFolder }: WebsitesPageProps) {
   const [sites, setSites] = useState<NginxSiteSummary[]>([]);
   const [wwwrootDirs, setWwwrootDirs] = useState<NginxWwwrootDir[]>([]);
+  const [nginxEnv, setNginxEnv] = useState<NginxEnvironment | null>(null);
   const [nginxStatus, setNginxStatus] = useState('unknown');
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
@@ -54,6 +62,9 @@ export function WebsitesPage({ deviceId, deviceHost, onNotify, onOpenFolder }: W
   const [newPort, setNewPort] = useState('80');
   const [newProxyPass, setNewProxyPass] = useState('http://127.0.0.1:8080');
   const [newRootPath, setNewRootPath] = useState('/var/www/html');
+  const [newSource, setNewSource] = useState<'auto' | NginxSiteSource>('auto');
+  const [newPhpHandler, setNewPhpHandler] = useState('');
+  const [replaceStopped, setReplaceStopped] = useState(false);
   const [rootPathTouched, setRootPathTouched] = useState(false);
   const [createRootDir, setCreateRootDir] = useState(true);
   const [rootCandidates, setRootCandidates] = useState<WebRootCandidate[]>([]);
@@ -94,6 +105,7 @@ export function WebsitesPage({ deviceId, deviceHost, onNotify, onOpenFolder }: W
       const res = await api.listNginxSites(deviceId);
       setSites(res.sites);
       setWwwrootDirs(res.wwwrootDirs || []);
+      setNginxEnv(res.env || null);
       setNginxStatus(res.nginxStatus);
     } catch (err) {
       onNotify('error', err instanceof Error ? err.message : 'Gagal memuat site Nginx');
@@ -157,9 +169,41 @@ export function WebsitesPage({ deviceId, deviceHost, onNotify, onOpenFolder }: W
     [deviceId]
   );
 
+  const defaultWebRoot = nginxEnv?.defaultWebRoot || '/var/www';
+  const defaultPhpHandler =
+    nginxEnv?.flavor === 'aapanel'
+      ? nginxEnv.phpInclude || nginxEnv.phpSocket || ''
+      : nginxEnv?.phpSocket || '';
+
   const openCreateModal = () => {
     setRootPathTouched(false);
     setCreateRootDir(true);
+    setNewSource('auto');
+    setNewPhpHandler(defaultPhpHandler);
+    setReplaceStopped(false);
+    setNewRootPath(`${defaultWebRoot}/html`);
+    setPickerOpen(false);
+    setNewSubfolderName('');
+    setCreateOpen(true);
+    api
+      .listWebRootCandidates(deviceId)
+      .then((res) => setRootCandidates(res.candidates || []))
+      .catch(() => setRootCandidates([]));
+  };
+
+  const openRestoreStopped = (site: NginxSiteSummary) => {
+    const baseName = site.name.replace(/\.conf$/i, '');
+    const primaryDomain = site.serverNames.find((s) => s && s !== '_') || baseName;
+    const guessedRoot = `${nginxEnv?.defaultWebRoot || '/www/wwwroot'}/${primaryDomain}`;
+    setNewName(site.name);
+    setNewServerName(site.serverNames.join(' ') || primaryDomain);
+    setNewMode(defaultPhpHandler ? 'php' : 'static');
+    setNewRootPath(guessedRoot);
+    setNewSource(site.source || 'aapanel');
+    setNewPhpHandler(defaultPhpHandler);
+    setReplaceStopped(true);
+    setRootPathTouched(true);
+    setCreateRootDir(false);
     setPickerOpen(false);
     setNewSubfolderName('');
     setCreateOpen(true);
@@ -172,7 +216,7 @@ export function WebsitesPage({ deviceId, deviceHost, onNotify, onOpenFolder }: W
   const openFolderPicker = () => {
     const startPath = newRootPath.trim().startsWith('/')
       ? newRootPath.trim()
-      : '/var/www';
+      : defaultWebRoot;
     setPickerOpen(true);
     void loadPickerDir(startPath);
   };
@@ -200,7 +244,7 @@ export function WebsitesPage({ deviceId, deviceHost, onNotify, onOpenFolder }: W
       const trimmedRoot = newRootPath.trim();
       const effectiveRoot =
         newMode === 'proxy' && !rootPathTouched ? '' : trimmedRoot;
-      await api.createNginxSite(deviceId, {
+      const res = await api.createNginxSite(deviceId, {
         name: newName.trim(),
         mode: newMode,
         serverName: newServerName.trim() || '_',
@@ -209,11 +253,18 @@ export function WebsitesPage({ deviceId, deviceHost, onNotify, onOpenFolder }: W
         rootPath: effectiveRoot || undefined,
         createRootDir: effectiveRoot ? createRootDir : false,
         enabled: true,
+        source: newSource,
+        phpHandler: newMode === 'php' && newPhpHandler ? newPhpHandler : undefined,
+        replaceStopped,
       });
-      onNotify('success', `Site "${newName.trim()}" dibuat & aktif`);
+      onNotify(
+        'success',
+        `Site "${res.name}" disimpan ke ${res.configPath || 'Nginx'} & aktif`
+      );
       setCreateOpen(false);
       setPickerOpen(false);
       setNewName('');
+      setReplaceStopped(false);
       setRootPathTouched(false);
       await loadSites();
     } catch (err) {
@@ -224,6 +275,10 @@ export function WebsitesPage({ deviceId, deviceHost, onNotify, onOpenFolder }: W
   };
 
   const handleToggle = async (site: NginxSiteSummary) => {
+    if (site.stopped && !site.enabled) {
+      openRestoreStopped(site);
+      return;
+    }
     setBusy(true);
     try {
       await api.toggleNginxSite(deviceId, site.name, !site.enabled, site.source);
@@ -288,9 +343,12 @@ export function WebsitesPage({ deviceId, deviceHost, onNotify, onOpenFolder }: W
   const openCreateFromWwwroot = (dir: NginxWwwrootDir) => {
     const slug = dir.name.replace(/[^a-zA-Z0-9._-]/g, '');
     setNewName(slug || dir.name);
-    setNewMode('static');
+    setNewMode(defaultPhpHandler ? 'php' : 'static');
     setNewServerName(dir.name.includes('.') ? dir.name : '_');
     setNewRootPath(dir.path);
+    setNewSource('auto');
+    setNewPhpHandler(defaultPhpHandler);
+    setReplaceStopped(false);
     setRootPathTouched(true);
     setCreateRootDir(false);
     setPickerOpen(false);
@@ -321,6 +379,11 @@ export function WebsitesPage({ deviceId, deviceHost, onNotify, onOpenFolder }: W
               >
                 {nginxStatus}
               </span>
+              {nginxEnv?.flavor === 'aapanel' && (
+                <span className="rounded-full bg-amber-500/15 px-2 py-0.5 text-[10px] font-semibold text-amber-300">
+                  aaPanel Nginx
+                </span>
+              )}
             </div>
             <p className="text-xs text-slate-400">
               Edit config otomatis membuat backup <code>.bak</code> &amp; validasi{' '}
@@ -431,17 +494,23 @@ export function WebsitesPage({ deviceId, deviceHost, onNotify, onOpenFolder }: W
                     <td className="px-4 py-3">
                       <span
                         className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[10px] font-semibold uppercase ${
-                          site.enabled
-                            ? 'bg-emerald-500/15 text-emerald-300'
-                            : 'bg-slate-700/70 text-slate-400'
+                          site.stopped
+                            ? 'bg-amber-500/15 text-amber-300'
+                            : site.enabled
+                              ? 'bg-emerald-500/15 text-emerald-300'
+                              : 'bg-slate-700/70 text-slate-400'
                         }`}
                       >
                         <span
                           className={`h-1.5 w-1.5 rounded-full ${
-                            site.enabled ? 'bg-emerald-400' : 'bg-slate-500'
+                            site.stopped
+                              ? 'bg-amber-400'
+                              : site.enabled
+                                ? 'bg-emerald-400'
+                                : 'bg-slate-500'
                           }`}
                         />
-                        {site.enabled ? 'Enabled' : 'Disabled'}
+                        {site.stopped ? 'Stopped' : site.enabled ? 'Enabled' : 'Disabled'}
                       </span>
                     </td>
                     <td className="px-4 py-3">
@@ -467,7 +536,7 @@ export function WebsitesPage({ deviceId, deviceHost, onNotify, onOpenFolder }: W
                     </td>
                     <td className="px-4 py-3">
                       <div className="flex items-center justify-end gap-1">
-                        {site.enabled && (() => {
+                        {site.enabled && !site.stopped && (() => {
                           const url = getVisitUrl(site, deviceHost);
                           if (!url) return null;
                           return (
@@ -482,7 +551,7 @@ export function WebsitesPage({ deviceId, deviceHost, onNotify, onOpenFolder }: W
                             </a>
                           );
                         })()}
-                        {site.target.startsWith('/') && onOpenFolder && (
+                        {site.target.startsWith('/') && !site.stopped && onOpenFolder && (
                           <button
                             onClick={() => onOpenFolder(site.target)}
                             title={`Buka Folder Root (${site.target})`}
@@ -494,11 +563,19 @@ export function WebsitesPage({ deviceId, deviceHost, onNotify, onOpenFolder }: W
                         <button
                           onClick={() => handleToggle(site)}
                           disabled={busy}
-                          title={site.enabled ? 'Nonaktifkan' : 'Aktifkan'}
+                          title={
+                            site.stopped
+                              ? 'Aktifkan / Atur Ulang Site'
+                              : site.enabled
+                                ? 'Nonaktifkan'
+                                : 'Aktifkan'
+                          }
                           className={`rounded-md p-1.5 transition ${
-                            site.enabled
-                              ? 'text-emerald-400 hover:bg-rose-500/15 hover:text-rose-300'
-                              : 'text-slate-500 hover:bg-emerald-500/15 hover:text-emerald-300'
+                            site.stopped
+                              ? 'text-amber-400 hover:bg-emerald-500/15 hover:text-emerald-300'
+                              : site.enabled
+                                ? 'text-emerald-400 hover:bg-rose-500/15 hover:text-rose-300'
+                                : 'text-slate-500 hover:bg-emerald-500/15 hover:text-emerald-300'
                           }`}
                         >
                           <Power className="h-3.5 w-3.5" />
@@ -590,7 +667,19 @@ export function WebsitesPage({ deviceId, deviceHost, onNotify, onOpenFolder }: W
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/80 p-4 backdrop-blur-sm">
           <div className="max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-2xl border border-slate-700 bg-[#0f172a] shadow-2xl">
             <div className="flex items-center justify-between border-b border-slate-800 px-5 py-4">
-              <h3 className="text-sm font-semibold text-slate-100">Tambah Site Nginx Baru</h3>
+              <div>
+                <h3 className="text-sm font-semibold text-slate-100">
+                  {replaceStopped ? 'Aktifkan / Atur Ulang Site aaPanel' : 'Tambah Site Nginx Baru'}
+                </h3>
+                <p className="mt-0.5 font-mono text-[10px] text-slate-400">
+                  Target otomatis:{' '}
+                  {newSource === 'aapanel' || (newSource === 'auto' && nginxEnv?.flavor === 'aapanel')
+                    ? '/www/server/panel/vhost/nginx/*.conf'
+                    : newSource === 'conf.d'
+                      ? '/etc/nginx/conf.d/*.conf'
+                      : '/etc/nginx/sites-available/*'}
+                </p>
+              </div>
               <button
                 onClick={() => setCreateOpen(false)}
                 className="rounded-lg p-1 text-slate-400 hover:bg-slate-800 hover:text-slate-100"
@@ -599,6 +688,12 @@ export function WebsitesPage({ deviceId, deviceHost, onNotify, onOpenFolder }: W
               </button>
             </div>
             <form onSubmit={handleCreate} className="space-y-4 p-5">
+              {replaceStopped && (
+                <div className="rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-[11px] text-amber-200">
+                  Config aaPanel sebelumnya sedang <strong>Stopped</strong> (<code>/www/server/stop</code>).
+                  File lama otomatis di-backup ke <code>.bak</code> dan rollback jika <code>nginx -t</code> gagal.
+                </div>
+              )}
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                 <div>
                   <label className="mb-1 block text-xs font-medium text-slate-300">Nama Config</label>
@@ -609,9 +704,13 @@ export function WebsitesPage({ deviceId, deviceHost, onNotify, onOpenFolder }: W
                       const val = e.target.value;
                       setNewName(val);
                       if (!rootPathTouched) {
-                        const slug = val.trim().replace(/[^a-zA-Z0-9._-]/g, '');
+                        const slug = val.trim().replace(/\.conf$/i, '').replace(/[^a-zA-Z0-9._-]/g, '');
                         setNewRootPath(
-                          newMode === 'proxy' ? '' : slug ? `/var/www/${slug}` : '/var/www/html'
+                          newMode === 'proxy'
+                            ? ''
+                            : slug
+                              ? `${defaultWebRoot}/${slug}`
+                              : `${defaultWebRoot}/html`
                         );
                       }
                     }}
@@ -643,9 +742,13 @@ export function WebsitesPage({ deviceId, deviceHost, onNotify, onOpenFolder }: W
                       onClick={() => {
                         setNewMode(m);
                         if (!rootPathTouched) {
-                          const slug = newName.trim().replace(/[^a-zA-Z0-9._-]/g, '');
+                          const slug = newName.trim().replace(/\.conf$/i, '').replace(/[^a-zA-Z0-9._-]/g, '');
                           setNewRootPath(
-                            m === 'proxy' ? '' : slug ? `/var/www/${slug}` : '/var/www/html'
+                            m === 'proxy'
+                              ? ''
+                              : slug
+                                ? `${defaultWebRoot}/${slug}`
+                                : `${defaultWebRoot}/html`
                           );
                         }
                       }}
@@ -655,11 +758,36 @@ export function WebsitesPage({ deviceId, deviceHost, onNotify, onOpenFolder }: W
                           : 'border-slate-700 bg-slate-900 text-slate-400 hover:text-slate-200'
                       }`}
                     >
-                      {m === 'proxy' ? 'Reverse Proxy' : m === 'php' ? 'PHP 8.2' : 'Static'}
+                      {m === 'proxy' ? 'Reverse Proxy' : m === 'php' ? 'PHP' : 'Static'}
                     </button>
                   ))}
                 </div>
               </div>
+
+              {newMode === 'php' &&
+                ((nginxEnv?.phpIncludes.length || 0) > 0 || (nginxEnv?.phpSockets.length || 0) > 0) && (
+                  <div>
+                    <label className="mb-1 block text-xs font-medium text-slate-300">
+                      Handler PHP (Terdeteksi Otomatis)
+                    </label>
+                    <select
+                      value={newPhpHandler}
+                      onChange={(e) => setNewPhpHandler(e.target.value)}
+                      className="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 font-mono text-xs text-slate-100 outline-none focus:border-cyan-500"
+                    >
+                      {(nginxEnv?.phpIncludes || []).map((inc) => (
+                        <option key={inc} value={inc}>
+                          aaPanel: {inc}
+                        </option>
+                      ))}
+                      {(nginxEnv?.phpSockets || []).map((sock) => (
+                        <option key={sock} value={sock}>
+                          Socket: {sock}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                )}
 
               <div>
                 <label className="mb-1 block text-xs font-medium text-slate-300">Server Name</label>

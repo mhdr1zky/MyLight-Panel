@@ -842,6 +842,7 @@ router.get('/:id/storage/web/candidates', async (req, res) => {
       const rootMatch = content.match(/^\s*root\s+([^;\s]+)\s*;/m);
       if (!rootMatch) continue;
       const sourcePath = rootMatch[1].trim().replace(/\/+$/, '') || '/';
+      if (sourcePath === '/www/server/stop') continue;
       const isPhp = /^\s*fastcgi_pass\s+/m.test(content) || /^\s*include\s+.*enable-php/im.test(content);
       seenPaths.add(sourcePath);
 
