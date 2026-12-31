@@ -20,10 +20,8 @@ import { api } from '../api';
 import { ConfirmModal } from '../components/ConfirmModal';
 import type {
   FileEntry,
-  NginxEnvironment,
   NginxSiteSource,
   NginxSiteSummary,
-  NginxWwwrootDir,
   WebRootCandidate,
 } from '../types';
 
@@ -48,8 +46,6 @@ function getVisitUrl(site: NginxSiteSummary, deviceHost?: string): string | null
 
 export function WebsitesPage({ deviceId, deviceHost, onNotify, onOpenFolder }: WebsitesPageProps) {
   const [sites, setSites] = useState<NginxSiteSummary[]>([]);
-  const [wwwrootDirs, setWwwrootDirs] = useState<NginxWwwrootDir[]>([]);
-  const [nginxEnv, setNginxEnv] = useState<NginxEnvironment | null>(null);
   const [nginxStatus, setNginxStatus] = useState('unknown');
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
@@ -62,9 +58,6 @@ export function WebsitesPage({ deviceId, deviceHost, onNotify, onOpenFolder }: W
   const [newPort, setNewPort] = useState('80');
   const [newProxyPass, setNewProxyPass] = useState('http://127.0.0.1:8080');
   const [newRootPath, setNewRootPath] = useState('/var/www/html');
-  const [newSource, setNewSource] = useState<'auto' | NginxSiteSource>('auto');
-  const [newPhpHandler, setNewPhpHandler] = useState('');
-  const [replaceStopped, setReplaceStopped] = useState(false);
   const [rootPathTouched, setRootPathTouched] = useState(false);
   const [createRootDir, setCreateRootDir] = useState(true);
   const [rootCandidates, setRootCandidates] = useState<WebRootCandidate[]>([]);
@@ -96,16 +89,15 @@ export function WebsitesPage({ deviceId, deviceHost, onNotify, onOpenFolder }: W
   const [logContent, setLogContent] = useState('');
   const [logLoading, setLogLoading] = useState(false);
 
-  // Confirm delete
+  // Confirm delete / stop Nginx service
   const [deleteTarget, setDeleteTarget] = useState<NginxSiteSummary | null>(null);
+  const [confirmStopNginx, setConfirmStopNginx] = useState(false);
 
   const loadSites = useCallback(async () => {
     setLoading(true);
     try {
       const res = await api.listNginxSites(deviceId);
       setSites(res.sites);
-      setWwwrootDirs(res.wwwrootDirs || []);
-      setNginxEnv(res.env || null);
       setNginxStatus(res.nginxStatus);
     } catch (err) {
       onNotify('error', err instanceof Error ? err.message : 'Gagal memuat site Nginx');
@@ -169,41 +161,12 @@ export function WebsitesPage({ deviceId, deviceHost, onNotify, onOpenFolder }: W
     [deviceId]
   );
 
-  const defaultWebRoot = nginxEnv?.defaultWebRoot || '/var/www';
-  const defaultPhpHandler =
-    nginxEnv?.flavor === 'aapanel'
-      ? nginxEnv.phpInclude || nginxEnv.phpSocket || ''
-      : nginxEnv?.phpSocket || '';
+  const defaultWebRoot = '/var/www';
 
   const openCreateModal = () => {
     setRootPathTouched(false);
     setCreateRootDir(true);
-    setNewSource('auto');
-    setNewPhpHandler(defaultPhpHandler);
-    setReplaceStopped(false);
     setNewRootPath(`${defaultWebRoot}/html`);
-    setPickerOpen(false);
-    setNewSubfolderName('');
-    setCreateOpen(true);
-    api
-      .listWebRootCandidates(deviceId)
-      .then((res) => setRootCandidates(res.candidates || []))
-      .catch(() => setRootCandidates([]));
-  };
-
-  const openRestoreStopped = (site: NginxSiteSummary) => {
-    const baseName = site.name.replace(/\.conf$/i, '');
-    const primaryDomain = site.serverNames.find((s) => s && s !== '_') || baseName;
-    const guessedRoot = `${nginxEnv?.defaultWebRoot || '/www/wwwroot'}/${primaryDomain}`;
-    setNewName(site.name);
-    setNewServerName(site.serverNames.join(' ') || primaryDomain);
-    setNewMode(defaultPhpHandler ? 'php' : 'static');
-    setNewRootPath(guessedRoot);
-    setNewSource(site.source || 'aapanel');
-    setNewPhpHandler(defaultPhpHandler);
-    setReplaceStopped(true);
-    setRootPathTouched(true);
-    setCreateRootDir(false);
     setPickerOpen(false);
     setNewSubfolderName('');
     setCreateOpen(true);
@@ -253,18 +216,11 @@ export function WebsitesPage({ deviceId, deviceHost, onNotify, onOpenFolder }: W
         rootPath: effectiveRoot || undefined,
         createRootDir: effectiveRoot ? createRootDir : false,
         enabled: true,
-        source: newSource,
-        phpHandler: newMode === 'php' && newPhpHandler ? newPhpHandler : undefined,
-        replaceStopped,
       });
-      onNotify(
-        'success',
-        `Site "${res.name}" disimpan ke ${res.configPath || 'Nginx'} & aktif`
-      );
+      onNotify('success', `Site "${res.name}" dibuat & aktif`);
       setCreateOpen(false);
       setPickerOpen(false);
       setNewName('');
-      setReplaceStopped(false);
       setRootPathTouched(false);
       await loadSites();
     } catch (err) {
@@ -275,10 +231,6 @@ export function WebsitesPage({ deviceId, deviceHost, onNotify, onOpenFolder }: W
   };
 
   const handleToggle = async (site: NginxSiteSummary) => {
-    if (site.stopped && !site.enabled) {
-      openRestoreStopped(site);
-      return;
-    }
     setBusy(true);
     try {
       await api.toggleNginxSite(deviceId, site.name, !site.enabled, site.source);
@@ -316,6 +268,28 @@ export function WebsitesPage({ deviceId, deviceHost, onNotify, onOpenFolder }: W
     }
   };
 
+  const handleNginxService = async (action: 'start' | 'stop' | 'restart' | 'enable') => {
+    setBusy(true);
+    try {
+      const res = await api.nginxServiceAction(deviceId, action);
+      setNginxStatus(res.status);
+      const label =
+        action === 'start'
+          ? 'diaktifkan (started)'
+          : action === 'stop'
+            ? 'dihentikan (stopped)'
+            : action === 'enable'
+              ? 'diaktifkan & auto-start'
+              : 'di-restart';
+      onNotify('success', `Service Nginx berhasil ${label}`);
+      await loadSites();
+    } catch (err) {
+      onNotify('error', err instanceof Error ? err.message : `Gagal ${action} service Nginx`);
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const fetchLogs = useCallback(
     async (type: 'error' | 'access', site?: string, source?: NginxSiteSource) => {
       setLogLoading(true);
@@ -340,26 +314,6 @@ export function WebsitesPage({ deviceId, deviceHost, onNotify, onOpenFolder }: W
     void fetchLogs('error', site, source);
   };
 
-  const openCreateFromWwwroot = (dir: NginxWwwrootDir) => {
-    const slug = dir.name.replace(/[^a-zA-Z0-9._-]/g, '');
-    setNewName(slug || dir.name);
-    setNewMode(defaultPhpHandler ? 'php' : 'static');
-    setNewServerName(dir.name.includes('.') ? dir.name : '_');
-    setNewRootPath(dir.path);
-    setNewSource('auto');
-    setNewPhpHandler(defaultPhpHandler);
-    setReplaceStopped(false);
-    setRootPathTouched(true);
-    setCreateRootDir(false);
-    setPickerOpen(false);
-    setNewSubfolderName('');
-    setCreateOpen(true);
-    api
-      .listWebRootCandidates(deviceId)
-      .then((res) => setRootCandidates(res.candidates || []))
-      .catch(() => setRootCandidates([]));
-  };
-
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-800/90 bg-[#0f172a]/90 p-4">
@@ -379,11 +333,6 @@ export function WebsitesPage({ deviceId, deviceHost, onNotify, onOpenFolder }: W
               >
                 {nginxStatus}
               </span>
-              {nginxEnv?.flavor === 'aapanel' && (
-                <span className="rounded-full bg-amber-500/15 px-2 py-0.5 text-[10px] font-semibold text-amber-300">
-                  aaPanel Nginx
-                </span>
-              )}
             </div>
             <p className="text-xs text-slate-400">
               Edit config otomatis membuat backup <code>.bak</code> &amp; validasi{' '}
@@ -408,9 +357,29 @@ export function WebsitesPage({ deviceId, deviceHost, onNotify, onOpenFolder }: W
             <CheckCircle2 className="h-3.5 w-3.5 text-emerald-400" />
             Test Config
           </button>
+          {nginxStatus !== 'active' ? (
+            <button
+              onClick={() => handleNginxService('start')}
+              disabled={busy}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-emerald-500 disabled:opacity-50"
+            >
+              <Power className="h-3.5 w-3.5" />
+              Aktifkan Nginx
+            </button>
+          ) : (
+            <button
+              onClick={() => setConfirmStopNginx(true)}
+              disabled={busy}
+              title="Hentikan service Nginx"
+              className="inline-flex items-center gap-1.5 rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 py-1.5 text-xs font-medium text-rose-300 hover:bg-rose-500/20 disabled:opacity-50"
+            >
+              <Power className="h-3.5 w-3.5" />
+              Stop Nginx
+            </button>
+          )}
           <button
             onClick={handleReload}
-            disabled={busy}
+            disabled={busy || nginxStatus !== 'active'}
             className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-800 px-3 py-1.5 text-xs font-medium text-slate-200 hover:bg-slate-700 disabled:opacity-50"
           >
             <RotateCw className="h-3.5 w-3.5 text-amber-400" />
@@ -456,7 +425,7 @@ export function WebsitesPage({ deviceId, deviceHost, onNotify, onOpenFolder }: W
               ) : sites.length === 0 ? (
                 <tr>
                   <td colSpan={6} className="px-4 py-8 text-center text-slate-500">
-                    Tidak ada site di /etc/nginx/sites-available, /etc/nginx/conf.d, maupun /www/server/panel/vhost/nginx.
+                    Tidak ada site di /etc/nginx/sites-available maupun /etc/nginx/conf.d.
                   </td>
                 </tr>
               ) : (
@@ -465,14 +434,6 @@ export function WebsitesPage({ deviceId, deviceHost, onNotify, onOpenFolder }: W
                     <td className="px-4 py-3">
                       <div className="flex flex-wrap items-center gap-1.5 font-mono font-semibold text-slate-100">
                         <span>{site.name}</span>
-                        {site.source === 'aapanel' && (
-                          <span
-                            title={site.configPath || '/www/server/panel/vhost/nginx'}
-                            className="rounded bg-amber-500/15 px-1.5 py-0.5 font-sans text-[10px] font-semibold text-amber-300"
-                          >
-                            aaPanel
-                          </span>
-                        )}
                         {site.source === 'conf.d' && (
                           <span
                             title={site.configPath || '/etc/nginx/conf.d'}
@@ -494,23 +455,17 @@ export function WebsitesPage({ deviceId, deviceHost, onNotify, onOpenFolder }: W
                     <td className="px-4 py-3">
                       <span
                         className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[10px] font-semibold uppercase ${
-                          site.stopped
-                            ? 'bg-amber-500/15 text-amber-300'
-                            : site.enabled
-                              ? 'bg-emerald-500/15 text-emerald-300'
-                              : 'bg-slate-700/70 text-slate-400'
+                          site.enabled
+                            ? 'bg-emerald-500/15 text-emerald-300'
+                            : 'bg-slate-700/70 text-slate-400'
                         }`}
                       >
                         <span
                           className={`h-1.5 w-1.5 rounded-full ${
-                            site.stopped
-                              ? 'bg-amber-400'
-                              : site.enabled
-                                ? 'bg-emerald-400'
-                                : 'bg-slate-500'
+                            site.enabled ? 'bg-emerald-400' : 'bg-slate-500'
                           }`}
                         />
-                        {site.stopped ? 'Stopped' : site.enabled ? 'Enabled' : 'Disabled'}
+                        {site.enabled ? 'Enabled' : 'Disabled'}
                       </span>
                     </td>
                     <td className="px-4 py-3">
@@ -536,7 +491,7 @@ export function WebsitesPage({ deviceId, deviceHost, onNotify, onOpenFolder }: W
                     </td>
                     <td className="px-4 py-3">
                       <div className="flex items-center justify-end gap-1">
-                        {site.enabled && !site.stopped && (() => {
+                        {site.enabled && (() => {
                           const url = getVisitUrl(site, deviceHost);
                           if (!url) return null;
                           return (
@@ -551,7 +506,7 @@ export function WebsitesPage({ deviceId, deviceHost, onNotify, onOpenFolder }: W
                             </a>
                           );
                         })()}
-                        {site.target.startsWith('/') && !site.stopped && onOpenFolder && (
+                        {site.target.startsWith('/') && onOpenFolder && (
                           <button
                             onClick={() => onOpenFolder(site.target)}
                             title={`Buka Folder Root (${site.target})`}
@@ -563,22 +518,15 @@ export function WebsitesPage({ deviceId, deviceHost, onNotify, onOpenFolder }: W
                         <button
                           onClick={() => handleToggle(site)}
                           disabled={busy}
-                          title={
-                            site.stopped
-                              ? 'Aktifkan / Atur Ulang Site'
-                              : site.enabled
-                                ? 'Nonaktifkan'
-                                : 'Aktifkan'
-                          }
-                          className={`rounded-md p-1.5 transition ${
-                            site.stopped
-                              ? 'text-amber-400 hover:bg-emerald-500/15 hover:text-emerald-300'
-                              : site.enabled
-                                ? 'text-emerald-400 hover:bg-rose-500/15 hover:text-rose-300'
-                                : 'text-slate-500 hover:bg-emerald-500/15 hover:text-emerald-300'
+                          title={site.enabled ? 'Nonaktifkan' : 'Aktifkan'}
+                          className={`inline-flex items-center gap-1 rounded-md transition ${
+                            site.enabled
+                              ? 'p-1.5 text-emerald-400 hover:bg-rose-500/15 hover:text-rose-300'
+                              : 'bg-emerald-500/15 px-2 py-1 text-[11px] font-semibold text-emerald-300 hover:bg-emerald-500/25'
                           }`}
                         >
                           <Power className="h-3.5 w-3.5" />
+                          {!site.enabled && <span>Aktifkan</span>}
                         </button>
                         <button
                           onClick={() => openEditor(site)}
@@ -611,73 +559,15 @@ export function WebsitesPage({ deviceId, deviceHost, onNotify, onOpenFolder }: W
         </div>
       </div>
 
-      {wwwrootDirs.length > 0 && (
-        <div className="overflow-hidden rounded-2xl border border-amber-500/25 bg-[#0f172a]/90">
-          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 bg-amber-500/5 px-4 py-3">
-            <div>
-              <h3 className="text-xs font-semibold text-amber-200">
-                Folder Terdeteksi di <code>/www/wwwroot</code> (Belum Punya Config Vhost Aktif)
-              </h3>
-              <p className="text-[11px] text-slate-400">
-                Bekas website aaPanel/manual yang belum terhubung ke virtual host Nginx.
-              </p>
-            </div>
-            <span className="rounded-full bg-amber-500/15 px-2 py-0.5 font-mono text-[10px] font-semibold text-amber-300">
-              {wwwrootDirs.length} folder
-            </span>
-          </div>
-          <div className="divide-y divide-slate-800/70">
-            {wwwrootDirs.map((dir) => (
-              <div
-                key={dir.path}
-                className="flex flex-wrap items-center justify-between gap-2 px-4 py-2.5 hover:bg-slate-800/30"
-              >
-                <div className="min-w-0">
-                  <div className="truncate font-mono text-xs font-semibold text-slate-100">
-                    {dir.name}
-                  </div>
-                  <div className="truncate font-mono text-[11px] text-slate-500">{dir.path}</div>
-                </div>
-                <div className="flex items-center gap-1.5">
-                  {onOpenFolder && (
-                    <button
-                      onClick={() => onOpenFolder(dir.path)}
-                      className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-800 px-2.5 py-1 text-[11px] text-slate-200 hover:bg-slate-700"
-                    >
-                      <FolderOpen className="h-3 w-3 text-cyan-400" />
-                      Buka Folder
-                    </button>
-                  )}
-                  <button
-                    onClick={() => openCreateFromWwwroot(dir)}
-                    className="inline-flex items-center gap-1 rounded-lg bg-cyan-600/90 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-cyan-500"
-                  >
-                    <Plus className="h-3 w-3" />
-                    Buat Config
-                  </button>
-                </div>
-              </div>
-            ))}
-          </div>
-        </div>
-      )}
-
       {/* Create Site Modal */}
       {createOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/80 p-4 backdrop-blur-sm">
           <div className="max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-2xl border border-slate-700 bg-[#0f172a] shadow-2xl">
             <div className="flex items-center justify-between border-b border-slate-800 px-5 py-4">
               <div>
-                <h3 className="text-sm font-semibold text-slate-100">
-                  {replaceStopped ? 'Aktifkan / Atur Ulang Site aaPanel' : 'Tambah Site Nginx Baru'}
-                </h3>
+                <h3 className="text-sm font-semibold text-slate-100">Tambah Site Nginx Baru</h3>
                 <p className="mt-0.5 font-mono text-[10px] text-slate-400">
-                  Target otomatis:{' '}
-                  {newSource === 'aapanel' || (newSource === 'auto' && nginxEnv?.flavor === 'aapanel')
-                    ? '/www/server/panel/vhost/nginx/*.conf'
-                    : newSource === 'conf.d'
-                      ? '/etc/nginx/conf.d/*.conf'
-                      : '/etc/nginx/sites-available/*'}
+                  Target: /etc/nginx/sites-available/*
                 </p>
               </div>
               <button
@@ -688,12 +578,6 @@ export function WebsitesPage({ deviceId, deviceHost, onNotify, onOpenFolder }: W
               </button>
             </div>
             <form onSubmit={handleCreate} className="space-y-4 p-5">
-              {replaceStopped && (
-                <div className="rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-[11px] text-amber-200">
-                  Config aaPanel sebelumnya sedang <strong>Stopped</strong> (<code>/www/server/stop</code>).
-                  File lama otomatis di-backup ke <code>.bak</code> dan rollback jika <code>nginx -t</code> gagal.
-                </div>
-              )}
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                 <div>
                   <label className="mb-1 block text-xs font-medium text-slate-300">Nama Config</label>
@@ -764,31 +648,6 @@ export function WebsitesPage({ deviceId, deviceHost, onNotify, onOpenFolder }: W
                 </div>
               </div>
 
-              {newMode === 'php' &&
-                ((nginxEnv?.phpIncludes.length || 0) > 0 || (nginxEnv?.phpSockets.length || 0) > 0) && (
-                  <div>
-                    <label className="mb-1 block text-xs font-medium text-slate-300">
-                      Handler PHP (Terdeteksi Otomatis)
-                    </label>
-                    <select
-                      value={newPhpHandler}
-                      onChange={(e) => setNewPhpHandler(e.target.value)}
-                      className="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 font-mono text-xs text-slate-100 outline-none focus:border-cyan-500"
-                    >
-                      {(nginxEnv?.phpIncludes || []).map((inc) => (
-                        <option key={inc} value={inc}>
-                          aaPanel: {inc}
-                        </option>
-                      ))}
-                      {(nginxEnv?.phpSockets || []).map((sock) => (
-                        <option key={sock} value={sock}>
-                          Socket: {sock}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                )}
-
               <div>
                 <label className="mb-1 block text-xs font-medium text-slate-300">Server Name</label>
                 <input
@@ -843,26 +702,20 @@ export function WebsitesPage({ deviceId, deviceHost, onNotify, onOpenFolder }: W
 
                 {/* Quick path presets & detected existing folders */}
                 <div className="mt-2 flex flex-wrap items-center gap-1.5">
-                  {(['/var/www', '/www/wwwroot'] as const).map((basePath) => {
-                    const slug = newName.trim().replace(/[^a-zA-Z0-9._-]/g, '');
-                    const fullPath = slug ? `${basePath}/${slug}` : basePath;
-                    return (
-                      <button
-                        key={basePath}
-                        type="button"
-                        onClick={() => {
-                          setRootPathTouched(true);
-                          setNewRootPath(fullPath);
-                        }}
-                        className="rounded border border-slate-700/80 bg-slate-900 px-2 py-0.5 font-mono text-[10px] text-slate-300 transition hover:border-cyan-500/50 hover:text-cyan-300"
-                      >
-                        {basePath}
-                      </button>
-                    );
-                  })}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const slug = newName.trim().replace(/[^a-zA-Z0-9._-]/g, '');
+                      setRootPathTouched(true);
+                      setNewRootPath(slug ? `/var/www/${slug}` : '/var/www');
+                    }}
+                    className="rounded border border-slate-700/80 bg-slate-900 px-2 py-0.5 font-mono text-[10px] text-slate-300 transition hover:border-cyan-500/50 hover:text-cyan-300"
+                  >
+                    /var/www
+                  </button>
                   {rootCandidates
                     .map((c) => c.sourcePath)
-                    .filter((p) => p && p !== '/var/www' && p !== '/www/wwwroot')
+                    .filter((p) => p && p !== '/var/www')
                     .slice(0, 4)
                     .map((existingPath) => (
                       <button
@@ -1095,6 +948,19 @@ export function WebsitesPage({ deviceId, deviceHost, onNotify, onOpenFolder }: W
           </div>
         </div>
       )}
+
+      <ConfirmModal
+        open={confirmStopNginx}
+        title="Hentikan service Nginx?"
+        message="Semua website yang dilayani Nginx di server ini tidak akan dapat diakses sampai Nginx diaktifkan kembali."
+        confirmLabel="Stop Nginx"
+        danger
+        onCancel={() => setConfirmStopNginx(false)}
+        onConfirm={async () => {
+          setConfirmStopNginx(false);
+          await handleNginxService('stop');
+        }}
+      />
 
       <ConfirmModal
         open={Boolean(deleteTarget)}

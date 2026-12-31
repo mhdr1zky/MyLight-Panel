@@ -18,7 +18,9 @@ import {
   X,
 } from 'lucide-react';
 import { api, formatBytes } from '../api';
+import { AaPanelPluginModal } from '../components/AaPanelPluginModal';
 import type {
+  AaPanelLiveProbe,
   CasaOsConfig,
   CasaOsLiveProbe,
   DockerConfig,
@@ -111,6 +113,10 @@ function isWifiLive(live: PluginItem['live']): live is WifiLiveProbe {
   return Boolean(live && 'nmcliInstalled' in live);
 }
 
+function isAaPanelLive(live: PluginItem['live']): live is AaPanelLiveProbe {
+  return Boolean(live && 'aapanelDetected' in live);
+}
+
 export function PluginsPage({ deviceId, onNotify }: PluginsPageProps) {
   const [plugins, setPlugins] = useState<PluginItem[]>([]);
   const [loading, setLoading] = useState(true);
@@ -158,6 +164,8 @@ export function PluginsPage({ deviceId, onNotify }: PluginsPageProps) {
   const [sambaLoading, setSambaLoading] = useState(false);
   const [sambaShares, setSambaShares] = useState<SambaShareItem[]>([]);
   const [sambaBusy, setSambaBusy] = useState(false);
+  // aaPanel Legacy modal state
+  const [aapanelOpen, setAapanelOpen] = useState(false);
   const [shareName, setShareName] = useState('');
   const [sharePath, setSharePath] = useState('/mnt/');
   const [shareComment, setShareComment] = useState('');
@@ -565,6 +573,8 @@ export function PluginsPage({ deviceId, onNotify }: PluginsPageProps) {
           const tunnelLive = plugin.id === 'tunnel-helper' && isTunnelLive(plugin.live) ? plugin.live : null;
           const sambaLive = plugin.id === 'samba-nas' && isSambaLive(plugin.live) ? plugin.live : null;
           const wifiLive = plugin.id === 'wifi-nmcli' && isWifiLive(plugin.live) ? plugin.live : null;
+          const aapanelLive =
+            plugin.id === 'aapanel-legacy' && isAaPanelLive(plugin.live) ? plugin.live : null;
           const casaCfg = plugin.id === 'casaos' ? (plugin.config as CasaOsConfig) : null;
           const PluginIcon =
             plugin.id === 'web-stack'
@@ -729,6 +739,19 @@ export function PluginsPage({ deviceId, onNotify }: PluginsPageProps) {
                     )}
                   </div>
                 )}
+
+                {/* Live status pills for aaPanel Legacy */}
+                {aapanelLive && (
+                  <div className="mt-3 flex flex-wrap items-center gap-1.5">
+                    {servicePill('Nginx', aapanelLive.services.nginx)}
+                    <span className="rounded-lg border border-amber-500/30 bg-amber-500/10 px-2 py-0.5 text-[10px] font-medium text-amber-300">
+                      {aapanelLive.vhostCount} vhost
+                    </span>
+                    <span className="rounded-lg border border-slate-700/80 bg-slate-900/80 px-2 py-0.5 text-[10px] font-medium text-slate-300">
+                      {aapanelLive.wwwrootCount} folder wwwroot
+                    </span>
+                  </div>
+                )}
               </div>
 
               <div className="mt-5 flex flex-wrap items-center gap-2 border-t border-slate-800/80 pt-3">
@@ -802,6 +825,16 @@ export function PluginsPage({ deviceId, onNotify }: PluginsPageProps) {
                           Kelola Tunnel
                         </button>
                       )}
+                    {plugin.id === 'aapanel-legacy' && (
+                      <button
+                        onClick={() => setAapanelOpen(true)}
+                        disabled={busyId !== null}
+                        className="inline-flex items-center gap-1.5 rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-1.5 text-xs font-semibold text-amber-200 transition hover:bg-amber-500/20 disabled:opacity-60"
+                      >
+                        <Globe className="h-3.5 w-3.5" />
+                        Kelola aaPanel
+                      </button>
+                    )}
                     {(plugin.id === 'casaos' || plugin.id === 'docker') && (
                       <button
                         onClick={() => openConfigModal(plugin)}
@@ -1559,6 +1592,16 @@ export function PluginsPage({ deviceId, onNotify }: PluginsPageProps) {
             </div>
           </div>
         </div>
+      )}
+
+      {/* aaPanel Legacy Manager Modal */}
+      {aapanelOpen && (
+        <AaPanelPluginModal
+          deviceId={deviceId}
+          onClose={() => setAapanelOpen(false)}
+          onNotify={onNotify}
+          onChanged={() => void loadPlugins()}
+        />
       )}
 
       {/* Delete Modal */}

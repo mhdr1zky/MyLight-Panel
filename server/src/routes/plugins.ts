@@ -81,6 +81,9 @@ async function probeHost(deviceId: string) {
     'echo "nmActive=$(svc_state NetworkManager)"',
     'echo "wifiSsid=$( command -v nmcli >/dev/null 2>&1 && timeout 3 nmcli -t -f ACTIVE,SSID dev wifi 2>/dev/null | grep "^yes:" | head -n 1 | cut -d: -f2- || true )"',
     'echo "casaosPort=$( grep -E "^port[[:space:]]*=" /etc/casaos/gateway.ini 2>/dev/null | head -n 1 | cut -d= -f2 | tr -d " \\t\\r\\n" )"',
+    'echo "aapanelDetected=$( ( [ -x /www/server/nginx/sbin/nginx ] || [ -d /www/server/panel/vhost/nginx ] || [ -d /www/wwwroot ] ) && echo 1 || echo 0 )"',
+    'echo "aapanelVhostCount=$( ls -1 /www/server/panel/vhost/nginx/*.conf 2>/dev/null | wc -l )"',
+    'echo "aapanelWwwrootCount=$( ls -1d /www/wwwroot/* 2>/dev/null | wc -l )"',
     'echo "dockerDataRoot=$( if [ -f /etc/docker/daemon.json ]; then grep -o \'"data-root"[[:space:]]*:[[:space:]]*"[^"]*"\' /etc/docker/daemon.json 2>/dev/null | cut -d\'"\' -f4; fi )"',
     'echo "===ROOT_DF==="',
     'df -P -B1 / 2>/dev/null | tail -n 1 || true',
@@ -168,6 +171,9 @@ async function probeHost(deviceId: string) {
   const sambaInstalled = parseBool(host.sambaInstalled);
   const nmcliInstalled = parseBool(host.nmcliInstalled);
   const wifiSsid = (host.wifiSsid || '').trim() || null;
+  const aapanelDetected = parseBool(host.aapanelDetected);
+  const aapanelVhostCount = Number(host.aapanelVhostCount) || 0;
+  const aapanelWwwrootCount = Number(host.aapanelWwwrootCount) || 0;
 
   const casaosWarnings: string[] = [];
   if (casaosPort === 80 && nginxInstalled) {
@@ -206,6 +212,9 @@ async function probeHost(deviceId: string) {
     sambaInstalled,
     nmcliInstalled,
     wifiSsid,
+    aapanelDetected,
+    aapanelVhostCount,
+    aapanelWwwrootCount,
     casaosPort: casaosPort || null,
     dockerDataRoot: host.dockerDataRoot || null,
     casaosUnits,
@@ -502,6 +511,38 @@ router.get('/:id/plugins', async (req, res) => {
               services: {
                 tailscaled: hostProbe.services.tailscaled,
                 cloudflared: hostProbe.services.cloudflared,
+              },
+              warnings: [],
+            }
+          : null,
+        probeError,
+      };
+    }
+
+    if (def.id === 'aapanel-legacy') {
+      const detectedInstalled = Boolean(hostProbe && hostProbe.aapanelDetected);
+      const installed = Boolean(saved?.installed) || detectedInstalled;
+      const enabled = installed
+        ? hostProbe
+          ? hostProbe.services.nginx === 'active'
+          : Boolean(saved?.enabled)
+        : false;
+      return {
+        ...def,
+        installed,
+        enabled,
+        status: !installed ? 'not_installed' : enabled ? 'active' : 'disabled',
+        installedAt: saved?.installedAt || null,
+        updatedAt: saved?.updatedAt || null,
+        config: saved?.config || {},
+        live: hostProbe
+          ? {
+              aapanelDetected: hostProbe.aapanelDetected,
+              vhostCount: hostProbe.aapanelVhostCount,
+              wwwrootCount: hostProbe.aapanelWwwrootCount,
+              running: hostProbe.services.nginx === 'active',
+              services: {
+                nginx: hostProbe.services.nginx,
               },
               warnings: [],
             }
@@ -1250,6 +1291,25 @@ router.post('/:id/plugins/:pluginId/install', async (req, res) => {
       return;
     }
 
+    if (pluginId === 'aapanel-legacy') {
+      const stored = pluginStore.upsert({
+        deviceId,
+        pluginId,
+        installed: true,
+        enabled: probe.services.nginx === 'active',
+        version: def.version,
+        config: {},
+      });
+      res.json({
+        ok: true,
+        plugin: stored,
+        output: probe.aapanelDetected
+          ? 'Environment bekas aaPanel terdeteksi dan plugin berhasil diaktifkan.'
+          : 'Plugin aaPanel Legacy didaftarkan (folder /www/server atau /www/wwwroot belum terdeteksi).',
+      });
+      return;
+    }
+
     res.status(400).json({ error: `Plugin "${pluginId}" belum didukung.` });
   } catch (err) {
     res.status(400).json({
@@ -1329,6 +1389,15 @@ async function ensureSavedPlugin(deviceId: string, pluginId: string, defaultEnab
       version: def.version,
       config: { tunnelServices: svcs },
     });
+  } else if (pluginId === 'aapanel-legacy' && probe.aapanelDetected) {
+    saved = pluginStore.upsert({
+      deviceId,
+      pluginId,
+      installed: true,
+      enabled: defaultEnabled,
+      version: def.version,
+      config: {},
+    });
   }
   return saved;
 }
@@ -1381,6 +1450,14 @@ router.post('/:id/plugins/:pluginId/enable', async (req, res) => {
       const sRes = await sshPool.exec(deviceId, buildServiceCommand('start', svcs), 30000);
       if (sRes.stdout.trim()) logs.push(sRes.stdout.trim());
       logs.push('Tunnel & HTTPS Helper diaktifkan.');
+    } else if (pluginId === 'aapanel-legacy') {
+      const sRes = await sshPool.exec(
+        deviceId,
+        'if [ -x /etc/init.d/nginx ]; then /etc/init.d/nginx start 2>&1; elif systemctl cat nginx >/dev/null 2>&1; then systemctl start nginx 2>&1; elif [ -x /www/server/nginx/sbin/nginx ]; then /www/server/nginx/sbin/nginx 2>&1; fi',
+        30000
+      );
+      if (sRes.stdout.trim()) logs.push(sRes.stdout.trim());
+      logs.push('aaPanel Legacy (Nginx) diaktifkan.');
     }
 
     const updated = pluginStore.upsert({
@@ -1455,6 +1532,14 @@ router.post('/:id/plugins/:pluginId/disable', async (req, res) => {
       const sRes = await sshPool.exec(deviceId, buildServiceCommand('stop', svcs), 30000);
       if (sRes.stdout.trim()) logs.push(sRes.stdout.trim());
       logs.push('Tunnel & HTTPS Helper dinonaktifkan.');
+    } else if (pluginId === 'aapanel-legacy') {
+      const sRes = await sshPool.exec(
+        deviceId,
+        'if [ -x /etc/init.d/nginx ]; then /etc/init.d/nginx stop 2>&1; elif systemctl cat nginx >/dev/null 2>&1; then systemctl stop nginx 2>&1; elif [ -x /www/server/nginx/sbin/nginx ]; then /www/server/nginx/sbin/nginx -s stop 2>&1; fi',
+        30000
+      );
+      if (sRes.stdout.trim()) logs.push(sRes.stdout.trim());
+      logs.push('aaPanel Legacy (Nginx) dinonaktifkan.');
     }
 
     if (dropCache) {

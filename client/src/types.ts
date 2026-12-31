@@ -152,25 +152,13 @@ export interface MetricHistoryPoint {
   netByIface: Record<string, { rxKB: number; txKB: number }>;
 }
 
-export type NginxSiteSource = 'nginx' | 'conf.d' | 'aapanel';
-
-export interface NginxEnvironment {
-  flavor: 'aapanel' | 'system' | 'unknown';
-  defaultSource: NginxSiteSource;
-  defaultVhostDir: string;
-  defaultWebRoot: string;
-  phpInclude: string | null;
-  phpSocket: string | null;
-  phpIncludes: string[];
-  phpSockets: string[];
-}
+export type NginxSiteSource = 'nginx' | 'conf.d';
 
 export interface NginxSiteSummary {
   name: string;
   source?: NginxSiteSource;
   configPath?: string;
   enabled: boolean;
-  stopped?: boolean;
   hasBackup: boolean;
   serverNames: string[];
   listenPorts: string[];
@@ -181,10 +169,37 @@ export interface NginxSiteSummary {
   modifiedAt: string;
 }
 
-export interface NginxWwwrootDir {
+export interface AaPanelSiteSummary {
+  name: string;
+  configPath: string;
+  enabled: boolean;
+  stopped: boolean;
+  hasBackup: boolean;
+  serverNames: string[];
+  listenPorts: string[];
+  mode: 'proxy' | 'php' | 'static' | 'unknown';
+  target: string;
+  sizeBytes: number;
+  modifiedAt: string;
+}
+
+export interface AaPanelWwwrootDir {
   name: string;
   path: string;
   modifiedAt: string;
+}
+
+export interface AaPanelStatusResponse {
+  hasAaPanelNginx: boolean;
+  hasVhostDir: boolean;
+  hasWwwroot: boolean;
+  nginxStatus: string;
+  vhostDir: string;
+  wwwrootDir: string;
+  phpIncludes: string[];
+  phpSockets: string[];
+  sites: AaPanelSiteSummary[];
+  wwwrootDirs: AaPanelWwwrootDir[];
 }
 
 export interface DatabaseItem {
@@ -780,6 +795,17 @@ export interface WifiLiveProbe {
   warnings: string[];
 }
 
+export interface AaPanelLiveProbe {
+  aapanelDetected: boolean;
+  vhostCount: number;
+  wwwrootCount: number;
+  running: boolean;
+  services: {
+    nginx: string;
+  };
+  warnings: string[];
+}
+
 export interface PluginItem {
   id: string;
   name: string;
@@ -802,6 +828,7 @@ export interface PluginItem {
     | TunnelLiveProbe
     | SambaLiveProbe
     | WifiLiveProbe
+    | AaPanelLiveProbe
     | null;
   probeError: string | null;
 }

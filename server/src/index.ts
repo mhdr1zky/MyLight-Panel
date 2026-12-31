@@ -14,6 +14,7 @@ import {
   requireAuth,
   requireGateForFrontend,
 } from './auth';
+import aapanelPluginRouter from './routes/aapanelPlugin';
 import alertsRouter from './routes/alerts';
 import backupsRouter from './routes/backups';
 import databasesRouter from './routes/databases';
@@ -142,6 +143,7 @@ app.use('/api/devices', requireAuth, healthRouter);
 app.use('/api/devices', requireAuth, filesRouter);
 app.use('/api/devices', requireAuth, dockerRouter);
 app.use('/api/devices', requireAuth, pluginsRouter);
+app.use('/api/devices', requireAuth, aapanelPluginRouter);
 app.use('/api/devices', requireAuth, securityRouter);
 app.use('/api/fleet', requireAuth, fleetRouter);
 app.use('/api/config', requireAuth, exportImportRouter);

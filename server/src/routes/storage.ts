@@ -769,7 +769,7 @@ router.post('/:id/storage/web/prepare', async (req, res) => {
   }
 });
 
-// 7) List Nginx web roots & /var/www/* + /www/wwwroot/* candidates with sizes and backups
+// 7) List Nginx web roots & /var/www/* candidates with sizes and backups
 router.get('/:id/storage/web/candidates', async (req, res) => {
   try {
     const cmd = [
@@ -798,17 +798,8 @@ router.get('/:id/storage/web/candidates', async (req, res) => {
       '  echo ""',
       '  echo "SITE_END"',
       'done',
-      'for f in /www/server/panel/vhost/nginx/*.conf /www/server/panel/vhost/nginx/*.bak; do',
-      '  [ -f "$f" ] || continue',
-      '  base=$(basename "$f")',
-      '  case "$base" in *.bak) echo "BAK:aapanel:$base"; continue;; esac',
-      '  echo "SITE_START:aapanel|$base"',
-      '  cat "$f"',
-      '  echo ""',
-      '  echo "SITE_END"',
-      'done',
       'echo "===VAR_WWW==="',
-      'for d in /var/www/* /www/wwwroot/*; do',
+      'for d in /var/www/*; do',
       '  [ -e "$d" ] || continue',
       '  echo "WWW:$d"',
       'done',
@@ -842,8 +833,7 @@ router.get('/:id/storage/web/candidates', async (req, res) => {
       const rootMatch = content.match(/^\s*root\s+([^;\s]+)\s*;/m);
       if (!rootMatch) continue;
       const sourcePath = rootMatch[1].trim().replace(/\/+$/, '') || '/';
-      if (sourcePath === '/www/server/stop') continue;
-      const isPhp = /^\s*fastcgi_pass\s+/m.test(content) || /^\s*include\s+.*enable-php/im.test(content);
+      const isPhp = /^\s*fastcgi_pass\s+/m.test(content);
       seenPaths.add(sourcePath);
 
       candidates.push({

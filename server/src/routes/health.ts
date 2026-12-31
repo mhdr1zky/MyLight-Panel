@@ -167,7 +167,7 @@ router.get('/:id/health/tunnels', async (req, res) => {
       'systemctl is-active cloudflared 2>/dev/null || echo inactive',
       'echo "===NGINX_SITES==="',
       'ls -1 /etc/nginx/sites-enabled 2>/dev/null || true',
-      'find /etc/nginx/conf.d /www/server/panel/vhost/nginx -maxdepth 1 -type f -name "*.conf" -exec basename {} \\; 2>/dev/null || true',
+      'find /etc/nginx/conf.d -maxdepth 1 -type f -name "*.conf" -exec basename {} \\; 2>/dev/null || true',
     ].join('\n');
 
     const result = await sshPool.exec(req.params.id, cmd, 12000);

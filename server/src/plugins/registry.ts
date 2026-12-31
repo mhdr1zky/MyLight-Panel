@@ -70,6 +70,16 @@ export const PLUGIN_REGISTRY: PluginDefinition[] = [
       'Deteksi dan kelola Tailscale / Cloudflared untuk akses HTTPS & expose service lokal (termasuk Web Stack & CasaOS) langsung dari dashboard.',
     requirements: ['tailscale atau cloudflared'],
   },
+  {
+    id: 'aapanel-legacy',
+    name: 'aaPanel Legacy / Bekas aaPanel',
+    shortName: 'aaPanel Legacy',
+    version: '1.0.0',
+    category: 'stack',
+    description:
+      'Kelola & pulihkan environment bekas aaPanel (/www/server/panel/vhost/nginx, /www/wwwroot, enable-php-*.conf, dan site Stopped) secara terpisah tanpa membebani menu Websites utama.',
+    requirements: ['/www/server/nginx atau /www/wwwroot', 'SSH root'],
+  },
 ];
 
 export function getPluginDefinition(pluginId: string): PluginDefinition | null {

@@ -1,4 +1,5 @@
 import type {
+  AaPanelStatusResponse,
   AlertConfig,
   BackupConfig,
   BackupRunEntry,
@@ -20,10 +21,8 @@ import type {
   GitCommitInfo,
   MigrationMode,
   NetworkInsights,
-  NginxEnvironment,
   NginxSiteSource,
   NginxSiteSummary,
-  NginxWwwrootDir,
   OpenPortItem,
   PanelSettingsResponse,
   CasaOsConfig,
@@ -318,13 +317,11 @@ export const api = {
     request<{ unit: string; lines: number; logs: string }>(
       `/api/devices/${encodeURIComponent(id)}/services/${encodeURIComponent(unit)}/logs?lines=${lines}`
     ),
-  // Nginx Websites
+  // Nginx Websites (standard /etc/nginx)
   listNginxSites: (id: string) =>
     request<{
       nginxStatus: string;
       sites: NginxSiteSummary[];
-      wwwrootDirs?: NginxWwwrootDir[];
-      env?: NginxEnvironment;
     }>(`/api/devices/${encodeURIComponent(id)}/nginx/sites`),
   getNginxSite: (id: string, name: string, source?: NginxSiteSource) => {
     const qs = source ? `?source=${encodeURIComponent(source)}` : '';
@@ -343,9 +340,6 @@ export const api = {
       createRootDir?: boolean;
       proxyPass?: string;
       enabled?: boolean;
-      source?: 'auto' | NginxSiteSource;
-      phpHandler?: string;
-      replaceStopped?: boolean;
     }
   ) =>
     request<{
@@ -389,6 +383,11 @@ export const api = {
     request<{ ok: true; output: string }>(
       `/api/devices/${encodeURIComponent(id)}/nginx/reload`,
       { method: 'POST' }
+    ),
+  nginxServiceAction: (id: string, action: 'start' | 'stop' | 'restart' | 'enable') =>
+    request<{ ok: true; action: string; status: string; output: string }>(
+      `/api/devices/${encodeURIComponent(id)}/nginx/service`,
+      { method: 'POST', body: JSON.stringify({ action }) }
     ),
   getNginxLogs: (
     id: string,
@@ -947,6 +946,63 @@ export const api = {
       `/api/devices/${encodeURIComponent(id)}/plugins/tunnel-helper/tailscale`,
       { method: 'POST', body: JSON.stringify(payload) }
     ),
+  // aaPanel Legacy Plugin
+  getAaPanelStatus: (id: string) =>
+    request<AaPanelStatusResponse>(
+      `/api/devices/${encodeURIComponent(id)}/plugins/aapanel-legacy/status`
+    ),
+  aaPanelNginxAction: (
+    id: string,
+    action: 'start' | 'stop' | 'restart' | 'reload' | 'test'
+  ) =>
+    request<{ ok: boolean; status: string; output: string }>(
+      `/api/devices/${encodeURIComponent(id)}/plugins/aapanel-legacy/nginx/service`,
+      { method: 'POST', body: JSON.stringify({ action }) }
+    ),
+  getAaPanelSite: (id: string, name: string) =>
+    request<{ name: string; configPath: string; enabled: boolean; content: string }>(
+      `/api/devices/${encodeURIComponent(id)}/plugins/aapanel-legacy/sites/${encodeURIComponent(name)}`
+    ),
+  createAaPanelSite: (
+    id: string,
+    payload: {
+      name: string;
+      mode: 'proxy' | 'php' | 'static';
+      serverName: string;
+      listenPort: number;
+      rootPath?: string;
+      proxyPass?: string;
+      phpHandler?: string;
+      replaceStopped?: boolean;
+      createRootDir?: boolean;
+    }
+  ) =>
+    request<{ ok: true; name: string; configPath: string }>(
+      `/api/devices/${encodeURIComponent(id)}/plugins/aapanel-legacy/sites`,
+      { method: 'POST', body: JSON.stringify(payload) }
+    ),
+  updateAaPanelSite: (id: string, name: string, content: string) =>
+    request<{ ok: true; name: string; configPath: string }>(
+      `/api/devices/${encodeURIComponent(id)}/plugins/aapanel-legacy/sites/${encodeURIComponent(name)}`,
+      { method: 'PUT', body: JSON.stringify({ content }) }
+    ),
+  toggleAaPanelSite: (id: string, name: string, enable: boolean) =>
+    request<{ ok: true; name: string; enabled: boolean }>(
+      `/api/devices/${encodeURIComponent(id)}/plugins/aapanel-legacy/sites/${encodeURIComponent(name)}/toggle`,
+      { method: 'POST', body: JSON.stringify({ enable }) }
+    ),
+  deleteAaPanelSite: (id: string, name: string) =>
+    request<{ ok: true; name: string }>(
+      `/api/devices/${encodeURIComponent(id)}/plugins/aapanel-legacy/sites/${encodeURIComponent(name)}`,
+      { method: 'DELETE' }
+    ),
+  getAaPanelLogs: (id: string, type: 'error' | 'access', site?: string, lines = 120) => {
+    const qs = new URLSearchParams({ type, lines: String(lines) });
+    if (site) qs.set('site', site);
+    return request<{ file: string; logs: string }>(
+      `/api/devices/${encodeURIComponent(id)}/plugins/aapanel-legacy/logs?${qs.toString()}`
+    );
+  },
 };
 
 export function buildWsUrl(params: Record<string, string | number>): string {
