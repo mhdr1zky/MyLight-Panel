@@ -30,10 +30,9 @@
         </activity>
 
         <activity
-            android:name=".ui.PanelActivity"
+            android:name=".ui.ServerDetailActivity"
             android:configChanges="orientation|screenSize|keyboardHidden"
             android:exported="false"
-            android:hardwareAccelerated="true"
             android:windowSoftInputMode="adjustResize" />
 
         <activity

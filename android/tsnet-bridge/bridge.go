@@ -287,14 +287,16 @@ func (c *Client) GetPeersJSON() string {
 func (c *Client) Start(authKey, hostname, controlURL, stateDir, targetURL string) error {
 	targetURL = strings.TrimSpace(targetURL)
 	if targetURL == "" {
-		return errors.New("URL target MyLight Panel wajib diisi")
+		return errors.New("Host/port atau URL target wajib diisi")
 	}
-	if !strings.HasPrefix(targetURL, "http://") && !strings.HasPrefix(targetURL, "https://") {
-		targetURL = "http://" + targetURL
+	if !strings.HasPrefix(targetURL, "http://") &&
+		!strings.HasPrefix(targetURL, "https://") &&
+		!strings.HasPrefix(targetURL, "tcp://") {
+		targetURL = "tcp://" + targetURL
 	}
 	parsedTarget, err := url.Parse(targetURL)
 	if err != nil || parsedTarget.Host == "" {
-		return fmt.Errorf("URL target tidak valid: %s", targetURL)
+		return fmt.Errorf("Target tidak valid: %s", targetURL)
 	}
 
 	c.Stop()
@@ -418,6 +420,10 @@ func (c *Client) startProxy(ctx context.Context, ts *tsnet.Server, target *url.U
 	}
 	port := ln.Addr().(*net.TCPAddr).Port
 	localOrigin := fmt.Sprintf("http://127.0.0.1:%d", port)
+	isTCP := strings.EqualFold(target.Scheme, "tcp")
+	if isTCP {
+		localOrigin = fmt.Sprintf("127.0.0.1:%d", port)
+	}
 
 	c.mu.Lock()
 	c.proxyLn = ln
@@ -490,6 +496,9 @@ func (c *Client) startProxy(ctx context.Context, ts *tsnet.Server, target *url.U
 		}()
 	}
 
+	if isTCP {
+		return localOrigin, nil
+	}
 	entryPath := target.RequestURI()
 	if entryPath == "" {
 		entryPath = "/"

@@ -21,18 +21,23 @@ import com.mylightpanel.app.data.ProfileRepository
 import com.mylightpanel.app.data.ServerProfile
 import com.mylightpanel.app.databinding.ActivityMainBinding
 import com.mylightpanel.app.databinding.DialogServerProfileBinding
+import com.mylightpanel.app.ssh.SshManager
 import com.mylightpanel.app.tailscale.TailscaleBridge
 import com.mylightpanel.app.tailscale.TunnelService
 import com.mylightpanel.app.tailscale.TunnelSnapshot
 import kotlinx.coroutines.launch
+import java.util.UUID
 
 class MainActivity : AppCompatActivity() {
     private lateinit var b: ActivityMainBinding
     private lateinit var repo: ProfileRepository
     private lateinit var adapter: ServerProfileAdapter
 
-    private var pendingAutoOpenProfileId: String = ""
-    private var lastAutoOpenedUrl: String = ""
+    private var testingProfileId: String = ""
+    private var pendingAction: PendingAction? = null
+
+    private enum class PendingMode { OPEN, TEST }
+    private data class PendingAction(val profile: ServerProfile, val mode: PendingMode)
 
     private val notifPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -47,7 +52,8 @@ class MainActivity : AppCompatActivity() {
         requestNotificationPermissionIfNeeded()
 
         adapter = ServerProfileAdapter(
-            onConnect = { handleConnect(it) },
+            onOpen = { handleOpen(it) },
+            onTest = { handleTest(it) },
             onEdit = { showProfileDialog(it) },
             onDelete = { confirmDelete(it) }
         )
@@ -60,8 +66,7 @@ class MainActivity : AppCompatActivity() {
             startActivity(Intent(this, SettingsActivity::class.java))
         }
         b.btnDisconnect.setOnClickListener {
-            pendingAutoOpenProfileId = ""
-            lastAutoOpenedUrl = ""
+            pendingAction = null
             TunnelService.stop(this)
         }
         b.btnAuthLogin.setOnClickListener {
@@ -72,27 +77,33 @@ class MainActivity : AppCompatActivity() {
         }
         b.btnOpenActive.setOnClickListener {
             val snap = TunnelService.state.value
-            if (snap.localUrl.isNotEmpty()) {
-                openPanelWebView(snap.activeProfileName, snap.localUrl, snap.tailscaleIp)
+            val profile = repo.getById(snap.activeProfileId)
+            val endpoint = SshManager.parseEndpoint(snap.localUrl)
+            if (profile != null && endpoint != null) {
+                launchDetail(profile, endpoint.first, endpoint.second)
             }
         }
 
-        val bridgeReady = TailscaleBridge.isAvailable()
-        b.tvBridgeBadge.text = if (bridgeReady) "tsnet aktif" else "Direct only"
+        b.tvBridgeBadge.text = if (TailscaleBridge.isAvailable()) "tsnet siap" else "Direct SSH"
 
         lifecycleScope.launch {
             TunnelService.state.collect { snap ->
                 renderStatus(snap)
-                refreshList(snap)
+                val pending = pendingAction
                 if (
                     snap.state == "connected" &&
                     snap.localUrl.isNotEmpty() &&
-                    snap.activeProfileId == pendingAutoOpenProfileId &&
-                    snap.localUrl != lastAutoOpenedUrl
+                    pending != null &&
+                    pending.profile.id == snap.activeProfileId
                 ) {
-                    lastAutoOpenedUrl = snap.localUrl
-                    pendingAutoOpenProfileId = ""
-                    openPanelWebView(snap.activeProfileName, snap.localUrl, snap.tailscaleIp)
+                    val endpoint = SshManager.parseEndpoint(snap.localUrl)
+                    pendingAction = null
+                    if (endpoint != null) {
+                        when (pending.mode) {
+                            PendingMode.OPEN -> launchDetail(pending.profile, endpoint.first, endpoint.second)
+                            PendingMode.TEST -> runTestOnProfile(pending.profile, endpoint.first, endpoint.second)
+                        }
+                    }
                 }
             }
         }
@@ -100,7 +111,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
-        refreshList(TunnelService.state.value)
+        refreshList()
     }
 
     private fun requestNotificationPermissionIfNeeded() {
@@ -115,9 +126,9 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun refreshList(snap: TunnelSnapshot) {
+    private fun refreshList() {
         val list = repo.getAll()
-        adapter.submit(list, snap.activeProfileId, snap.state)
+        adapter.submit(list, testingProfileId)
         b.tvEmpty.visibility = if (list.isEmpty()) View.VISIBLE else View.GONE
     }
 
@@ -137,9 +148,12 @@ class MainActivity : AppCompatActivity() {
             "connecting" -> "Tailscale Internal: Menghubungkan..."
             "needs_login" -> "Tailscale Internal: Perlu Login"
             "error" -> "Tailscale Internal: Gagal"
-            else -> "Tailscale Internal: Terputus"
+            else -> "Mode Offline SSH · Siap"
         }
-        b.tvStatusDetail.text = snap.message
+        b.tvStatusDetail.text = when (snap.state) {
+            "stopped" -> "Tambahkan host, port, user, dan password/key SSH lalu tekan Test atau Buka. Aktifkan Tailscale Internal jika host berupa IP 100.x.x.x."
+            else -> snap.message
+        }
 
         val showActions = snap.state != "stopped"
         b.layoutStatusActions.visibility = if (showActions) View.VISIBLE else View.GONE
@@ -148,38 +162,105 @@ class MainActivity : AppCompatActivity() {
             if (snap.state == "connected" && snap.localUrl.isNotEmpty()) View.VISIBLE else View.GONE
     }
 
-    private fun handleConnect(profile: ServerProfile) {
+    private fun handleOpen(profile: ServerProfile) {
         if (!profile.useTailscale) {
-            openPanelWebView(profile.name, profile.fullTargetUrl(), "Direct / LAN")
+            launchDetail(profile, null, null)
             return
         }
+        if (!ensureBridgeAvailable()) return
 
+        val snap = TunnelService.state.value
+        if (snap.state == "connected" && snap.activeProfileId == profile.id && snap.localUrl.isNotEmpty()) {
+            val endpoint = SshManager.parseEndpoint(snap.localUrl)
+            if (endpoint != null) {
+                launchDetail(profile, endpoint.first, endpoint.second)
+                return
+            }
+        }
+        pendingAction = PendingAction(profile, PendingMode.OPEN)
+        TunnelService.start(this, profile)
+    }
+
+    private fun handleTest(profile: ServerProfile) {
+        if (!profile.useTailscale) {
+            runTestOnProfile(profile, null, null)
+            return
+        }
+        if (!ensureBridgeAvailable()) return
+
+        val snap = TunnelService.state.value
+        if (snap.state == "connected" && snap.activeProfileId == profile.id && snap.localUrl.isNotEmpty()) {
+            val endpoint = SshManager.parseEndpoint(snap.localUrl)
+            if (endpoint != null) {
+                runTestOnProfile(profile, endpoint.first, endpoint.second)
+                return
+            }
+        }
+        pendingAction = PendingAction(profile, PendingMode.TEST)
+        TunnelService.start(this, profile)
+    }
+
+    private fun runTestOnProfile(profile: ServerProfile, overrideHost: String?, overridePort: Int?) {
+        testingProfileId = profile.id
+        refreshList()
+        lifecycleScope.launch {
+            val res = SshManager.testConnection(profile, overrideHost, overridePort)
+            testingProfileId = ""
+            if (res.ok) {
+                repo.save(
+                    profile.copy(
+                        lastConnectedAt = System.currentTimeMillis(),
+                        lastLatencyMs = res.latencyMs,
+                        lastOsInfo = res.osName
+                    )
+                )
+                refreshList()
+                AlertDialog.Builder(this@MainActivity)
+                    .setTitle("Koneksi SSH Berhasil ✓")
+                    .setMessage(
+                        buildString {
+                            appendLine("Server  : ${res.hostname}")
+                            appendLine("OS      : ${res.osName}")
+                            appendLine("Kernel  : ${res.kernel}")
+                            appendLine("Uptime  : ${res.uptime}")
+                            appendLine("Latency : ${res.latencyMs} ms")
+                        }
+                    )
+                    .setPositiveButton("Buka Panel") { _, _ ->
+                        launchDetail(profile, overrideHost, overridePort)
+                    }
+                    .setNegativeButton("Tutup", null)
+                    .show()
+            } else {
+                refreshList()
+                AlertDialog.Builder(this@MainActivity)
+                    .setTitle("Koneksi SSH Gagal")
+                    .setMessage(res.error)
+                    .setPositiveButton("OK", null)
+                    .show()
+            }
+        }
+    }
+
+    private fun ensureBridgeAvailable(): Boolean {
         if (!TailscaleBridge.isAvailable()) {
             AlertDialog.Builder(this)
                 .setTitle(R.string.bridge_missing_title)
                 .setMessage(R.string.bridge_missing_msg)
                 .setPositiveButton("Mengerti", null)
                 .show()
-            return
+            return false
         }
-
-        val current = TunnelService.state.value
-        if (current.state == "connected" && current.activeProfileId == profile.id && current.localUrl.isNotEmpty()) {
-            openPanelWebView(profile.name, current.localUrl, current.tailscaleIp)
-            return
-        }
-
-        pendingAutoOpenProfileId = profile.id
-        lastAutoOpenedUrl = ""
-        repo.save(profile.copy(lastConnectedAt = System.currentTimeMillis()))
-        TunnelService.start(this, profile)
+        return true
     }
 
-    private fun openPanelWebView(name: String, url: String, subtitle: String) {
-        val intent = Intent(this, PanelActivity::class.java).apply {
-            putExtra(PanelActivity.EXTRA_TITLE, name)
-            putExtra(PanelActivity.EXTRA_URL, url)
-            putExtra(PanelActivity.EXTRA_SUBTITLE, subtitle)
+    private fun launchDetail(profile: ServerProfile, overrideHost: String?, overridePort: Int?) {
+        val intent = Intent(this, ServerDetailActivity::class.java).apply {
+            putExtra(ServerDetailActivity.EXTRA_PROFILE_ID, profile.id)
+            if (overrideHost != null && overridePort != null) {
+                putExtra(ServerDetailActivity.EXTRA_OVERRIDE_HOST, overrideHost)
+                putExtra(ServerDetailActivity.EXTRA_OVERRIDE_PORT, overridePort)
+            }
         }
         startActivity(intent)
     }
@@ -187,13 +268,13 @@ class MainActivity : AppCompatActivity() {
     private fun confirmDelete(profile: ServerProfile) {
         AlertDialog.Builder(this)
             .setTitle("Hapus server?")
-            .setMessage("Hapus profil \"${profile.name}\" dari daftar?")
+            .setMessage("Hapus profil \"${profile.name}\" (${profile.username}@${profile.host}:${profile.port})?")
             .setPositiveButton(R.string.delete_server) { _, _ ->
                 if (TunnelService.state.value.activeProfileId == profile.id) {
                     TunnelService.stop(this)
                 }
                 repo.delete(profile.id)
-                refreshList(TunnelService.state.value)
+                refreshList()
             }
             .setNegativeButton("Batal", null)
             .show()
@@ -203,23 +284,94 @@ class MainActivity : AppCompatActivity() {
         val d = DialogServerProfileBinding.inflate(LayoutInflater.from(this))
         if (existing != null) {
             d.etName.setText(existing.name)
-            d.etUrl.setText(existing.url)
-            d.etGateCode.setText(existing.gateCode)
+            d.etHost.setText(existing.host)
+            d.etPort.setText(existing.port.toString())
+            d.etUsername.setText(existing.username)
+            if (existing.authType == ServerProfile.AUTH_KEY) {
+                d.rbKey.isChecked = true
+            } else {
+                d.rbPassword.isChecked = true
+            }
+            d.etPassword.setText(existing.password)
+            d.etPrivateKey.setText(existing.privateKey)
+            d.etPassphrase.setText(existing.passphrase)
             d.switchTailscale.isChecked = existing.useTailscale
             d.etAuthKey.setText(existing.authKey)
             d.etHostname.setText(existing.hostname)
             d.etControlUrl.setText(existing.controlUrl)
         } else {
+            d.etPort.setText("22")
+            d.etUsername.setText("root")
             d.etHostname.setText("mylight-android")
-            d.switchTailscale.isChecked = true
         }
 
-        fun updateTsVisibility() {
-            d.layoutTailscaleOptions.visibility =
-                if (d.switchTailscale.isChecked) View.VISIBLE else View.GONE
+        fun updateAuthVisibility() {
+            val isKey = d.rbKey.isChecked
+            d.layoutKey.visibility = if (isKey) View.VISIBLE else View.GONE
+            d.layoutPassword.visibility = if (isKey) View.GONE else View.VISIBLE
         }
+        fun updateTsVisibility() {
+            d.layoutTailscaleOptions.visibility = if (d.switchTailscale.isChecked) View.VISIBLE else View.GONE
+        }
+        updateAuthVisibility()
         updateTsVisibility()
+        d.rgAuthType.setOnCheckedChangeListener { _, _ -> updateAuthVisibility() }
         d.switchTailscale.setOnCheckedChangeListener { _, _ -> updateTsVisibility() }
+
+        fun buildProfileFromForm(): ServerProfile? {
+            val name = d.etName.text?.toString()?.trim().orEmpty()
+            val host = d.etHost.text?.toString()?.trim().orEmpty()
+            val port = d.etPort.text?.toString()?.trim()?.toIntOrNull() ?: 22
+            val username = d.etUsername.text?.toString()?.trim().orEmpty().ifEmpty { "root" }
+            if (host.isEmpty()) {
+                Toast.makeText(this, "Host / IP SSH wajib diisi.", Toast.LENGTH_SHORT).show()
+                return null
+            }
+            return ServerProfile(
+                id = existing?.id ?: UUID.randomUUID().toString(),
+                name = name.ifEmpty { host },
+                host = host,
+                port = if (port in 1..65535) port else 22,
+                username = username,
+                authType = if (d.rbKey.isChecked) ServerProfile.AUTH_KEY else ServerProfile.AUTH_PASSWORD,
+                password = d.etPassword.text?.toString().orEmpty(),
+                privateKey = d.etPrivateKey.text?.toString().orEmpty(),
+                passphrase = d.etPassphrase.text?.toString().orEmpty(),
+                useTailscale = d.switchTailscale.isChecked,
+                authKey = d.etAuthKey.text?.toString()?.trim().orEmpty(),
+                hostname = d.etHostname.text?.toString()?.trim().orEmpty().ifEmpty { "mylight-android" },
+                controlUrl = d.etControlUrl.text?.toString()?.trim().orEmpty(),
+                lastConnectedAt = existing?.lastConnectedAt ?: 0L,
+                lastLatencyMs = existing?.lastLatencyMs ?: -1L,
+                lastOsInfo = existing?.lastOsInfo.orEmpty()
+            )
+        }
+
+        d.btnDialogTest.setOnClickListener {
+            val draft = buildProfileFromForm() ?: return@setOnClickListener
+            if (draft.useTailscale) {
+                d.tvDialogTestResult.visibility = View.VISIBLE
+                d.tvDialogTestResult.setTextColor(ContextCompat.getColor(this, R.color.amber_400))
+                d.tvDialogTestResult.text = "Simpan dulu lalu tekan tombol Test di daftar server untuk menguji lewat Tailscale Internal."
+                return@setOnClickListener
+            }
+            d.btnDialogTest.isEnabled = false
+            d.pbDialogTest.visibility = View.VISIBLE
+            d.tvDialogTestResult.visibility = View.GONE
+            lifecycleScope.launch {
+                val res = SshManager.testConnection(draft)
+                d.btnDialogTest.isEnabled = true
+                d.pbDialogTest.visibility = View.GONE
+                d.tvDialogTestResult.visibility = View.VISIBLE
+                if (res.ok) {
+                    d.tvDialogTestResult.setTextColor(ContextCompat.getColor(this@MainActivity, R.color.green_400))
+                    d.tvDialogTestResult.text = "✓ ${res.summary}"
+                } else {
+                    d.tvDialogTestResult.setTextColor(ContextCompat.getColor(this@MainActivity, R.color.red_400))
+                    d.tvDialogTestResult.text = "✗ ${res.error}"
+                }
+            }
+        }
 
         val dialog = AlertDialog.Builder(this)
             .setTitle(if (existing == null) R.string.add_server else R.string.edit_server)
@@ -230,26 +382,9 @@ class MainActivity : AppCompatActivity() {
 
         dialog.setOnShowListener {
             dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
-                val name = d.etName.text?.toString()?.trim().orEmpty()
-                val url = d.etUrl.text?.toString()?.trim().orEmpty()
-                if (name.isEmpty() || url.isEmpty()) {
-                    Toast.makeText(this, "Nama dan URL server wajib diisi.", Toast.LENGTH_SHORT).show()
-                    return@setOnClickListener
-                }
-                val profile = ServerProfile(
-                    id = existing?.id ?: java.util.UUID.randomUUID().toString(),
-                    name = name,
-                    url = url,
-                    gateCode = d.etGateCode.text?.toString()?.trim().orEmpty(),
-                    useTailscale = d.switchTailscale.isChecked,
-                    authKey = d.etAuthKey.text?.toString()?.trim().orEmpty(),
-                    hostname = d.etHostname.text?.toString()?.trim().orEmpty()
-                        .ifEmpty { "mylight-android" },
-                    controlUrl = d.etControlUrl.text?.toString()?.trim().orEmpty(),
-                    lastConnectedAt = existing?.lastConnectedAt ?: 0L
-                )
+                val profile = buildProfileFromForm() ?: return@setOnClickListener
                 repo.save(profile)
-                refreshList(TunnelService.state.value)
+                refreshList()
                 dialog.dismiss()
             }
         }

@@ -236,7 +236,7 @@ class TunnelService : Service() {
                 action = ACTION_START
                 putExtra(EXTRA_PROFILE_ID, profile.id)
                 putExtra(EXTRA_PROFILE_NAME, profile.name)
-                putExtra(EXTRA_TARGET_URL, profile.fullTargetUrl())
+                putExtra(EXTRA_TARGET_URL, profile.tailscaleTcpTarget())
                 putExtra(EXTRA_AUTH_KEY, profile.authKey)
                 putExtra(EXTRA_HOSTNAME, profile.hostname)
                 putExtra(EXTRA_CONTROL_URL, profile.controlUrl)

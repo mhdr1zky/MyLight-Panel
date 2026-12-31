@@ -11,8 +11,8 @@ android {
         applicationId = "com.mylightpanel.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 1
-        versionName = "1.6.9"
+        versionCode = 2
+        versionName = "2.0.0"
 
         ndk {
             abiFilters += listOf("arm64-v8a", "armeabi-v7a")
@@ -57,6 +57,9 @@ android {
 dependencies {
     // Embedded Tailscale (tsnet) library compiled via build-tsnet.sh / GitHub Actions
     implementation(fileTree(mapOf("dir" to "libs", "include" to listOf("*.aar", "*.jar"))))
+
+    // Modern JSch fork with ed25519 / OpenSSH key / SHA-2 RSA support for offline SSH & SFTP
+    implementation("com.github.mwiede:jsch:0.2.21")
 
     implementation("androidx.core:core-ktx:1.15.0")
     implementation("androidx.appcompat:appcompat:1.7.0")
