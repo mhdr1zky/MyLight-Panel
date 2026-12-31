@@ -755,6 +755,7 @@ export default function App() {
           ) : activeTab === 'plugins' && activeDevice ? (
             <PluginsPage
               deviceId={activeDevice.id}
+              deviceHost={activeDevice.host}
               onNotify={notify}
               initialOpenPluginId={pendingPluginOpenId}
               onConsumeInitialOpen={() => setPendingPluginOpenId(null)}

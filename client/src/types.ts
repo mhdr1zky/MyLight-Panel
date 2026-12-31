@@ -616,6 +616,17 @@ export interface CasaOsConfig {
   automountUsb?: boolean;
 }
 
+export interface CasaOsUserItem {
+  id: number;
+  username: string;
+  role: string;
+  email: string;
+  nickname: string;
+  description: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
 export interface DockerConfig {
   usbMount?: string;
   dockerDataRoot?: string;

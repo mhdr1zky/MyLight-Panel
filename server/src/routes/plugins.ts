@@ -1523,6 +1523,292 @@ router.post('/:id/plugins/tunnel-helper/tailscale', async (req, res) => {
   }
 });
 
+// 5f) CasaOS User Management (/var/lib/casaos/db/user.db -> table o_users)
+const CASAOS_USER_DB = '/var/lib/casaos/db/user.db';
+
+function buildCasaOsUserPyScript(pyCode: string): string {
+  const b64 = Buffer.from(pyCode, 'utf8').toString('base64');
+  return [
+    'if ! command -v python3 >/dev/null 2>&1; then echo "ERROR:NO_PYTHON3"; exit 1; fi',
+    `echo ${shellQuote(b64)} | base64 -d | python3 -`,
+  ].join('\n');
+}
+
+router.get('/:id/plugins/casaos/users', async (req, res) => {
+  const deviceId = req.params.id;
+  try {
+    const py = [
+      'import json, os, sqlite3',
+      `p = ${JSON.stringify(CASAOS_USER_DB)}`,
+      'if not os.path.exists(p):',
+      '  print(json.dumps({"dbExists": False, "users": []}))',
+      'else:',
+      '  con = sqlite3.connect(p)',
+      '  cur = con.cursor()',
+      '  rows = cur.execute("SELECT id, username, role, email, nickname, description, created_at, updated_at FROM o_users ORDER BY id ASC").fetchall()',
+      '  con.close()',
+      '  users = [{"id": r[0], "username": r[1] or "", "role": r[2] or "admin", "email": r[3] or "", "nickname": r[4] or "", "description": r[5] or "", "createdAt": str(r[6] or ""), "updatedAt": str(r[7] or "")} for r in rows]',
+      '  print(json.dumps({"dbExists": True, "users": users}))',
+    ].join('\n');
+    const out = await sshPool.exec(deviceId, buildCasaOsUserPyScript(py), 15000);
+    if (out.stdout.includes('ERROR:NO_PYTHON3')) {
+      res.status(400).json({ error: 'python3 tidak tersedia di STB.' });
+      return;
+    }
+    if (out.code !== 0) {
+      res.status(400).json({ error: out.stderr || out.stdout || 'Gagal membaca user CasaOS.' });
+      return;
+    }
+    const parsed = JSON.parse(out.stdout.trim() || '{"dbExists":false,"users":[]}');
+    res.json(parsed);
+  } catch (err) {
+    res.status(502).json({
+      error: err instanceof Error ? err.message : 'Gagal membaca daftar user CasaOS',
+    });
+  }
+});
+
+router.post('/:id/plugins/casaos/users', async (req, res) => {
+  const deviceId = req.params.id;
+  const username = String(req.body?.username || '').trim();
+  const password = String(req.body?.password || '');
+  const role = String(req.body?.role || 'admin').trim() === 'user' ? 'user' : 'admin';
+  const email = String(req.body?.email || '').trim().slice(0, 120);
+  const nickname = String(req.body?.nickname || '').trim().slice(0, 64);
+  const description = String(req.body?.description || '').trim().slice(0, 200);
+
+  if (!/^[a-zA-Z0-9._-]{2,32}$/.test(username)) {
+    res.status(400).json({ error: 'Username harus 2-32 karakter (huruf, angka, ., _, -).' });
+    return;
+  }
+  if (password.length < 5) {
+    res.status(400).json({ error: 'Password minimal 5 karakter (sesuai aturan CasaOS).' });
+    return;
+  }
+
+  try {
+    const py = [
+      'import datetime, hashlib, os, shutil, sqlite3, sys',
+      `p = ${JSON.stringify(CASAOS_USER_DB)}`,
+      'if not os.path.exists(p):',
+      '  print("ERROR:NO_DB"); sys.exit(1)',
+      'bak = p + ".stbpanel.bak"',
+      'if not os.path.exists(bak): shutil.copy2(p, bak)',
+      `username = ${JSON.stringify(username)}`,
+      `pw_hash = hashlib.md5(${JSON.stringify(password)}.encode("utf-8")).hexdigest()`,
+      `role = ${JSON.stringify(role)}`,
+      `email = ${JSON.stringify(email)}`,
+      `nickname = ${JSON.stringify(nickname)}`,
+      `desc = ${JSON.stringify(description)}`,
+      'now = datetime.datetime.utcnow().strftime("%Y-%m-%d %H:%M:%S.%f+00:00")',
+      'con = sqlite3.connect(p)',
+      'cur = con.cursor()',
+      'exists = cur.execute("SELECT 1 FROM o_users WHERE lower(username)=lower(?)", (username,)).fetchone()',
+      'if exists:',
+      '  con.close(); print("ERROR:DUPLICATE"); sys.exit(1)',
+      'cur.execute("INSERT INTO o_users (username, password, role, email, nickname, avatar, description, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)", (username, pw_hash, role, email, nickname, "", desc, now, now))',
+      'con.commit(); con.close()',
+      'print("OK:CREATED")',
+    ].join('\n');
+    const cmd = [
+      buildCasaOsUserPyScript(py),
+      'if systemctl is-active --quiet casaos-user-service 2>/dev/null; then systemctl restart casaos-user-service 2>/dev/null || true; fi',
+    ].join('\n');
+    const out = await sshPool.exec(deviceId, cmd, 25000);
+    if (out.stdout.includes('ERROR:NO_DB')) {
+      res.status(400).json({ error: 'Database user CasaOS (/var/lib/casaos/db/user.db) tidak ditemukan.' });
+      return;
+    }
+    if (out.stdout.includes('ERROR:DUPLICATE')) {
+      res.status(400).json({ error: `Username "${username}" sudah terdaftar di CasaOS.` });
+      return;
+    }
+    if (out.code !== 0) {
+      res.status(400).json({ error: out.stderr || out.stdout || 'Gagal menambah user CasaOS.' });
+      return;
+    }
+    res.json({ ok: true, output: `User CasaOS "${username}" (${role}) berhasil ditambahkan.` });
+  } catch (err) {
+    res.status(502).json({
+      error: err instanceof Error ? err.message : 'Gagal menambah user CasaOS',
+    });
+  }
+});
+
+router.put('/:id/plugins/casaos/users/:userId', async (req, res) => {
+  const deviceId = req.params.id;
+  const userId = Number(req.params.userId);
+  if (!Number.isInteger(userId) || userId <= 0) {
+    res.status(400).json({ error: 'ID user CasaOS tidak valid.' });
+    return;
+  }
+
+  const username = req.body?.username !== undefined ? String(req.body.username).trim() : undefined;
+  const password = req.body?.password !== undefined ? String(req.body.password) : '';
+  const role = req.body?.role !== undefined ? (String(req.body.role).trim() === 'user' ? 'user' : 'admin') : undefined;
+  const email = req.body?.email !== undefined ? String(req.body.email).trim().slice(0, 120) : undefined;
+  const nickname = req.body?.nickname !== undefined ? String(req.body.nickname).trim().slice(0, 64) : undefined;
+  const description = req.body?.description !== undefined ? String(req.body.description).trim().slice(0, 200) : undefined;
+
+  if (username !== undefined && !/^[a-zA-Z0-9._-]{2,32}$/.test(username)) {
+    res.status(400).json({ error: 'Username harus 2-32 karakter (huruf, angka, ., _, -).' });
+    return;
+  }
+  if (password && password.length < 5) {
+    res.status(400).json({ error: 'Password baru minimal 5 karakter.' });
+    return;
+  }
+
+  try {
+    const py = [
+      'import datetime, hashlib, os, shutil, sqlite3, sys',
+      `p = ${JSON.stringify(CASAOS_USER_DB)}`,
+      'if not os.path.exists(p):',
+      '  print("ERROR:NO_DB"); sys.exit(1)',
+      'bak = p + ".stbpanel.bak"',
+      'if not os.path.exists(bak): shutil.copy2(p, bak)',
+      `uid = ${userId}`,
+      'con = sqlite3.connect(p)',
+      'cur = con.cursor()',
+      'row = cur.execute("SELECT id, username FROM o_users WHERE id=?", (uid,)).fetchone()',
+      'if not row:',
+      '  con.close(); print("ERROR:NOT_FOUND"); sys.exit(1)',
+      'sets, params = [], []',
+      ...(username !== undefined
+        ? [
+            `dup = cur.execute("SELECT 1 FROM o_users WHERE lower(username)=lower(?) AND id<>?", (${JSON.stringify(username)}, uid)).fetchone()`,
+            'if dup:',
+            '  con.close(); print("ERROR:DUPLICATE"); sys.exit(1)',
+            `sets.append("username=?"); params.append(${JSON.stringify(username)})`,
+          ]
+        : []),
+      ...(password
+        ? [
+            `pw_hash = hashlib.md5(${JSON.stringify(password)}.encode("utf-8")).hexdigest()`,
+            'sets.append("password=?"); params.append(pw_hash)',
+          ]
+        : []),
+      ...(role !== undefined ? [`sets.append("role=?"); params.append(${JSON.stringify(role)})`] : []),
+      ...(email !== undefined ? [`sets.append("email=?"); params.append(${JSON.stringify(email)})`] : []),
+      ...(nickname !== undefined ? [`sets.append("nickname=?"); params.append(${JSON.stringify(nickname)})`] : []),
+      ...(description !== undefined ? [`sets.append("description=?"); params.append(${JSON.stringify(description)})`] : []),
+      'now = datetime.datetime.utcnow().strftime("%Y-%m-%d %H:%M:%S.%f+00:00")',
+      'sets.append("updated_at=?"); params.append(now)',
+      'params.append(uid)',
+      'cur.execute("UPDATE o_users SET " + ", ".join(sets) + " WHERE id=?", params)',
+      'con.commit(); con.close()',
+      'print("OK:UPDATED")',
+    ].join('\n');
+    const cmd = [
+      buildCasaOsUserPyScript(py),
+      'if systemctl is-active --quiet casaos-user-service 2>/dev/null; then systemctl restart casaos-user-service 2>/dev/null || true; fi',
+    ].join('\n');
+    const out = await sshPool.exec(deviceId, cmd, 25000);
+    if (out.stdout.includes('ERROR:NOT_FOUND')) {
+      res.status(404).json({ error: 'User CasaOS tidak ditemukan.' });
+      return;
+    }
+    if (out.stdout.includes('ERROR:DUPLICATE')) {
+      res.status(400).json({ error: `Username "${username}" sudah dipakai user lain.` });
+      return;
+    }
+    if (out.code !== 0) {
+      res.status(400).json({ error: out.stderr || out.stdout || 'Gagal memperbarui user CasaOS.' });
+      return;
+    }
+    res.json({
+      ok: true,
+      output: password
+        ? 'Profil & password user CasaOS berhasil diperbarui (casaos-user-service di-restart).'
+        : 'Profil user CasaOS berhasil diperbarui.',
+    });
+  } catch (err) {
+    res.status(502).json({
+      error: err instanceof Error ? err.message : 'Gagal memperbarui user CasaOS',
+    });
+  }
+});
+
+router.delete('/:id/plugins/casaos/users/:userId', async (req, res) => {
+  const deviceId = req.params.id;
+  const userId = Number(req.params.userId);
+  if (!Number.isInteger(userId) || userId <= 0) {
+    res.status(400).json({ error: 'ID user CasaOS tidak valid.' });
+    return;
+  }
+  try {
+    const py = [
+      'import os, shutil, sqlite3, sys',
+      `p = ${JSON.stringify(CASAOS_USER_DB)}`,
+      'if not os.path.exists(p):',
+      '  print("ERROR:NO_DB"); sys.exit(1)',
+      'bak = p + ".stbpanel.bak"',
+      'if not os.path.exists(bak): shutil.copy2(p, bak)',
+      'con = sqlite3.connect(p)',
+      'cur = con.cursor()',
+      `cur.execute("DELETE FROM o_users WHERE id=?", (${userId},))`,
+      'deleted = cur.rowcount',
+      'con.commit(); con.close()',
+      'print(f"OK:DELETED={deleted}")',
+    ].join('\n');
+    const cmd = [
+      buildCasaOsUserPyScript(py),
+      'if systemctl is-active --quiet casaos-user-service 2>/dev/null; then systemctl restart casaos-user-service 2>/dev/null || true; fi',
+    ].join('\n');
+    const out = await sshPool.exec(deviceId, cmd, 25000);
+    if (out.code !== 0) {
+      res.status(400).json({ error: out.stderr || out.stdout || 'Gagal menghapus user CasaOS.' });
+      return;
+    }
+    res.json({ ok: true, output: 'User CasaOS dihapus.' });
+  } catch (err) {
+    res.status(502).json({
+      error: err instanceof Error ? err.message : 'Gagal menghapus user CasaOS',
+    });
+  }
+});
+
+router.post('/:id/plugins/casaos/users/reset', async (req, res) => {
+  const deviceId = req.params.id;
+  const confirmText = String(req.body?.confirmText || '').trim();
+  if (confirmText !== 'RESET') {
+    res.status(400).json({ error: 'Ketik RESET untuk konfirmasi reset akun CasaOS.' });
+    return;
+  }
+  try {
+    const py = [
+      'import os, shutil, sqlite3, sys',
+      `p = ${JSON.stringify(CASAOS_USER_DB)}`,
+      'if not os.path.exists(p):',
+      '  print("ERROR:NO_DB"); sys.exit(1)',
+      'bak = p + ".stbpanel.bak"',
+      'shutil.copy2(p, bak)',
+      'con = sqlite3.connect(p)',
+      'cur = con.cursor()',
+      'cur.execute("DELETE FROM o_users")',
+      'con.commit(); con.close()',
+      'print("OK:RESET")',
+    ].join('\n');
+    const cmd = [
+      buildCasaOsUserPyScript(py),
+      'if systemctl is-active --quiet casaos-user-service 2>/dev/null; then systemctl restart casaos-user-service 2>/dev/null || true; fi',
+    ].join('\n');
+    const out = await sshPool.exec(deviceId, cmd, 25000);
+    if (out.code !== 0) {
+      res.status(400).json({ error: out.stderr || out.stdout || 'Gagal mereset akun CasaOS.' });
+      return;
+    }
+    res.json({
+      ok: true,
+      output: 'Semua user CasaOS direset (backup disimpan di user.db.stbpanel.bak). Buka URL CasaOS untuk membuat akun admin baru.',
+    });
+  } catch (err) {
+    res.status(502).json({
+      error: err instanceof Error ? err.message : 'Gagal mereset akun CasaOS',
+    });
+  }
+});
+
 // 6) Install plugin (independent)
 router.post('/:id/plugins/:pluginId/install', async (req, res) => {
   const { id: deviceId, pluginId } = req.params;

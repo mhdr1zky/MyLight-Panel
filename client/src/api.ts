@@ -26,6 +26,7 @@ import type {
   OpenPortItem,
   PanelSettingsResponse,
   CasaOsConfig,
+  CasaOsUserItem,
   DockerConfig,
   PluginHostPreflight,
   PluginItem,
@@ -989,6 +990,51 @@ export const api = {
   getTunnelStatus: (id: string) =>
     request<TunnelHelperStatus>(
       `/api/devices/${encodeURIComponent(id)}/plugins/tunnel-helper/status`
+    ),
+  listCasaOsUsers: (id: string) =>
+    request<{ dbExists: boolean; users: CasaOsUserItem[] }>(
+      `/api/devices/${encodeURIComponent(id)}/plugins/casaos/users`
+    ),
+  createCasaOsUser: (
+    id: string,
+    payload: {
+      username: string;
+      password: string;
+      role?: string;
+      email?: string;
+      nickname?: string;
+      description?: string;
+    }
+  ) =>
+    request<{ ok: true; output: string }>(
+      `/api/devices/${encodeURIComponent(id)}/plugins/casaos/users`,
+      { method: 'POST', body: JSON.stringify(payload) }
+    ),
+  updateCasaOsUser: (
+    id: string,
+    userId: number,
+    payload: {
+      username?: string;
+      password?: string;
+      role?: string;
+      email?: string;
+      nickname?: string;
+      description?: string;
+    }
+  ) =>
+    request<{ ok: true; output: string }>(
+      `/api/devices/${encodeURIComponent(id)}/plugins/casaos/users/${userId}`,
+      { method: 'PUT', body: JSON.stringify(payload) }
+    ),
+  deleteCasaOsUser: (id: string, userId: number) =>
+    request<{ ok: true; output: string }>(
+      `/api/devices/${encodeURIComponent(id)}/plugins/casaos/users/${userId}`,
+      { method: 'DELETE' }
+    ),
+  resetCasaOsUsers: (id: string, confirmText: string) =>
+    request<{ ok: true; output: string }>(
+      `/api/devices/${encodeURIComponent(id)}/plugins/casaos/users/reset`,
+      { method: 'POST', body: JSON.stringify({ confirmText }) }
     ),
   runTailscaleTunnel: (
     id: string,

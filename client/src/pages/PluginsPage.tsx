@@ -5,6 +5,7 @@ import {
   CheckCircle2,
   Container,
   Download,
+  ExternalLink,
   Globe,
   HardDrive,
   Lock,
@@ -15,6 +16,7 @@ import {
   RefreshCw,
   Settings,
   Trash2,
+  Users,
   Wifi,
   X,
 } from 'lucide-react';
@@ -25,6 +27,7 @@ import type {
   BluetoothLiveProbe,
   CasaOsConfig,
   CasaOsLiveProbe,
+  CasaOsUserItem,
   DockerConfig,
   DockerLiveProbe,
   PluginHostPreflight,
@@ -42,6 +45,7 @@ import type {
 
 interface PluginsPageProps {
   deviceId: string;
+  deviceHost?: string;
   onNotify: (type: 'success' | 'error', msg: string) => void;
   initialOpenPluginId?: string | null;
   onConsumeInitialOpen?: () => void;
@@ -129,10 +133,17 @@ function isAaPanelLive(live: PluginItem['live']): live is AaPanelLiveProbe {
 
 export function PluginsPage({
   deviceId,
+  deviceHost,
   onNotify,
   initialOpenPluginId,
   onConsumeInitialOpen,
 }: PluginsPageProps) {
+  const effectiveHost =
+    deviceHost && deviceHost !== '127.0.0.1' && deviceHost !== 'localhost'
+      ? deviceHost
+      : typeof window !== 'undefined'
+        ? window.location.hostname
+        : 'localhost';
   const [plugins, setPlugins] = useState<PluginItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [filter, setFilter] = useState<FilterTab>('all');
@@ -200,6 +211,20 @@ export function PluginsPage({
   const [tunnelStatus, setTunnelStatus] = useState<TunnelHelperStatus | null>(null);
   const [tunnelPort, setTunnelPort] = useState(80);
   const [tunnelBusy, setTunnelBusy] = useState(false);
+
+  // CasaOS User Manager modal state
+  const [casaUsersOpen, setCasaUsersOpen] = useState(false);
+  const [casaUsersLoading, setCasaUsersLoading] = useState(false);
+  const [casaUsersBusy, setCasaUsersBusy] = useState(false);
+  const [casaUsers, setCasaUsers] = useState<CasaOsUserItem[]>([]);
+  const [casaEditId, setCasaEditId] = useState<number | null>(null);
+  const [casaFormUsername, setCasaFormUsername] = useState('');
+  const [casaFormPassword, setCasaFormPassword] = useState('');
+  const [casaFormRole, setCasaFormRole] = useState<'admin' | 'user'>('admin');
+  const [casaFormNickname, setCasaFormNickname] = useState('');
+  const [casaFormEmail, setCasaFormEmail] = useState('');
+  const [casaFormDesc, setCasaFormDesc] = useState('');
+  const [casaResetConfirm, setCasaResetConfirm] = useState('');
 
   const loadPlugins = useCallback(async () => {
     setLoading(true);
@@ -646,6 +671,127 @@ export function PluginsPage({
     }
   };
 
+  const loadCasaOsUsers = useCallback(async () => {
+    setCasaUsersLoading(true);
+    try {
+      const res = await api.listCasaOsUsers(deviceId);
+      setCasaUsers(res.users);
+    } catch (err) {
+      onNotify('error', err instanceof Error ? err.message : 'Gagal membaca daftar user CasaOS');
+    } finally {
+      setCasaUsersLoading(false);
+    }
+  }, [deviceId, onNotify]);
+
+  const resetCasaUserForm = () => {
+    setCasaEditId(null);
+    setCasaFormUsername('');
+    setCasaFormPassword('');
+    setCasaFormRole('admin');
+    setCasaFormNickname('');
+    setCasaFormEmail('');
+    setCasaFormDesc('');
+  };
+
+  const openCasaUsersModal = () => {
+    resetCasaUserForm();
+    setCasaResetConfirm('');
+    setCasaUsersOpen(true);
+    void loadCasaOsUsers();
+  };
+
+  const startEditCasaUser = (u: CasaOsUserItem) => {
+    setCasaEditId(u.id);
+    setCasaFormUsername(u.username);
+    setCasaFormPassword('');
+    setCasaFormRole(u.role === 'user' ? 'user' : 'admin');
+    setCasaFormNickname(u.nickname || '');
+    setCasaFormEmail(u.email || '');
+    setCasaFormDesc(u.description || '');
+  };
+
+  const handleSaveCasaUser = async () => {
+    if (!casaFormUsername.trim()) {
+      onNotify('error', 'Username CasaOS wajib diisi');
+      return;
+    }
+    if (casaEditId === null && casaFormPassword.length < 5) {
+      onNotify('error', 'Password user baru minimal 5 karakter');
+      return;
+    }
+    if (casaEditId !== null && casaFormPassword && casaFormPassword.length < 5) {
+      onNotify('error', 'Password baru minimal 5 karakter');
+      return;
+    }
+    setCasaUsersBusy(true);
+    try {
+      if (casaEditId === null) {
+        const res = await api.createCasaOsUser(deviceId, {
+          username: casaFormUsername.trim(),
+          password: casaFormPassword,
+          role: casaFormRole,
+          nickname: casaFormNickname.trim() || undefined,
+          email: casaFormEmail.trim() || undefined,
+          description: casaFormDesc.trim() || undefined,
+        });
+        onNotify('success', `User CasaOS "${casaFormUsername.trim()}" ditambahkan`);
+        setLastLog({ title: 'Log Tambah User CasaOS', output: res.output });
+      } else {
+        const res = await api.updateCasaOsUser(deviceId, casaEditId, {
+          username: casaFormUsername.trim(),
+          password: casaFormPassword || undefined,
+          role: casaFormRole,
+          nickname: casaFormNickname.trim(),
+          email: casaFormEmail.trim(),
+          description: casaFormDesc.trim(),
+        });
+        onNotify('success', `User CasaOS "${casaFormUsername.trim()}" diperbarui`);
+        setLastLog({ title: 'Log Edit User CasaOS', output: res.output });
+      }
+      resetCasaUserForm();
+      await loadCasaOsUsers();
+    } catch (err) {
+      onNotify('error', err instanceof Error ? err.message : 'Gagal menyimpan user CasaOS');
+    } finally {
+      setCasaUsersBusy(false);
+    }
+  };
+
+  const handleDeleteCasaUser = async (u: CasaOsUserItem) => {
+    setCasaUsersBusy(true);
+    try {
+      const res = await api.deleteCasaOsUser(deviceId, u.id);
+      onNotify('success', `User CasaOS "${u.username}" dihapus`);
+      setLastLog({ title: `Log Hapus User CasaOS (${u.username})`, output: res.output });
+      if (casaEditId === u.id) resetCasaUserForm();
+      await loadCasaOsUsers();
+    } catch (err) {
+      onNotify('error', err instanceof Error ? err.message : 'Gagal menghapus user CasaOS');
+    } finally {
+      setCasaUsersBusy(false);
+    }
+  };
+
+  const handleResetCasaUsers = async () => {
+    if (casaResetConfirm !== 'RESET') {
+      onNotify('error', 'Ketik RESET untuk konfirmasi reset akun CasaOS');
+      return;
+    }
+    setCasaUsersBusy(true);
+    try {
+      const res = await api.resetCasaOsUsers(deviceId, 'RESET');
+      onNotify('success', 'Semua user CasaOS direset — buka URL CasaOS untuk buat akun baru');
+      setLastLog({ title: 'Log Reset Akun CasaOS', output: res.output });
+      setCasaResetConfirm('');
+      resetCasaUserForm();
+      await loadCasaOsUsers();
+    } catch (err) {
+      onNotify('error', err instanceof Error ? err.message : 'Gagal mereset akun CasaOS');
+    } finally {
+      setCasaUsersBusy(false);
+    }
+  };
+
   const loadTunnelStatus = useCallback(async () => {
     setTunnelLoading(true);
     try {
@@ -832,6 +978,21 @@ export function PluginsPage({
                         </span>
                       )}
                     </div>
+                    {casaLive.running && (() => {
+                      const port = casaCfg?.casaosPort || casaLive.casaosPort || 81;
+                      const url = `http://${effectiveHost}:${port}`;
+                      return (
+                        <a
+                          href={url}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1.5 rounded-lg border border-cyan-500/35 bg-cyan-500/10 px-2.5 py-1 text-[11px] font-medium text-cyan-200 transition hover:bg-cyan-500/20"
+                        >
+                          <ExternalLink className="h-3 w-3 shrink-0" />
+                          <span>Buka CasaOS: {url}</span>
+                        </a>
+                      );
+                    })()}
                     {casaLive.warnings.length > 0 && (
                       <div className="space-y-1 rounded-xl border border-amber-500/30 bg-amber-500/10 p-2.5 text-[11px] text-amber-200">
                         {casaLive.warnings.map((w, i) => (
@@ -1065,6 +1226,16 @@ export function PluginsPage({
                       >
                         <Globe className="h-3.5 w-3.5" />
                         Kelola aaPanel
+                      </button>
+                    )}
+                    {plugin.id === 'casaos' && casaLive?.casaosInstalled && (
+                      <button
+                        onClick={openCasaUsersModal}
+                        disabled={busyId !== null}
+                        className="inline-flex items-center gap-1.5 rounded-lg border border-cyan-500/40 bg-cyan-500/10 px-3 py-1.5 text-xs font-semibold text-cyan-200 transition hover:bg-cyan-500/20 disabled:opacity-60"
+                      >
+                        <Users className="h-3.5 w-3.5" />
+                        Kelola User
                       </button>
                     )}
                     {(plugin.id === 'casaos' || plugin.id === 'docker') && (
@@ -2207,6 +2378,201 @@ export function PluginsPage({
                 {savingConfig && <RefreshCw className="h-3.5 w-3.5 animate-spin" />}
                 Simpan
               </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* CasaOS User Manager Modal */}
+      {casaUsersOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm">
+          <div className="flex max-h-[88vh] w-full max-w-xl flex-col rounded-2xl border border-slate-700 bg-[#0f172a] p-5 shadow-2xl">
+            <div className="flex items-center justify-between border-b border-slate-800 pb-3">
+              <div className="flex items-center gap-2">
+                <Users className="h-4 w-4 text-cyan-400" />
+                <h3 className="text-sm font-bold text-slate-100">Kelola User CasaOS</h3>
+              </div>
+              <div className="flex items-center gap-1.5">
+                <button
+                  onClick={() => void loadCasaOsUsers()}
+                  disabled={casaUsersLoading || casaUsersBusy}
+                  className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1 text-[11px] font-medium text-slate-200 hover:bg-slate-800 disabled:opacity-60"
+                >
+                  <RefreshCw className={`h-3 w-3 ${casaUsersLoading ? 'animate-spin' : ''}`} />
+                  Refresh
+                </button>
+                <button
+                  onClick={() => setCasaUsersOpen(false)}
+                  className="rounded p-1 text-slate-400 hover:bg-slate-800 hover:text-slate-100"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+            </div>
+
+            <div className="mt-3 flex-1 space-y-4 overflow-y-auto pr-1 text-xs">
+              {/* List of users */}
+              <div>
+                <div className="mb-2 font-semibold text-slate-300">Daftar Akun CasaOS</div>
+                {casaUsersLoading && casaUsers.length === 0 ? (
+                  <div className="flex items-center justify-center gap-2 py-6 text-slate-400">
+                    <RefreshCw className="h-4 w-4 animate-spin text-cyan-400" />
+                    Membaca user.db CasaOS...
+                  </div>
+                ) : casaUsers.length === 0 ? (
+                  <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 p-3 text-center text-amber-200">
+                    Belum ada akun di CasaOS. Tambahkan di form bawah atau buka URL CasaOS untuk setup awal.
+                  </div>
+                ) : (
+                  <div className="space-y-1.5">
+                    {casaUsers.map((u) => (
+                      <div
+                        key={u.id}
+                        className={`flex flex-wrap items-center justify-between gap-2 rounded-xl border px-3 py-2 ${
+                          casaEditId === u.id
+                            ? 'border-cyan-500/50 bg-cyan-500/10'
+                            : 'border-slate-800 bg-slate-900/70'
+                        }`}
+                      >
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-2">
+                            <span className="font-semibold text-slate-100">{u.username}</span>
+                            <span className="rounded bg-slate-800 px-1.5 py-0.5 text-[9px] font-semibold uppercase text-cyan-300">
+                              {u.role || 'admin'}
+                            </span>
+                            {u.nickname && (
+                              <span className="text-[10px] text-slate-400">({u.nickname})</span>
+                            )}
+                          </div>
+                          <div className="mt-0.5 flex flex-wrap gap-2 text-[10px] text-slate-400">
+                            <span>ID #{u.id}</span>
+                            {u.email && <span>· {u.email}</span>}
+                            {u.description && <span>· {u.description}</span>}
+                          </div>
+                        </div>
+                        <div className="flex items-center gap-1.5">
+                          <button
+                            onClick={() => startEditCasaUser(u)}
+                            disabled={casaUsersBusy}
+                            className="rounded-lg border border-cyan-500/30 bg-cyan-500/10 px-2.5 py-1 text-[10px] font-semibold text-cyan-200 hover:bg-cyan-500/20 disabled:opacity-60"
+                          >
+                            Edit / Ganti PW
+                          </button>
+                          <button
+                            onClick={() => void handleDeleteCasaUser(u)}
+                            disabled={casaUsersBusy}
+                            className="rounded-lg border border-rose-500/40 bg-rose-500/10 px-2 py-1 text-[10px] font-semibold text-rose-200 hover:bg-rose-500/20 disabled:opacity-60"
+                          >
+                            Hapus
+                          </button>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              {/* Add / Edit form */}
+              <div className="space-y-2.5 rounded-xl border border-slate-800 bg-slate-950/70 p-3.5">
+                <div className="flex items-center justify-between">
+                  <div className="font-semibold text-slate-100">
+                    {casaEditId === null ? 'Tambah User CasaOS Baru' : `Edit User #${casaEditId}`}
+                  </div>
+                  {casaEditId !== null && (
+                    <button
+                      onClick={resetCasaUserForm}
+                      className="text-[10px] text-slate-400 hover:text-slate-200"
+                    >
+                      Batal Edit
+                    </button>
+                  )}
+                </div>
+                <div className="grid gap-2 sm:grid-cols-2">
+                  <input
+                    type="text"
+                    value={casaFormUsername}
+                    onChange={(e) => setCasaFormUsername(e.target.value)}
+                    placeholder="Username (min. 2 karakter)"
+                    className="rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs text-slate-100 outline-none focus:border-cyan-500"
+                  />
+                  <input
+                    type="password"
+                    value={casaFormPassword}
+                    onChange={(e) => setCasaFormPassword(e.target.value)}
+                    placeholder={
+                      casaEditId === null
+                        ? 'Password (min. 5 karakter)'
+                        : 'Password baru (kosongkan jika tidak ganti)'
+                    }
+                    className="rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs text-slate-100 outline-none focus:border-cyan-500"
+                  />
+                  <select
+                    value={casaFormRole}
+                    onChange={(e) => setCasaFormRole(e.target.value === 'user' ? 'user' : 'admin')}
+                    className="rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs text-slate-100 outline-none focus:border-cyan-500"
+                  >
+                    <option value="admin">Role: admin</option>
+                    <option value="user">Role: user</option>
+                  </select>
+                  <input
+                    type="text"
+                    value={casaFormNickname}
+                    onChange={(e) => setCasaFormNickname(e.target.value)}
+                    placeholder="Nickname (opsional)"
+                    className="rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs text-slate-100 outline-none focus:border-cyan-500"
+                  />
+                  <input
+                    type="email"
+                    value={casaFormEmail}
+                    onChange={(e) => setCasaFormEmail(e.target.value)}
+                    placeholder="Email (opsional)"
+                    className="rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs text-slate-100 outline-none focus:border-cyan-500"
+                  />
+                  <input
+                    type="text"
+                    value={casaFormDesc}
+                    onChange={(e) => setCasaFormDesc(e.target.value)}
+                    placeholder="Keterangan (opsional)"
+                    className="rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs text-slate-100 outline-none focus:border-cyan-500"
+                  />
+                </div>
+                <div className="flex justify-end">
+                  <button
+                    onClick={() => void handleSaveCasaUser()}
+                    disabled={casaUsersBusy}
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-cyan-600 px-3.5 py-1.5 text-[11px] font-semibold text-white hover:bg-cyan-500 disabled:opacity-60"
+                  >
+                    {casaUsersBusy && <RefreshCw className="h-3 w-3 animate-spin" />}
+                    {casaEditId === null ? 'Tambah User' : 'Simpan Perubahan'}
+                  </button>
+                </div>
+              </div>
+
+              {/* Reset accounts */}
+              <div className="space-y-2 rounded-xl border border-rose-500/30 bg-rose-500/5 p-3">
+                <div className="font-semibold text-rose-200">
+                  Reset Semua Akun CasaOS (Lupa Password)
+                </div>
+                <p className="text-[11px] text-slate-400">
+                  Menghapus semua akun di <code className="font-mono text-slate-300">user.db</code> (backup disimpan di <code className="font-mono text-slate-300">user.db.stbpanel.bak</code>) sehingga CasaOS kembali ke layar buat akun admin baru.
+                </p>
+                <div className="flex flex-wrap items-center gap-2">
+                  <input
+                    type="text"
+                    value={casaResetConfirm}
+                    onChange={(e) => setCasaResetConfirm(e.target.value)}
+                    placeholder="Ketik RESET"
+                    className="w-36 rounded-lg border border-rose-500/40 bg-slate-900 px-2.5 py-1 text-xs text-slate-100 outline-none focus:border-rose-400"
+                  />
+                  <button
+                    onClick={() => void handleResetCasaUsers()}
+                    disabled={casaUsersBusy || casaResetConfirm !== 'RESET'}
+                    className="rounded-lg bg-rose-600 px-3 py-1 text-[11px] font-semibold text-white hover:bg-rose-500 disabled:opacity-50"
+                  >
+                    Reset Akun CasaOS
+                  </button>
+                </div>
+              </div>
             </div>
           </div>
         </div>
