@@ -196,9 +196,9 @@ async function probeHost(deviceId: string) {
   const aapanelWwwrootCount = Number(host.aapanelWwwrootCount) || 0;
 
   const casaosWarnings: string[] = [];
-  if (casaosPort === 80 && nginxInstalled) {
+  if (casaosPort === 80 && nginxState === 'active') {
     casaosWarnings.push(
-      'Port CasaOS masih :80 sementara Nginx terpasang. Ubah port CasaOS ke :81 agar keduanya bisa aktif bersamaan tanpa bentrok.'
+      'Port CasaOS :80 bentrok karena Nginx (Web Stack) sedang aktif. Matikan Web Stack atau ubah port CasaOS ke :81.'
     );
   }
 
