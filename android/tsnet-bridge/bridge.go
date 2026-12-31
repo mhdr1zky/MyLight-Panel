@@ -64,6 +64,23 @@ var (
 	hookRegistered  sync.Once
 )
 
+func fallbackInterfaces() ([]netmon.Interface, error) {
+	ifaces, err := net.Interfaces()
+	if err != nil {
+		return nil, err
+	}
+	out := make([]netmon.Interface, 0, len(ifaces))
+	for i := range ifaces {
+		ifc := ifaces[i]
+		addrs, _ := ifc.Addrs()
+		out = append(out, netmon.Interface{
+			Interface: &ifc,
+			AltAddrs:  addrs,
+		})
+	}
+	return out, nil
+}
+
 // SetInterfaceProvider registers an Android network interface getter for netmon.
 func SetInterfaceProvider(p InterfaceProvider) {
 	ifaceProviderMu.Lock()
@@ -76,15 +93,15 @@ func SetInterfaceProvider(p InterfaceProvider) {
 			prov := ifaceProvider
 			ifaceProviderMu.RUnlock()
 			if prov == nil {
-				return netmon.DefaultInterfaceGetter()
+				return fallbackInterfaces()
 			}
 			raw := strings.TrimSpace(prov.GetInterfacesJSON())
 			if raw == "" {
-				return netmon.DefaultInterfaceGetter()
+				return fallbackInterfaces()
 			}
 			var items []jsonInterface
 			if err := json.Unmarshal([]byte(raw), &items); err != nil {
-				return netmon.DefaultInterfaceGetter()
+				return fallbackInterfaces()
 			}
 			out := make([]netmon.Interface, 0, len(items))
 			for _, it := range items {
@@ -126,7 +143,7 @@ func SetInterfaceProvider(p InterfaceProvider) {
 				out = append(out, ni)
 			}
 			if len(out) == 0 {
-				return netmon.DefaultInterfaceGetter()
+				return fallbackInterfaces()
 			}
 			return out, nil
 		})
