@@ -43,6 +43,8 @@ import type {
   WebRootCandidate,
   WebStackConfig,
   WifiNetworkItem,
+  WifiNmcliConfig,
+  WifiStatusResponse,
 } from './types';
 
 declare global {
@@ -889,11 +891,48 @@ export const api = {
   updatePluginConfig: (
     id: string,
     pluginId: string,
-    payload: Partial<WebStackConfig> | Partial<CasaOsConfig> | Partial<DockerConfig>
+    payload:
+      | Partial<WebStackConfig>
+      | Partial<CasaOsConfig>
+      | Partial<DockerConfig>
+      | Partial<WifiNmcliConfig>
   ) =>
     request<{ ok: true; output: string }>(
       `/api/devices/${encodeURIComponent(id)}/plugins/${encodeURIComponent(pluginId)}/config`,
       { method: 'PUT', body: JSON.stringify(payload) }
+    ),
+  getWifiStatus: (id: string) =>
+    request<WifiStatusResponse>(
+      `/api/devices/${encodeURIComponent(id)}/plugins/wifi-nmcli/status`
+    ),
+  optimizeWifiStb: (id: string) =>
+    request<{ ok: true; output: string }>(
+      `/api/devices/${encodeURIComponent(id)}/plugins/wifi-nmcli/optimize`,
+      { method: 'POST' }
+    ),
+  setWifiAutoConnect: (
+    id: string,
+    payload: {
+      uuid?: string;
+      name?: string;
+      autoconnect: boolean;
+      priority?: number;
+      routeMetric?: number;
+    }
+  ) =>
+    request<{ ok: true; output: string }>(
+      `/api/devices/${encodeURIComponent(id)}/plugins/wifi-nmcli/autoconnect`,
+      { method: 'PUT', body: JSON.stringify(payload) }
+    ),
+  setWifiRadio: (id: string, enabled: boolean) =>
+    request<{ ok: true; enabled: boolean; output: string }>(
+      `/api/devices/${encodeURIComponent(id)}/plugins/wifi-nmcli/radio`,
+      { method: 'POST', body: JSON.stringify({ enabled }) }
+    ),
+  deleteWifiProfile: (id: string, uuid: string) =>
+    request<{ ok: true; output: string }>(
+      `/api/devices/${encodeURIComponent(id)}/plugins/wifi-nmcli/profiles/${encodeURIComponent(uuid)}`,
+      { method: 'DELETE' }
     ),
   scanWifiNetworks: (id: string) =>
     request<{ networks: WifiNetworkItem[] }>(
@@ -901,7 +940,13 @@ export const api = {
     ),
   connectWifiNetwork: (
     id: string,
-    payload: { ssid: string; password?: string; iface?: string }
+    payload: {
+      ssid: string;
+      password?: string;
+      iface?: string;
+      autoconnect?: boolean;
+      routeMetric?: number;
+    }
   ) =>
     request<{ ok: true; output: string }>(
       `/api/devices/${encodeURIComponent(id)}/plugins/wifi-nmcli/connect`,

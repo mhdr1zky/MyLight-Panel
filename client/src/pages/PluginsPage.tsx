@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import {
   AlertTriangle,
+  Bluetooth,
   CheckCircle2,
   Container,
   Download,
@@ -21,6 +22,7 @@ import { api, formatBytes } from '../api';
 import { AaPanelPluginModal } from '../components/AaPanelPluginModal';
 import type {
   AaPanelLiveProbe,
+  BluetoothLiveProbe,
   CasaOsConfig,
   CasaOsLiveProbe,
   DockerConfig,
@@ -34,6 +36,8 @@ import type {
   WebStackLiveProbe,
   WifiLiveProbe,
   WifiNetworkItem,
+  WifiProfileItem,
+  WifiStatusResponse,
 } from '../types';
 
 interface PluginsPageProps {
@@ -113,6 +117,10 @@ function isWifiLive(live: PluginItem['live']): live is WifiLiveProbe {
   return Boolean(live && 'nmcliInstalled' in live);
 }
 
+function isBluetoothLive(live: PluginItem['live']): live is BluetoothLiveProbe {
+  return Boolean(live && 'btHardware' in live);
+}
+
 function isAaPanelLive(live: PluginItem['live']): live is AaPanelLiveProbe {
   return Boolean(live && 'aapanelDetected' in live);
 }
@@ -154,10 +162,13 @@ export function PluginsPage({ deviceId, onNotify }: PluginsPageProps) {
   // WiFi Manager modal state
   const [wifiOpen, setWifiOpen] = useState(false);
   const [wifiScanning, setWifiScanning] = useState(false);
+  const [wifiStatusLoading, setWifiStatusLoading] = useState(false);
+  const [wifiStatus, setWifiStatus] = useState<WifiStatusResponse | null>(null);
   const [wifiNetworks, setWifiNetworks] = useState<WifiNetworkItem[]>([]);
   const [wifiError, setWifiError] = useState<string | null>(null);
   const [wifiSelected, setWifiSelected] = useState<WifiNetworkItem | null>(null);
   const [wifiPassword, setWifiPassword] = useState('');
+  const [wifiAutoConnectNew, setWifiAutoConnectNew] = useState(true);
   const [wifiBusy, setWifiBusy] = useState(false);
 
   // Samba / NAS Share modal state
@@ -202,7 +213,7 @@ export function PluginsPage({ deviceId, onNotify }: PluginsPageProps) {
     setInstallTarget(plugin);
     setPreflightLoading(true);
     setPreflight(null);
-    setStartNow(true);
+    setStartNow(plugin.id !== 'bluetooth');
     try {
       const pf = await api.getPluginPreflight(deviceId, plugin.id);
       setPreflight(pf);
@@ -344,6 +355,18 @@ export function PluginsPage({ deviceId, onNotify }: PluginsPageProps) {
     }
   };
 
+  const loadWifiStatus = useCallback(async () => {
+    setWifiStatusLoading(true);
+    try {
+      const st = await api.getWifiStatus(deviceId);
+      setWifiStatus(st);
+    } catch (err) {
+      setWifiError(err instanceof Error ? err.message : 'Gagal membaca status perangkat keras WiFi');
+    } finally {
+      setWifiStatusLoading(false);
+    }
+  }, [deviceId]);
+
   const scanWifi = useCallback(async () => {
     setWifiScanning(true);
     setWifiError(null);
@@ -361,7 +384,83 @@ export function PluginsPage({ deviceId, onNotify }: PluginsPageProps) {
     setWifiOpen(true);
     setWifiSelected(null);
     setWifiPassword('');
+    setWifiAutoConnectNew(true);
+    void loadWifiStatus();
     void scanWifi();
+  };
+
+  const handleOptimizeWifi = async () => {
+    setWifiBusy(true);
+    try {
+      const res = await api.optimizeWifiStb(deviceId);
+      onNotify('success', 'Optimasi otomatis WiFi STB selesai');
+      setLastLog({ title: 'Log Optimasi WiFi STB', output: res.output });
+      await loadWifiStatus();
+      await loadPlugins();
+    } catch (err) {
+      onNotify('error', err instanceof Error ? err.message : 'Gagal mengoptimasi WiFi STB');
+    } finally {
+      setWifiBusy(false);
+    }
+  };
+
+  const handleToggleWifiRadio = async (enabled: boolean) => {
+    setWifiBusy(true);
+    try {
+      const res = await api.setWifiRadio(deviceId, enabled);
+      onNotify('success', `Radio WiFi ${enabled ? 'diaktifkan' : 'dimatikan'}`);
+      setLastLog({ title: 'Log WiFi Radio', output: res.output });
+      await loadWifiStatus();
+      if (enabled) await scanWifi();
+      await loadPlugins();
+    } catch (err) {
+      onNotify('error', err instanceof Error ? err.message : 'Gagal mengubah status radio WiFi');
+    } finally {
+      setWifiBusy(false);
+    }
+  };
+
+  const handleToggleProfileAutoConnect = async (
+    profile: WifiProfileItem,
+    autoconnect: boolean,
+    routeMetric?: number
+  ) => {
+    setWifiBusy(true);
+    try {
+      const res = await api.setWifiAutoConnect(deviceId, {
+        uuid: profile.uuid,
+        name: profile.name,
+        autoconnect,
+        routeMetric,
+      });
+      onNotify(
+        'success',
+        routeMetric !== undefined
+          ? `Metric ${profile.name} diatur ke ${routeMetric} (LAN tetap prioritas)`
+          : `Auto-Connect "${profile.name}" diatur ke ${autoconnect ? 'ON' : 'OFF'}`
+      );
+      setLastLog({ title: `Log Auto-Connect (${profile.name})`, output: res.output });
+      await loadWifiStatus();
+    } catch (err) {
+      onNotify('error', err instanceof Error ? err.message : 'Gagal memperbarui auto-connect WiFi');
+    } finally {
+      setWifiBusy(false);
+    }
+  };
+
+  const handleDeleteWifiProfile = async (profile: WifiProfileItem) => {
+    setWifiBusy(true);
+    try {
+      const res = await api.deleteWifiProfile(deviceId, profile.uuid);
+      onNotify('success', `Profil WiFi "${profile.name}" dihapus`);
+      setLastLog({ title: `Log Hapus Profil WiFi (${profile.name})`, output: res.output });
+      await loadWifiStatus();
+      await loadPlugins();
+    } catch (err) {
+      onNotify('error', err instanceof Error ? err.message : 'Gagal menghapus profil WiFi');
+    } finally {
+      setWifiBusy(false);
+    }
   };
 
   const handleWifiConnect = async () => {
@@ -372,11 +471,17 @@ export function PluginsPage({ deviceId, onNotify }: PluginsPageProps) {
         ssid: wifiSelected.ssid,
         password: wifiPassword || undefined,
         iface: wifiSelected.device || undefined,
+        autoconnect: wifiAutoConnectNew,
+        routeMetric: wifiStatus?.config?.wifiRouteMetric ?? 600,
       });
-      onNotify('success', `Terhubung ke WiFi ${wifiSelected.ssid}`);
+      onNotify(
+        'success',
+        `Terhubung ke WiFi ${wifiSelected.ssid} (Auto-Connect: ${wifiAutoConnectNew ? 'ON' : 'OFF'})`
+      );
       setLastLog({ title: `Log WiFi Connect (${wifiSelected.ssid})`, output: res.output });
       setWifiSelected(null);
       setWifiPassword('');
+      await loadWifiStatus();
       await scanWifi();
       await loadPlugins();
     } catch (err) {
@@ -392,6 +497,7 @@ export function PluginsPage({ deviceId, onNotify }: PluginsPageProps) {
       const res = await api.disconnectWifiNetwork(deviceId, iface);
       onNotify('success', 'Koneksi WiFi diputus');
       setLastLog({ title: 'Log WiFi Disconnect', output: res.output });
+      await loadWifiStatus();
       await scanWifi();
       await loadPlugins();
     } catch (err) {
@@ -575,6 +681,7 @@ export function PluginsPage({ deviceId, onNotify }: PluginsPageProps) {
           const tunnelLive = plugin.id === 'tunnel-helper' && isTunnelLive(plugin.live) ? plugin.live : null;
           const sambaLive = plugin.id === 'samba-nas' && isSambaLive(plugin.live) ? plugin.live : null;
           const wifiLive = plugin.id === 'wifi-nmcli' && isWifiLive(plugin.live) ? plugin.live : null;
+          const btLive = plugin.id === 'bluetooth' && isBluetoothLive(plugin.live) ? plugin.live : null;
           const aapanelLive =
             plugin.id === 'aapanel-legacy' && isAaPanelLive(plugin.live) ? plugin.live : null;
           const casaCfg = plugin.id === 'casaos' ? (plugin.config as CasaOsConfig) : null;
@@ -591,6 +698,8 @@ export function PluginsPage({ deviceId, onNotify }: PluginsPageProps) {
               ? HardDrive
               : plugin.id === 'wifi-nmcli'
               ? Wifi
+              : plugin.id === 'bluetooth'
+              ? Bluetooth
               : Puzzle;
 
           return (
@@ -725,6 +834,22 @@ export function PluginsPage({ deviceId, onNotify }: PluginsPageProps) {
                     {wifiLive.nmcliInstalled ? (
                       <>
                         {servicePill('NetworkManager', wifiLive.services.networkManager)}
+                        {wifiLive.wifiRadio && wifiLive.wifiRadio !== 'unknown' && (
+                          <span
+                            className={`inline-flex items-center gap-1.5 rounded-lg border px-2 py-0.5 text-[10px] font-medium ${
+                              wifiLive.wifiRadio === 'enabled'
+                                ? 'border-cyan-500/30 bg-cyan-500/10 text-cyan-300'
+                                : 'border-slate-700/80 bg-slate-900/80 text-slate-400'
+                            }`}
+                          >
+                            <span
+                              className={`h-1.5 w-1.5 rounded-full ${
+                                wifiLive.wifiRadio === 'enabled' ? 'bg-cyan-400' : 'bg-slate-600'
+                              }`}
+                            />
+                            Radio: {wifiLive.wifiRadio === 'enabled' ? 'ON' : 'OFF'}
+                          </span>
+                        )}
                         {wifiLive.wifiSsid && (
                           <span className="rounded-lg border border-slate-700/80 bg-slate-900/80 px-2 py-0.5 text-[10px] font-medium text-emerald-300">
                             SSID: {wifiLive.wifiSsid}
@@ -733,6 +858,40 @@ export function PluginsPage({ deviceId, onNotify }: PluginsPageProps) {
                       </>
                     ) : (
                       <span className="text-[10px] text-slate-500">NetworkManager (nmcli) belum terpasang</span>
+                    )}
+                  </div>
+                )}
+
+                {/* Live status pills for Bluetooth Control */}
+                {btLive && (
+                  <div className="mt-3 flex flex-wrap items-center gap-1.5">
+                    {btLive.btHardware ? (
+                      <>
+                        <span
+                          className={`inline-flex items-center gap-1.5 rounded-lg border px-2 py-0.5 text-[10px] font-medium ${
+                            btLive.running
+                              ? 'border-cyan-500/30 bg-cyan-500/10 text-cyan-300'
+                              : 'border-slate-700/80 bg-slate-900/80 text-slate-400'
+                          }`}
+                        >
+                          <span
+                            className={`h-1.5 w-1.5 rounded-full ${
+                              btLive.running ? 'bg-cyan-400' : 'bg-slate-600'
+                            }`}
+                          />
+                          Radio: {btLive.running ? 'ON' : 'OFF'}
+                        </span>
+                        {btLive.btDevice && (
+                          <span className="rounded-lg border border-slate-700/80 bg-slate-900/80 px-2 py-0.5 text-[10px] font-mono text-slate-300">
+                            {btLive.btDevice}
+                          </span>
+                        )}
+                        <span className="rounded-lg border border-slate-700/80 bg-slate-900/80 px-2 py-0.5 text-[10px] text-slate-400">
+                          BlueZ: {btLive.bluezInstalled ? btLive.services.bluetooth : 'belum terpasang'}
+                        </span>
+                      </>
+                    ) : (
+                      <span className="text-[10px] text-slate-500">Hardware Bluetooth (hci*) tidak terdeteksi</span>
                     )}
                   </div>
                 )}
@@ -899,20 +1058,23 @@ export function PluginsPage({ deviceId, onNotify }: PluginsPageProps) {
       {/* WiFi Manager Modal */}
       {wifiOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm">
-          <div className="flex max-h-[85vh] w-full max-w-lg flex-col rounded-2xl border border-slate-700 bg-[#0f172a] p-5 shadow-2xl">
+          <div className="flex max-h-[88vh] w-full max-w-2xl flex-col rounded-2xl border border-slate-700 bg-[#0f172a] p-5 shadow-2xl">
             <div className="flex items-center justify-between border-b border-slate-800 pb-3">
               <div className="flex items-center gap-2">
                 <Wifi className="h-4 w-4 text-cyan-400" />
-                <h3 className="text-sm font-bold text-slate-100">WiFi Manager (nmcli)</h3>
+                <h3 className="text-sm font-bold text-slate-100">WiFi Manager &amp; Auto-Connect (nmcli)</h3>
               </div>
               <div className="flex items-center gap-1.5">
                 <button
-                  onClick={() => void scanWifi()}
-                  disabled={wifiScanning || wifiBusy}
+                  onClick={() => {
+                    void loadWifiStatus();
+                    void scanWifi();
+                  }}
+                  disabled={wifiScanning || wifiStatusLoading || wifiBusy}
                   className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1 text-[11px] font-medium text-slate-200 hover:bg-slate-800 disabled:opacity-60"
                 >
-                  <RefreshCw className={`h-3 w-3 ${wifiScanning ? 'animate-spin' : ''}`} />
-                  Scan
+                  <RefreshCw className={`h-3 w-3 ${wifiScanning || wifiStatusLoading ? 'animate-spin' : ''}`} />
+                  Refresh &amp; Scan
                 </button>
                 <button
                   onClick={() => setWifiOpen(false)}
@@ -923,88 +1085,312 @@ export function PluginsPage({ deviceId, onNotify }: PluginsPageProps) {
               </div>
             </div>
 
-            <div className="mt-3 flex items-start gap-2 rounded-xl border border-amber-500/30 bg-amber-500/10 p-2.5 text-[11px] text-amber-200">
-              <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-400" />
-              <span>
-                Jika STB terhubung ke SSH melalui WiFi, mengganti atau memutus jaringan dapat memutuskan sesi SSH sementara.
-              </span>
-            </div>
-
-            {wifiError && (
-              <div className="mt-3 rounded-xl border border-rose-500/30 bg-rose-500/10 p-3 text-xs text-rose-200">
-                {wifiError}
-              </div>
-            )}
-
-            <div className="mt-3 flex-1 space-y-1.5 overflow-y-auto pr-1">
-              {wifiScanning && wifiNetworks.length === 0 ? (
-                <div className="flex items-center justify-center gap-2 py-8 text-xs text-slate-400">
-                  <RefreshCw className="h-4 w-4 animate-spin text-cyan-400" />
-                  Memindai WiFi di sekitar STB...
-                </div>
-              ) : wifiNetworks.length === 0 ? (
-                <div className="py-8 text-center text-xs text-slate-500">
-                  Tidak ada jaringan WiFi yang terdeteksi. Pastikan interface WiFi tersedia dan NetworkManager aktif.
-                </div>
-              ) : (
-                wifiNetworks.map((net) => {
-                  const selected = wifiSelected?.ssid === net.ssid;
-                  const secured = net.security && net.security !== 'Open' && net.security !== '--';
-                  return (
-                    <div
-                      key={`${net.ssid}-${net.device}`}
-                      className={`flex items-center justify-between rounded-xl border px-3 py-2.5 text-xs transition ${
-                        net.active
-                          ? 'border-emerald-500/40 bg-emerald-500/10'
-                          : selected
-                          ? 'border-cyan-500/50 bg-cyan-500/10'
-                          : 'border-slate-800 bg-slate-900/70 hover:border-slate-700'
+            <div className="mt-3 flex-1 space-y-4 overflow-y-auto pr-1">
+              {/* Hardware & LAN Safety Status */}
+              {wifiStatus && (
+                <div className="space-y-2 rounded-xl border border-slate-800 bg-slate-950/70 p-3 text-[11px]">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {servicePill('NM', wifiStatus.nmActive)}
+                      <span
+                        className={`rounded-lg border px-2 py-0.5 text-[10px] font-medium ${
+                          wifiStatus.nmEnabled === 'enabled'
+                            ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-300'
+                            : 'border-amber-500/30 bg-amber-500/10 text-amber-300'
+                        }`}
+                      >
+                        Boot: {wifiStatus.nmEnabled}
+                      </span>
+                      <span
+                        className={`rounded-lg border px-2 py-0.5 text-[10px] font-medium ${
+                          wifiStatus.wifiRadio === 'enabled'
+                            ? 'border-cyan-500/30 bg-cyan-500/10 text-cyan-300'
+                            : 'border-slate-700 bg-slate-900 text-slate-400'
+                        }`}
+                      >
+                        Radio WiFi: {wifiStatus.wifiRadio === 'enabled' ? 'ON' : 'OFF'}
+                      </span>
+                    </div>
+                    <button
+                      onClick={() => void handleToggleWifiRadio(wifiStatus.wifiRadio !== 'enabled')}
+                      disabled={wifiBusy}
+                      className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-[10px] font-semibold transition disabled:opacity-60 ${
+                        wifiStatus.wifiRadio === 'enabled'
+                          ? 'border-amber-500/40 bg-amber-500/10 text-amber-200 hover:bg-amber-500/20'
+                          : 'border-emerald-500/40 bg-emerald-500/15 text-emerald-200 hover:bg-emerald-500/25'
                       }`}
                     >
-                      <div className="min-w-0">
-                        <div className="flex items-center gap-2">
-                          <span className="truncate font-semibold text-slate-100">{net.ssid}</span>
-                          {net.active && (
-                            <span className="rounded-full bg-emerald-500/20 px-1.5 py-0.5 text-[9px] font-bold text-emerald-300">
-                              Terhubung
+                      {wifiStatus.wifiRadio === 'enabled' ? (
+                        <>
+                          <PowerOff className="h-3 w-3" /> Matikan Radio WiFi
+                        </>
+                      ) : (
+                        <>
+                          <Power className="h-3 w-3" /> Nyalakan Radio WiFi
+                        </>
+                      )}
+                    </button>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2 text-[10px] text-slate-400">
+                    <span>
+                      LAN:{' '}
+                      <strong className="text-slate-200">
+                        {wifiStatus.ethernetDevices.length > 0
+                          ? wifiStatus.ethernetDevices.map((d) => `${d.device} (${d.state})`).join(', ')
+                          : 'tidak terdeteksi di nmcli'}
+                      </strong>
+                    </span>
+                    <span>·</span>
+                    <span>
+                      WiFi:{' '}
+                      <strong className="text-slate-200">
+                        {wifiStatus.wifiDevices.length > 0
+                          ? wifiStatus.wifiDevices.map((d) => `${d.device} (${d.state})`).join(', ')
+                          : 'tidak terdeteksi'}
+                      </strong>
+                    </span>
+                    {wifiStatus.wifiDriver && (
+                      <>
+                        <span>·</span>
+                        <span>
+                          Driver: <strong className="font-mono text-slate-200">{wifiStatus.wifiDriver}</strong>
+                        </span>
+                      </>
+                    )}
+                    <span>·</span>
+                    <span>
+                      Powersave:{' '}
+                      <strong className={wifiStatus.powersaveDisabled ? 'text-emerald-300' : 'text-amber-300'}>
+                        {wifiStatus.powersaveDisabled ? 'OFF (stabil)' : 'default'}
+                      </strong>
+                    </span>
+                    {wifiStatus.netplanRenderer && (
+                      <>
+                        <span>·</span>
+                        <span>
+                          Netplan: <strong className="text-slate-200">{wifiStatus.netplanRenderer}</strong>
+                        </span>
+                      </>
+                    )}
+                  </div>
+
+                  {(!wifiStatus.powersaveDisabled ||
+                    wifiStatus.nmEnabled !== 'enabled' ||
+                    wifiStatus.rfkillSoftBlocked ||
+                    (wifiStatus.ethernetDevices.length > 0 &&
+                      wifiStatus.profiles.some((p) => p.routeMetric === null || p.routeMetric < 200))) && (
+                    <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-500/30 bg-amber-500/10 px-2.5 py-2 text-[10px] text-amber-200">
+                      <span>
+                        STB ini belum sepenuhnya dioptimalkan untuk auto-connect WiFi stabil (powersave/boot/metric/rfkill).
+                      </span>
+                      <button
+                        onClick={() => void handleOptimizeWifi()}
+                        disabled={wifiBusy}
+                        className="shrink-0 rounded-lg bg-amber-600 px-2.5 py-1 text-[10px] font-semibold text-white hover:bg-amber-500 disabled:opacity-60"
+                      >
+                        Optimasi Otomatis STB
+                      </button>
+                    </div>
+                  )}
+
+                  {wifiStatus.ethernetDevices.length > 0 && (
+                    <div className="rounded-lg border border-cyan-500/20 bg-cyan-500/5 px-2.5 py-1.5 text-[10px] text-cyan-200">
+                      Mode Aman LAN aktif: WiFi menggunakan <strong>route metric 600</strong> agar LAN tetap prioritas utama (failover otomatis ke WiFi jika kabel dicabut). Menonaktifkan plugin hanya mematikan radio WiFi, bukan NetworkManager.
+                    </div>
+                  )}
+
+                  {(wifiStatus.rfkillSoftBlocked || wifiStatus.rfkillHardBlocked) && (
+                    <div className="flex items-start gap-1.5 rounded-lg border border-amber-500/30 bg-amber-500/10 px-2.5 py-1.5 text-[10px] text-amber-200">
+                      <AlertTriangle className="mt-0.5 h-3 w-3 shrink-0 text-amber-400" />
+                      <span>
+                        WiFi terdeteksi diblokir rfkill ({wifiStatus.rfkillHardBlocked ? 'hard-blocked' : 'soft-blocked'}). Klik <strong>Nyalakan Radio WiFi</strong> untuk membuka blokir otomatis.
+                      </span>
+                    </div>
+                  )}
+
+                  {wifiStatus.conflicts.length > 0 && (
+                    <div className="space-y-1 rounded-lg border border-rose-500/30 bg-rose-500/10 px-2.5 py-1.5 text-[10px] text-rose-200">
+                      {wifiStatus.conflicts.map((c, idx) => (
+                        <div key={idx} className="flex items-start gap-1.5">
+                          <AlertTriangle className="mt-0.5 h-3 w-3 shrink-0 text-rose-400" />
+                          <span>Potensi konflik: {c}</span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              <div className="flex items-start gap-2 rounded-xl border border-amber-500/30 bg-amber-500/10 p-2.5 text-[11px] text-amber-200">
+                <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-400" />
+                <span>
+                  Jika STB terhubung ke SSH melalui WiFi, mengganti atau memutus jaringan dapat memutuskan sesi SSH sementara.
+                </span>
+              </div>
+
+              {wifiError && (
+                <div className="rounded-xl border border-rose-500/30 bg-rose-500/10 p-3 text-xs text-rose-200">
+                  {wifiError}
+                </div>
+              )}
+
+              {/* Saved WiFi Profiles (Auto-Connect on Boot) */}
+              {wifiStatus && (
+                <div className="space-y-2">
+                  <div className="text-[11px] font-semibold uppercase tracking-wide text-slate-400">
+                    Profil WiFi Tersimpan (Auto-Connect Saat Hidup)
+                  </div>
+                  {wifiStatus.profiles.length === 0 ? (
+                    <div className="rounded-xl border border-slate-800 bg-slate-950/50 p-3 text-center text-xs text-slate-500">
+                      Belum ada profil WiFi tersimpan di NetworkManager.
+                    </div>
+                  ) : (
+                    <div className="space-y-1.5">
+                      {wifiStatus.profiles.map((p) => {
+                        const needsSafeMetric =
+                          wifiStatus.ethernetDevices.length > 0 &&
+                          (p.routeMetric === null || p.routeMetric < 200);
+                        return (
+                          <div
+                            key={p.uuid}
+                            className={`flex flex-wrap items-center justify-between gap-2 rounded-xl border px-3 py-2 text-xs ${
+                              p.active
+                                ? 'border-emerald-500/40 bg-emerald-500/10'
+                                : 'border-slate-800 bg-slate-900/70'
+                            }`}
+                          >
+                            <div className="min-w-0">
+                              <div className="flex items-center gap-2">
+                                <span className="truncate font-semibold text-slate-100">
+                                  {p.ssid || p.name}
+                                </span>
+                                {p.active && (
+                                  <span className="rounded-full bg-emerald-500/20 px-1.5 py-0.5 text-[9px] font-bold text-emerald-300">
+                                    Aktif
+                                  </span>
+                                )}
+                              </div>
+                              <div className="mt-0.5 flex flex-wrap items-center gap-2 text-[10px] text-slate-400">
+                                <span>Metric: {p.routeMetric === null || p.routeMetric === -1 ? 'default' : p.routeMetric}</span>
+                                <span>Prioritas: {p.priority}</span>
+                                {p.device && <span>{p.device}</span>}
+                              </div>
+                            </div>
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              {needsSafeMetric && (
+                                <button
+                                  onClick={() => void handleToggleProfileAutoConnect(p, p.autoconnect, 600)}
+                                  disabled={wifiBusy}
+                                  title="Set ipv4.route-metric 600 agar LAN tetap jadi prioritas utama"
+                                  className="rounded-lg border border-cyan-500/30 bg-cyan-500/10 px-2 py-1 text-[10px] font-semibold text-cyan-200 hover:bg-cyan-500/20 disabled:opacity-60"
+                                >
+                                  Set Metric 600
+                                </button>
+                              )}
+                              <button
+                                onClick={() => void handleToggleProfileAutoConnect(p, !p.autoconnect)}
+                                disabled={wifiBusy}
+                                className={`rounded-lg border px-2.5 py-1 text-[10px] font-semibold transition disabled:opacity-60 ${
+                                  p.autoconnect
+                                    ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-200 hover:bg-emerald-500/25'
+                                    : 'border-slate-700 bg-slate-800 text-slate-300 hover:bg-slate-700'
+                                }`}
+                              >
+                                Auto-Connect: {p.autoconnect ? 'ON' : 'OFF'}
+                              </button>
+                              <button
+                                onClick={() => void handleDeleteWifiProfile(p)}
+                                disabled={wifiBusy}
+                                title="Hapus profil WiFi"
+                                className="rounded-lg border border-rose-500/30 bg-rose-500/10 p-1 text-rose-300 hover:bg-rose-500/20 disabled:opacity-60"
+                              >
+                                <Trash2 className="h-3.5 w-3.5" />
+                              </button>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* Nearby WiFi Scan List */}
+              <div className="space-y-1.5">
+                <div className="text-[11px] font-semibold uppercase tracking-wide text-slate-400">
+                  Jaringan WiFi Sekitar
+                </div>
+                {wifiScanning && wifiNetworks.length === 0 ? (
+                  <div className="flex items-center justify-center gap-2 py-6 text-xs text-slate-400">
+                    <RefreshCw className="h-4 w-4 animate-spin text-cyan-400" />
+                    Memindai WiFi di sekitar STB...
+                  </div>
+                ) : wifiNetworks.length === 0 ? (
+                  <div className="py-6 text-center text-xs text-slate-500">
+                    Tidak ada jaringan WiFi yang terdeteksi. Pastikan radio WiFi ON dan interface tersedia.
+                  </div>
+                ) : (
+                  wifiNetworks.map((net) => {
+                    const selected = wifiSelected?.ssid === net.ssid;
+                    const secured = net.security && net.security !== 'Open' && net.security !== '--';
+                    return (
+                      <div
+                        key={`${net.ssid}-${net.device}`}
+                        className={`flex items-center justify-between rounded-xl border px-3 py-2.5 text-xs transition ${
+                          net.active
+                            ? 'border-emerald-500/40 bg-emerald-500/10'
+                            : selected
+                            ? 'border-cyan-500/50 bg-cyan-500/10'
+                            : 'border-slate-800 bg-slate-900/70 hover:border-slate-700'
+                        }`}
+                      >
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-2">
+                            <span className="truncate font-semibold text-slate-100">{net.ssid}</span>
+                            {net.active && (
+                              <span className="rounded-full bg-emerald-500/20 px-1.5 py-0.5 text-[9px] font-bold text-emerald-300">
+                                Terhubung
+                              </span>
+                            )}
+                          </div>
+                          <div className="mt-0.5 flex items-center gap-2 text-[10px] text-slate-400">
+                            <span>Sinyal: {net.signal}%</span>
+                            <span className="inline-flex items-center gap-0.5">
+                              {secured && <Lock className="h-2.5 w-2.5" />}
+                              {net.security || 'Open'}
                             </span>
+                            {net.device && <span>{net.device}</span>}
+                          </div>
+                        </div>
+                        <div className="ml-2 shrink-0">
+                          {net.active ? (
+                            <button
+                              onClick={() => void handleWifiDisconnect(net.device || undefined)}
+                              disabled={wifiBusy}
+                              className="rounded-lg border border-rose-500/40 bg-rose-500/10 px-2.5 py-1 text-[11px] font-semibold text-rose-200 hover:bg-rose-500/20 disabled:opacity-60"
+                            >
+                              Putus
+                            </button>
+                          ) : (
+                            <button
+                              onClick={() => {
+                                setWifiSelected(net);
+                                setWifiPassword('');
+                                setWifiAutoConnectNew(true);
+                              }}
+                              disabled={wifiBusy}
+                              className="rounded-lg bg-cyan-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-cyan-500 disabled:opacity-60"
+                            >
+                              Pilih
+                            </button>
                           )}
                         </div>
-                        <div className="mt-0.5 flex items-center gap-2 text-[10px] text-slate-400">
-                          <span>Sinyal: {net.signal}%</span>
-                          <span className="inline-flex items-center gap-0.5">
-                            {secured && <Lock className="h-2.5 w-2.5" />}
-                            {net.security || 'Open'}
-                          </span>
-                          {net.device && <span>{net.device}</span>}
-                        </div>
                       </div>
-                      <div className="ml-2 shrink-0">
-                        {net.active ? (
-                          <button
-                            onClick={() => void handleWifiDisconnect(net.device || undefined)}
-                            disabled={wifiBusy}
-                            className="rounded-lg border border-rose-500/40 bg-rose-500/10 px-2.5 py-1 text-[11px] font-semibold text-rose-200 hover:bg-rose-500/20 disabled:opacity-60"
-                          >
-                            Putus
-                          </button>
-                        ) : (
-                          <button
-                            onClick={() => {
-                              setWifiSelected(net);
-                              setWifiPassword('');
-                            }}
-                            disabled={wifiBusy}
-                            className="rounded-lg bg-cyan-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-cyan-500 disabled:opacity-60"
-                          >
-                            Pilih
-                          </button>
-                        )}
-                      </div>
-                    </div>
-                  );
-                })
-              )}
+                    );
+                  })
+                )}
+              </div>
             </div>
 
             {wifiSelected && (
@@ -1021,6 +1407,14 @@ export function PluginsPage({ deviceId, onNotify }: PluginsPageProps) {
                     className="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs text-slate-100 outline-none focus:border-cyan-500"
                   />
                 )}
+                <label className="flex cursor-pointer items-center gap-2 text-[11px] text-slate-300">
+                  <input
+                    type="checkbox"
+                    checked={wifiAutoConnectNew}
+                    onChange={(e) => setWifiAutoConnectNew(e.target.checked)}
+                  />
+                  Auto-Connect otomatis saat STB hidup (metric 600, LAN tetap prioritas)
+                </label>
                 <div className="flex justify-end gap-2">
                   <button
                     onClick={() => setWifiSelected(null)}
@@ -1375,6 +1769,11 @@ export function PluginsPage({ deviceId, onNotify }: PluginsPageProps) {
                       <div>nmcli: <strong className={preflight.nmcliInstalled ? 'text-emerald-300' : 'text-amber-300'}>{preflight.nmcliInstalled ? 'Terpasang' : 'Belum ada'}</strong></div>
                       <div>Status: <strong className="text-slate-200">{preflight.services.networkManager}</strong></div>
                     </>
+                  ) : installTarget.id === 'bluetooth' ? (
+                    <>
+                      <div>Hardware: <strong className={preflight.btHardware ? 'text-emerald-300' : 'text-amber-300'}>{preflight.btHardware ? (preflight.btDevice || 'Terdeteksi') : 'Tidak ada'}</strong></div>
+                      <div>BlueZ: <strong className={preflight.bluezInstalled ? 'text-emerald-300' : 'text-slate-400'}>{preflight.bluezInstalled ? 'Terpasang' : 'Opsional'}</strong></div>
+                    </>
                   ) : installTarget.id === 'docker' ? (
                     <>
                       <div>Docker: <strong className={preflight.dockerInstalled ? 'text-emerald-300' : 'text-amber-300'}>{preflight.dockerInstalled ? 'Terpasang' : 'Belum ada'}</strong></div>
@@ -1516,7 +1915,11 @@ export function PluginsPage({ deviceId, onNotify }: PluginsPageProps) {
               Nonaktifkan {disableTarget.name}?
             </h3>
             <p className="mt-2 text-xs text-slate-400">
-              Service milik plugin ini akan dihentikan tanpa memengaruhi plugin lainnya maupun menghapus konfigurasi.
+              {disableTarget.id === 'wifi-nmcli'
+                ? 'Hanya radio WiFi yang akan dimatikan. Service NetworkManager tetap dibiarkan aktif agar koneksi LAN & SSH tidak terputus.'
+                : disableTarget.id === 'bluetooth'
+                ? 'Radio Bluetooth akan diblokir (rfkill block) dan service bluetooth dihentikan serta tidak diaktifkan saat boot agar hemat daya & RAM.'
+                : 'Service milik plugin ini akan dihentikan tanpa memengaruhi plugin lainnya maupun menghapus konfigurasi.'}
             </p>
             <label className="mt-4 flex cursor-pointer items-center gap-2 rounded-xl border border-slate-800 bg-slate-900/70 p-3 text-xs text-slate-200">
               <input

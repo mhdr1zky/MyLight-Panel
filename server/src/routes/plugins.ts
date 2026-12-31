@@ -6,9 +6,11 @@ import {
   sanitizeCasaOsConfig,
   sanitizeDockerConfig,
   sanitizeWebStackConfig,
+  sanitizeWifiNmcliConfig,
   type CasaOsConfig,
   type DockerConfig,
   type WebStackConfig,
+  type WifiNmcliConfig,
 } from '../store/pluginStore';
 import { assertValidMountPoint, shellQuote } from '../utils/sanitize';
 
@@ -81,7 +83,14 @@ async function probeHost(deviceId: string) {
     'echo "nmbdActive=$(svc_state nmbd)"',
     'echo "nmcliInstalled=$( command -v nmcli >/dev/null 2>&1 && echo 1 || echo 0 )"',
     'echo "nmActive=$(svc_state NetworkManager)"',
+    'echo "wifiRadio=$( command -v nmcli >/dev/null 2>&1 && timeout 3 nmcli radio wifi 2>/dev/null | head -n 1 || echo unknown )"',
     'echo "wifiSsid=$( command -v nmcli >/dev/null 2>&1 && timeout 3 nmcli -t -f ACTIVE,SSID dev wifi 2>/dev/null | grep "^yes:" | head -n 1 | cut -d: -f2- || true )"',
+    'btDev=$(ls -1 /sys/class/bluetooth/ 2>/dev/null | head -n 1 || true)',
+    'echo "btDevice=$btDev"',
+    'echo "btHardware=$( [ -n "$btDev" ] && echo 1 || echo 0 )"',
+    'echo "bluezInstalled=$( (command -v bluetoothctl >/dev/null 2>&1 || [ -f /lib/systemd/system/bluetooth.service ] || [ -f /etc/systemd/system/bluetooth.service ]) && echo 1 || echo 0 )"',
+    'echo "btActive=$(svc_state bluetooth)"',
+    'if command -v rfkill >/dev/null 2>&1 && [ -n "$btDev" ]; then echo "btBlocked=$(rfkill list bluetooth 2>/dev/null | grep -qi "Soft blocked: yes" && echo 1 || echo 0)"; else echo "btBlocked=0"; fi',
     'echo "casaosPort=$( grep -E "^port[[:space:]]*=" /etc/casaos/gateway.ini 2>/dev/null | head -n 1 | cut -d= -f2 | tr -d " \\t\\r\\n" )"',
     'echo "aapanelDetected=$( ( [ -x /www/server/nginx/sbin/nginx ] || [ -d /www/server/panel/vhost/nginx ] || [ -d /www/wwwroot ] ) && echo 1 || echo 0 )"',
     'echo "aapanelVhostCount=$( ls -1 /www/server/panel/vhost/nginx/*.conf 2>/dev/null | wc -l )"',
@@ -174,7 +183,14 @@ async function probeHost(deviceId: string) {
   const tailscaleIp = (host.tailscaleIp || '').trim() || null;
   const sambaInstalled = parseBool(host.sambaInstalled);
   const nmcliInstalled = parseBool(host.nmcliInstalled);
+  const wifiRadio = (host.wifiRadio || 'unknown').trim().toLowerCase();
   const wifiSsid = (host.wifiSsid || '').trim() || null;
+  const btDevice = (host.btDevice || '').trim() || null;
+  const btHardware = parseBool(host.btHardware);
+  const bluezInstalled = parseBool(host.bluezInstalled);
+  const btActive = normalizeSvcState(host.btActive);
+  const btBlocked = parseBool(host.btBlocked);
+  const btRunning = btHardware && !btBlocked && (bluezInstalled ? btActive === 'active' : true);
   const aapanelDetected = parseBool(host.aapanelDetected);
   const aapanelVhostCount = Number(host.aapanelVhostCount) || 0;
   const aapanelWwwrootCount = Number(host.aapanelWwwrootCount) || 0;
@@ -215,7 +231,13 @@ async function probeHost(deviceId: string) {
     tailscaleIp,
     sambaInstalled,
     nmcliInstalled,
+    wifiRadio,
     wifiSsid,
+    btDevice,
+    btHardware,
+    bluezInstalled,
+    btBlocked,
+    btRunning,
     aapanelDetected,
     aapanelVhostCount,
     aapanelWwwrootCount,
@@ -237,13 +259,14 @@ async function probeHost(deviceId: string) {
       smbd: smbdState,
       nmbd: nmbdState,
       networkManager: nmState,
+      bluetooth: btActive,
     },
     webRunning: nginxState === 'active' || mariadbState === 'active' || phpFpmState === 'active',
     casaosRunning: casaosState === 'active',
     dockerRunning: dockerState === 'active',
     tunnelRunning: tailscaleState === 'active' || cloudflaredState === 'active',
     sambaRunning: smbdState === 'active' || nmbdState === 'active',
-    wifiRunning: nmState === 'active',
+    wifiRunning: nmState === 'active' && wifiRadio !== 'disabled',
     casaosWarnings,
     dockerWarnings,
   };
@@ -489,10 +512,45 @@ router.get('/:id/plugins', async (req, res) => {
         live: hostProbe
           ? {
               nmcliInstalled: hostProbe.nmcliInstalled,
+              wifiRadio: hostProbe.wifiRadio,
               wifiSsid: hostProbe.wifiSsid,
               running: hostProbe.wifiRunning,
               services: {
                 networkManager: hostProbe.services.networkManager,
+              },
+              warnings: [],
+            }
+          : null,
+        probeError,
+      };
+    }
+
+    if (def.id === 'bluetooth') {
+      const detectedInstalled = Boolean(hostProbe && (hostProbe.btHardware || hostProbe.bluezInstalled));
+      const installed = Boolean(saved?.installed) || detectedInstalled;
+      // Default mati: hanya dianggap aktif jika secara eksplisit diaktifkan & tidak diblokir rfkill
+      const enabled = installed
+        ? hostProbe
+          ? Boolean(saved ? saved.enabled && !hostProbe.btBlocked : hostProbe.services.bluetooth === 'active' && !hostProbe.btBlocked)
+          : Boolean(saved?.enabled)
+        : false;
+      return {
+        ...def,
+        installed,
+        enabled,
+        status: !installed ? 'not_installed' : enabled ? 'active' : 'disabled',
+        installedAt: saved?.installedAt || null,
+        updatedAt: saved?.updatedAt || null,
+        config: saved?.config || {},
+        live: hostProbe
+          ? {
+              btHardware: hostProbe.btHardware,
+              btDevice: hostProbe.btDevice,
+              bluezInstalled: hostProbe.bluezInstalled,
+              btBlocked: hostProbe.btBlocked,
+              running: enabled,
+              services: {
+                bluetooth: hostProbe.services.bluetooth,
               },
               warnings: [],
             }
@@ -602,6 +660,384 @@ router.get('/:id/plugins/:pluginId/preflight', async (req, res) => {
   }
 });
 
+function buildWifiOptimizeCommand(routeMetric: number): string {
+  const safeMetric = Number.isInteger(routeMetric) && routeMetric >= -1 && routeMetric <= 65535 ? routeMetric : 600;
+  return [
+    'if ! command -v nmcli >/dev/null 2>&1; then echo "ERROR:NO_NMCLI"; exit 1; fi',
+    'if [ "$(systemctl is-enabled NetworkManager 2>/dev/null | head -n 1 || echo unknown)" != "enabled" ]; then',
+    '  systemctl enable NetworkManager >/dev/null 2>&1 || true',
+    '  echo "FIX:NM_ENABLED"',
+    'else',
+    '  echo "OK:NM_ENABLED"',
+    'fi',
+    'if command -v rfkill >/dev/null 2>&1; then',
+    '  if rfkill list wifi 2>/dev/null | grep -qi "Soft blocked: yes"; then',
+    '    rfkill unblock wifi 2>/dev/null || true',
+    '    echo "FIX:RFKILL_UNBLOCKED"',
+    '  else',
+    '    echo "OK:RFKILL_CLEAR"',
+    '  fi',
+    'fi',
+    'nmcli radio wifi on >/dev/null 2>&1 || true',
+    'echo "OK:RADIO_ON"',
+    'if [ -d /etc/NetworkManager/conf.d ]; then',
+    '  if grep -rEq "^[[:space:]]*wifi\\.powersave[[:space:]]*=[[:space:]]*2([[:space:]]|$)" /etc/NetworkManager/conf.d/*.conf 2>/dev/null; then',
+    '    echo "OK:POWERSAVE_OFF"',
+    '  else',
+    '    cat > /etc/NetworkManager/conf.d/99-mylight-wifi-stability.conf <<\'EOF\'',
+    '[connection]',
+    'wifi.powersave = 2',
+    '',
+    '[device]',
+    'wifi.scan-rand-mac-address = no',
+    'EOF',
+    '    nmcli general reload conf >/dev/null 2>&1 || true',
+    '    echo "FIX:POWERSAVE_CONF_WRITTEN"',
+    '  fi',
+    'fi',
+    'HAS_ETH=$(nmcli -t -f TYPE,STATE dev status 2>/dev/null | grep -E "^ethernet:(connected|connecting|disconnected)" || true)',
+    'if [ -n "$HAS_ETH" ]; then',
+    '  nmcli -t -f UUID,TYPE con show 2>/dev/null | grep -E ":(802-11-wireless|wifi)$" | cut -d: -f1 | while IFS= read -r u; do',
+    '    [ -z "$u" ] && continue',
+    '    m=$(nmcli -g ipv4.route-metric con show uuid "$u" 2>/dev/null | head -n 1 || true)',
+    `    if [ -z "$m" ] || [ "$m" = "-1" ] || [ "$m" -lt 200 ] 2>/dev/null; then`,
+    `      nmcli con mod uuid "$u" ipv4.route-metric ${safeMetric} >/dev/null 2>&1 || true`,
+    `      echo "FIX:METRIC_${safeMetric}=$u"`,
+    '    fi',
+    '  done',
+    'fi',
+    'echo "OPTIMIZE_DONE"',
+  ].join('\n');
+}
+
+// 2b) WiFi Manager: hardware, radio, LAN-safety, conflicts & saved WiFi profiles
+router.get('/:id/plugins/wifi-nmcli/status', async (req, res) => {
+  const deviceId = req.params.id;
+  try {
+    const cmd = [
+      'echo "===META==="',
+      'echo "nmcliInstalled=$( command -v nmcli >/dev/null 2>&1 && echo 1 || echo 0 )"',
+      'echo "nmcliVersion=$( command -v nmcli >/dev/null 2>&1 && nmcli -v 2>/dev/null | head -n 1 || true )"',
+      'echo "nmActive=$( systemctl is-active NetworkManager 2>/dev/null | head -n 1 || echo inactive )"',
+      'echo "nmEnabled=$( systemctl is-enabled NetworkManager 2>/dev/null | head -n 1 || echo unknown )"',
+      'echo "wifiRadio=$( command -v nmcli >/dev/null 2>&1 && nmcli radio wifi 2>/dev/null | head -n 1 || echo unknown )"',
+      'wIface=$(command -v nmcli >/dev/null 2>&1 && nmcli -t -f DEVICE,TYPE dev status 2>/dev/null | awk -F: \'$2=="wifi"{print $1; exit}\' || true)',
+      'if [ -n "$wIface" ] && [ -e "/sys/class/net/$wIface/device/driver" ]; then',
+      '  echo "wifiDriver=$(basename "$(readlink -f "/sys/class/net/$wIface/device/driver")")"',
+      'else',
+      '  echo "wifiDriver="',
+      'fi',
+      'if [ -d /etc/NetworkManager/conf.d ] && grep -rEq "^[[:space:]]*wifi\\.powersave[[:space:]]*=[[:space:]]*2([[:space:]]|$)" /etc/NetworkManager/conf.d/*.conf 2>/dev/null; then',
+      '  echo "powersaveDisabled=1"',
+      'else',
+      '  echo "powersaveDisabled=0"',
+      'fi',
+      'npRend=$(ls /etc/netplan/*.yaml >/dev/null 2>&1 && grep -hE "^[[:space:]]*renderer:[[:space:]]*" /etc/netplan/*.yaml 2>/dev/null | head -n 1 | awk \'{print $2}\' || true)',
+      'echo "netplanRenderer=$npRend"',
+      'if command -v rfkill >/dev/null 2>&1; then',
+      '  rfOut=$(rfkill list wifi 2>/dev/null || true)',
+      '  echo "rfkillSoft=$( echo "$rfOut" | grep -qi "Soft blocked: yes" && echo 1 || echo 0 )"',
+      '  echo "rfkillHard=$( echo "$rfOut" | grep -qi "Hard blocked: yes" && echo 1 || echo 0 )"',
+      'else',
+      '  echo "rfkillSoft=0"',
+      '  echo "rfkillHard=0"',
+      'fi',
+      'echo "===DEVS==="',
+      'if command -v nmcli >/dev/null 2>&1; then nmcli -t -f DEVICE,TYPE,STATE,CONNECTION dev status 2>/dev/null || true; fi',
+      'echo "===ROUTES==="',
+      'ip route show default 2>/dev/null || true',
+      'echo "===CONFLICTS==="',
+      'if [ "$(systemctl is-active systemd-networkd 2>/dev/null || echo inactive)" = "active" ]; then echo "systemd-networkd aktif bersamaan dengan NetworkManager"; fi',
+      'if [ "$(systemctl is-active dhcpcd 2>/dev/null || echo inactive)" = "active" ]; then echo "dhcpcd aktif bersamaan dengan NetworkManager"; fi',
+      'if [ -f /etc/network/interfaces ] && grep -vE "^[[:space:]]*(#|$)" /etc/network/interfaces 2>/dev/null | grep -qiE "(^|[[:space:]])(wlan|wlx|wlp)"; then echo "Konfigurasi WiFi ditemukan di /etc/network/interfaces (ifupdown)"; fi',
+      'if ls /etc/network/interfaces.d/* >/dev/null 2>&1 && grep -vE "^[[:space:]]*(#|$)" /etc/network/interfaces.d/* 2>/dev/null | grep -qiE "(^|[[:space:]])(wlan|wlx|wlp)"; then echo "Konfigurasi WiFi ditemukan di /etc/network/interfaces.d/*"; fi',
+      'echo "===PROFILES==="',
+      'if command -v nmcli >/dev/null 2>&1; then',
+      '  nmcli -t -f NAME,UUID,TYPE,DEVICE,AUTOCONNECT,AUTOCONNECT-PRIORITY,STATE con show 2>/dev/null | while IFS= read -r line; do',
+      '    case "$line" in',
+      '      *:802-11-wireless:*|*:wifi:*)',
+      '        echo "LINE:$line"',
+      '        ;;',
+      '    esac',
+      '  done',
+      'fi',
+      'echo "===METRICS==="',
+      'if command -v nmcli >/dev/null 2>&1; then',
+      '  nmcli -t -f UUID,TYPE con show 2>/dev/null | grep -E ":(802-11-wireless|wifi)$" | cut -d: -f1 | while IFS= read -r u; do',
+      '    [ -z "$u" ] && continue',
+      '    m=$(nmcli -g ipv4.route-metric con show uuid "$u" 2>/dev/null | head -n 1 || true)',
+      '    s=$(nmcli -g 802-11-wireless.ssid con show uuid "$u" 2>/dev/null | head -n 1 || true)',
+      '    echo "$u|$m|$s"',
+      '  done',
+      'fi',
+    ].join('\n');
+
+    const out = await sshPool.exec(deviceId, cmd, 25000);
+    const meta = parseKeyValues(extractSection(out.stdout, 'META'));
+
+    const wifiDevices: Array<{ device: string; type: string; state: string; connection: string }> = [];
+    const ethernetDevices: Array<{ device: string; type: string; state: string; connection: string }> = [];
+
+    for (const rawLine of extractSection(out.stdout, 'DEVS').split(/\r?\n/)) {
+      const line = rawLine.trim();
+      if (!line) continue;
+      const parts = parseNmcliEscapedLine(line);
+      if (parts.length < 3) continue;
+      const info = {
+        device: parts[0] || '',
+        type: parts[1] || '',
+        state: parts[2] || '',
+        connection: parts[3] || '',
+      };
+      if (info.type === 'wifi') wifiDevices.push(info);
+      else if (info.type === 'ethernet') ethernetDevices.push(info);
+    }
+
+    const defaultRoutes = extractSection(out.stdout, 'ROUTES')
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter(Boolean);
+
+    const conflicts = extractSection(out.stdout, 'CONFLICTS')
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter(Boolean);
+
+    const metricMap = new Map<string, { routeMetric: number | null; ssid: string }>();
+    for (const rawLine of extractSection(out.stdout, 'METRICS').split(/\r?\n/)) {
+      const line = rawLine.trim();
+      if (!line) continue;
+      const [u, m, s] = line.split('|');
+      if (!u) continue;
+      const parsed = m !== undefined && m !== '' && !Number.isNaN(Number(m)) ? Number(m) : null;
+      metricMap.set(u.trim(), { routeMetric: parsed, ssid: (s || '').trim() });
+    }
+
+    const profiles: Array<{
+      name: string;
+      uuid: string;
+      ssid: string;
+      device: string;
+      autoconnect: boolean;
+      priority: number;
+      routeMetric: number | null;
+      state: string;
+      active: boolean;
+    }> = [];
+
+    for (const rawLine of extractSection(out.stdout, 'PROFILES').split(/\r?\n/)) {
+      const line = rawLine.trim();
+      if (!line.startsWith('LINE:')) continue;
+      const parts = parseNmcliEscapedLine(line.slice(5));
+      if (parts.length < 7) continue;
+      const [name, uuid, , device, autoconnectRaw, priorityRaw, state] = parts;
+      const extra = metricMap.get(uuid);
+      profiles.push({
+        name,
+        uuid,
+        ssid: extra?.ssid || name,
+        device: device || '',
+        autoconnect: autoconnectRaw.toLowerCase() === 'yes',
+        priority: Number(priorityRaw) || 0,
+        routeMetric: extra?.routeMetric ?? null,
+        state: state || '',
+        active: state.toLowerCase() === 'activated',
+      });
+    }
+
+    const saved = pluginStore.get(deviceId, 'wifi-nmcli');
+    const config = sanitizeWifiNmcliConfig((saved?.config as Partial<WifiNmcliConfig>) || {});
+
+    res.json({
+      nmcliInstalled: parseBool(meta.nmcliInstalled),
+      nmcliVersion: (meta.nmcliVersion || '').trim() || null,
+      nmActive: normalizeSvcState(meta.nmActive),
+      nmEnabled: (meta.nmEnabled || 'unknown').trim(),
+      wifiRadio: (meta.wifiRadio || 'unknown').trim(),
+      wifiDriver: (meta.wifiDriver || '').trim() || null,
+      powersaveDisabled: parseBool(meta.powersaveDisabled),
+      netplanRenderer: (meta.netplanRenderer || '').trim() || null,
+      rfkillSoftBlocked: parseBool(meta.rfkillSoft),
+      rfkillHardBlocked: parseBool(meta.rfkillHard),
+      wifiDevices,
+      ethernetDevices,
+      defaultRoutes,
+      conflicts,
+      profiles,
+      config,
+    });
+  } catch (err) {
+    res.status(502).json({
+      error: err instanceof Error ? err.message : 'Gagal membaca status WiFi STB',
+    });
+  }
+});
+
+// 2c) WiFi Manager: toggle auto-connect / priority / route-metric for a saved profile
+router.put('/:id/plugins/wifi-nmcli/autoconnect', async (req, res) => {
+  const deviceId = req.params.id;
+  const uuid = String(req.body?.uuid || '').trim();
+  const name = String(req.body?.name || '').trim();
+  const autoconnect = Boolean(req.body?.autoconnect);
+  const rawPriority = req.body?.priority;
+  const rawMetric = req.body?.routeMetric;
+
+  if (!uuid && !name) {
+    res.status(400).json({ error: 'UUID atau nama profil WiFi wajib diisi.' });
+    return;
+  }
+
+  const modArgs: string[] = [];
+  if (uuid) {
+    if (!/^[a-zA-Z0-9-]{8,64}$/.test(uuid)) {
+      res.status(400).json({ error: 'UUID profil WiFi tidak valid.' });
+      return;
+    }
+    modArgs.push('nmcli', 'con', 'mod', 'uuid', shellQuote(uuid));
+  } else {
+    modArgs.push('nmcli', 'con', 'mod', shellQuote(name));
+  }
+
+  modArgs.push('connection.autoconnect', autoconnect ? 'yes' : 'no');
+
+  if (rawPriority !== undefined && rawPriority !== null && rawPriority !== '') {
+    const priority = Number(rawPriority);
+    if (!Number.isInteger(priority) || priority < -999 || priority > 999) {
+      res.status(400).json({ error: 'Prioritas harus bilangan bulat -999 sampai 999.' });
+      return;
+    }
+    modArgs.push('connection.autoconnect-priority', String(priority));
+  }
+
+  if (rawMetric !== undefined && rawMetric !== null && rawMetric !== '') {
+    const metric = Number(rawMetric);
+    if (!Number.isInteger(metric) || metric < -1 || metric > 65535) {
+      res.status(400).json({ error: 'Route metric harus bilangan bulat -1 sampai 65535.' });
+      return;
+    }
+    modArgs.push('ipv4.route-metric', String(metric));
+  }
+
+  try {
+    const cmds = [`${modArgs.join(' ')} 2>&1`];
+    if (autoconnect) {
+      cmds.push('systemctl enable NetworkManager >/dev/null 2>&1 || true');
+    }
+    const out = await sshPool.exec(deviceId, cmds.join('\n'), 20000);
+    if (out.code !== 0) {
+      res.status(400).json({
+        error: out.stdout.trim() || out.stderr.trim() || 'Gagal memperbarui pengaturan auto-connect WiFi.',
+      });
+      return;
+    }
+    const label = name || uuid;
+    const notes = [`Auto-connect untuk "${label}" diatur ke ${autoconnect ? 'ON' : 'OFF'}.`];
+    if (rawMetric !== undefined && rawMetric !== null && rawMetric !== '') {
+      notes.push(`Route metric IPv4 diatur ke ${Number(rawMetric)} (berlaku pada reconnect/reboot berikutnya).`);
+    }
+    if (autoconnect) {
+      notes.push('Service NetworkManager dipastikan enabled saat boot.');
+    }
+    res.json({
+      ok: true,
+      output: out.stdout.trim() ? `${out.stdout.trim()}\n${notes.join(' ')}` : notes.join(' '),
+    });
+  } catch (err) {
+    res.status(502).json({
+      error: err instanceof Error ? err.message : 'Gagal memperbarui auto-connect WiFi',
+    });
+  }
+});
+
+// 2d) WiFi Manager: toggle WiFi radio ON/OFF without touching LAN/Ethernet
+router.post('/:id/plugins/wifi-nmcli/radio', async (req, res) => {
+  const deviceId = req.params.id;
+  const enabled = Boolean(req.body?.enabled);
+  try {
+    const cmd = enabled
+      ? 'if command -v rfkill >/dev/null 2>&1; then rfkill unblock wifi 2>/dev/null || true; fi\nnmcli radio wifi on 2>&1'
+      : 'nmcli radio wifi off 2>&1';
+    const out = await sshPool.exec(deviceId, cmd, 20000);
+    if (out.code !== 0) {
+      res.status(400).json({
+        error: out.stdout.trim() || out.stderr.trim() || 'Gagal mengubah status radio WiFi.',
+      });
+      return;
+    }
+    res.json({
+      ok: true,
+      enabled,
+      output: out.stdout.trim() || `Radio WiFi ${enabled ? 'diaktifkan' : 'dinonaktifkan'} (LAN tidak tersentuh).`,
+    });
+  } catch (err) {
+    res.status(502).json({
+      error: err instanceof Error ? err.message : 'Gagal mengubah status radio WiFi',
+    });
+  }
+});
+
+// 2e) WiFi Manager: delete a saved WiFi profile
+router.delete('/:id/plugins/wifi-nmcli/profiles/:uuid', async (req, res) => {
+  const deviceId = req.params.id;
+  const uuid = String(req.params.uuid || '').trim();
+  if (!/^[a-zA-Z0-9-]{8,64}$/.test(uuid)) {
+    res.status(400).json({ error: 'UUID profil WiFi tidak valid.' });
+    return;
+  }
+  try {
+    const out = await sshPool.exec(deviceId, `nmcli con delete uuid ${shellQuote(uuid)} 2>&1`, 20000);
+    if (out.code !== 0) {
+      res.status(400).json({
+        error: out.stdout.trim() || out.stderr.trim() || 'Gagal menghapus profil WiFi.',
+      });
+      return;
+    }
+    res.json({
+      ok: true,
+      output: out.stdout.trim() || 'Profil WiFi dihapus.',
+    });
+  } catch (err) {
+    res.status(502).json({
+      error: err instanceof Error ? err.message : 'Gagal menghapus profil WiFi',
+    });
+  }
+});
+
+// 2f) WiFi Manager: portable one-click optimize for any Armbian/Debian STB
+router.post('/:id/plugins/wifi-nmcli/optimize', async (req, res) => {
+  const deviceId = req.params.id;
+  try {
+    const saved = pluginStore.get(deviceId, 'wifi-nmcli');
+    const cfg = sanitizeWifiNmcliConfig((saved?.config as Partial<WifiNmcliConfig>) || {});
+    const out = await sshPool.exec(deviceId, buildWifiOptimizeCommand(cfg.wifiRouteMetric), 25000);
+    if (out.stdout.includes('ERROR:NO_NMCLI')) {
+      res.status(400).json({ error: 'NetworkManager (nmcli) belum terpasang di STB ini.' });
+      return;
+    }
+    const notes: string[] = [];
+    if (out.stdout.includes('FIX:NM_ENABLED')) notes.push('NetworkManager diaktifkan saat boot (systemctl enable).');
+    if (out.stdout.includes('FIX:RFKILL_UNBLOCKED')) notes.push('Blokir rfkill WiFi dibuka.');
+    if (out.stdout.includes('FIX:POWERSAVE_CONF_WRITTEN')) {
+      notes.push('Menulis /etc/NetworkManager/conf.d/99-mylight-wifi-stability.conf (wifi.powersave=2, rand-mac=no) & reload config NM.');
+    } else if (out.stdout.includes('OK:POWERSAVE_OFF')) {
+      notes.push('wifi.powersave=2 sudah aktif (bawaan sistem).');
+    }
+    const metricFixes = (out.stdout.match(/FIX:METRIC_\d+=/g) || []).length;
+    if (metricFixes > 0) {
+      notes.push(`Metric ${cfg.wifiRouteMetric} diterapkan ke ${metricFixes} profil WiFi agar LAN tetap prioritas utama.`);
+    }
+    if (notes.length === 0) notes.push('Konfigurasi WiFi STB sudah optimal.');
+    res.json({
+      ok: true,
+      output: notes.join('\n'),
+    });
+  } catch (err) {
+    res.status(502).json({
+      error: err instanceof Error ? err.message : 'Gagal menjalankan optimasi WiFi STB',
+    });
+  }
+});
+
 // 3) WiFi Manager: scan nearby networks via nmcli
 router.get('/:id/plugins/wifi-nmcli/scan', async (req, res) => {
   const deviceId = req.params.id;
@@ -671,9 +1107,21 @@ router.post('/:id/plugins/wifi-nmcli/connect', async (req, res) => {
   const ssid = String(req.body?.ssid || '').trim();
   const password = String(req.body?.password || '');
   const iface = String(req.body?.iface || '').trim();
+  const autoconnect = req.body?.autoconnect !== undefined ? Boolean(req.body.autoconnect) : true;
+  const rawMetric = req.body?.routeMetric;
+  const saved = pluginStore.get(deviceId, 'wifi-nmcli');
+  const savedCfg = sanitizeWifiNmcliConfig((saved?.config as Partial<WifiNmcliConfig>) || {});
+  const routeMetric =
+    rawMetric !== undefined && rawMetric !== null && rawMetric !== ''
+      ? Number(rawMetric)
+      : savedCfg.wifiRouteMetric;
 
   if (!ssid) {
     res.status(400).json({ error: 'SSID WiFi tidak boleh kosong.' });
+    return;
+  }
+  if (!Number.isInteger(routeMetric) || routeMetric < -1 || routeMetric > 65535) {
+    res.status(400).json({ error: 'Route metric tidak valid.' });
     return;
   }
 
@@ -685,7 +1133,23 @@ router.post('/:id/plugins/wifi-nmcli/connect', async (req, res) => {
     if (iface) {
       args.push('ifname', shellQuote(iface));
     }
-    const out = await sshPool.exec(deviceId, `${args.join(' ')} 2>&1`, 30000);
+    const postCmds = [
+      'if command -v rfkill >/dev/null 2>&1; then rfkill unblock wifi 2>/dev/null || true; fi',
+      'nmcli radio wifi on >/dev/null 2>&1 || true',
+      `${args.join(' ')} 2>&1`,
+      'RC=$?',
+      'if [ $RC -ne 0 ]; then exit $RC; fi',
+      'ACTIVE_UUID=$(nmcli -t -f UUID,TYPE,DEVICE con show --active 2>/dev/null | awk -F: \'$2=="802-11-wireless" || $2=="wifi"{print $1; exit}\')',
+      'if [ -n "$ACTIVE_UUID" ]; then',
+      `  nmcli con mod uuid "$ACTIVE_UUID" connection.autoconnect ${autoconnect ? 'yes' : 'no'} ipv4.route-metric ${routeMetric} 2>&1 || true`,
+      '  echo "PROFILE_UPDATED=$ACTIVE_UUID"',
+      'else',
+      `  nmcli con mod ${shellQuote(ssid)} connection.autoconnect ${autoconnect ? 'yes' : 'no'} ipv4.route-metric ${routeMetric} 2>/dev/null || true`,
+      'fi',
+      ...(autoconnect ? ['systemctl enable NetworkManager >/dev/null 2>&1 || true'] : []),
+      `echo "AUTOCONNECT=${autoconnect ? 'yes' : 'no'} METRIC=${routeMetric}"`,
+    ];
+    const out = await sshPool.exec(deviceId, postCmds.join('\n'), 35000);
     if (out.code !== 0) {
       res.status(400).json({
         error: out.stdout.trim() || out.stderr.trim() || `Gagal terhubung ke ${ssid}.`,
@@ -1265,11 +1729,17 @@ router.post('/:id/plugins/:pluginId/install', async (req, res) => {
       if (!probe.nmcliInstalled) {
         throw new Error('NetworkManager (nmcli) belum terpasang di STB.');
       }
-      const svcs = ['NetworkManager'];
+      const cfg = sanitizeWifiNmcliConfig({});
       if (startNow) {
-        const sRes = await sshPool.exec(deviceId, buildServiceCommand('start', svcs), 30000);
+        const sRes = await sshPool.exec(deviceId, buildServiceCommand('start', cfg.wifiServices), 30000);
         if (sRes.stdout.trim()) logs.push(sRes.stdout.trim());
-        logs.push('Service NetworkManager dijalankan.');
+        const optRes = await sshPool.exec(deviceId, buildWifiOptimizeCommand(cfg.wifiRouteMetric), 25000);
+        if (optRes.stdout.includes('FIX:NM_ENABLED')) logs.push('NetworkManager diaktifkan saat boot.');
+        if (optRes.stdout.includes('FIX:RFKILL_UNBLOCKED')) logs.push('Blokir rfkill WiFi dibuka.');
+        if (optRes.stdout.includes('FIX:POWERSAVE_CONF_WRITTEN')) {
+          logs.push('Konfigurasi stabilitas WiFi (/etc/NetworkManager/conf.d/99-mylight-wifi-stability.conf) diterapkan.');
+        }
+        logs.push(`Plugin siap dengan Auto-Connect default ON & metric ${cfg.wifiRouteMetric} (aman LAN).`);
       }
       const stored = pluginStore.upsert({
         deviceId,
@@ -1277,12 +1747,57 @@ router.post('/:id/plugins/:pluginId/install', async (req, res) => {
         installed: true,
         enabled: startNow,
         version: def.version,
-        config: { wifiServices: svcs },
+        config: cfg,
       });
       res.json({
         ok: true,
         plugin: stored,
         output: logs.join('\n') || 'Plugin WiFi Manager (nmcli) berhasil didaftarkan.',
+      });
+      return;
+    }
+
+    if (pluginId === 'bluetooth') {
+      if (!probe.btHardware && !probe.bluezInstalled) {
+        throw new Error('Perangkat keras Bluetooth (hci*) tidak terdeteksi di STB ini.');
+      }
+      const wantStart = Boolean(req.body?.startNow === true);
+      if (wantStart) {
+        const resOn = await sshPool.exec(
+          deviceId,
+          [
+            'if command -v rfkill >/dev/null 2>&1; then rfkill unblock bluetooth 2>/dev/null || true; fi',
+            'if [ -f /lib/systemd/system/bluetooth.service ] || [ -f /etc/systemd/system/bluetooth.service ]; then systemctl start bluetooth 2>/dev/null || true; echo "BT_STARTED"; fi',
+            'echo "BT_UNBLOCKED"',
+          ].join('\n'),
+          20000
+        );
+        if (resOn.stdout.includes('BT_UNBLOCKED')) logs.push('Radio Bluetooth diaktifkan (rfkill unblock).');
+        if (resOn.stdout.includes('BT_STARTED')) logs.push('Service bluetooth dijalankan (tetap disabled saat boot agar hemat RAM).');
+      } else {
+        const resOff = await sshPool.exec(
+          deviceId,
+          [
+            'if [ -f /lib/systemd/system/bluetooth.service ] || [ -f /etc/systemd/system/bluetooth.service ]; then systemctl stop bluetooth 2>/dev/null || true; systemctl disable bluetooth 2>/dev/null || true; fi',
+            'if command -v rfkill >/dev/null 2>&1; then rfkill block bluetooth 2>/dev/null || true; fi',
+            'echo "BT_OFF"',
+          ].join('\n'),
+          20000
+        );
+        if (resOff.stdout.includes('BT_OFF')) logs.push('Bluetooth dimatikan (default hemat daya & 0 beban RAM).');
+      }
+      const stored = pluginStore.upsert({
+        deviceId,
+        pluginId,
+        installed: true,
+        enabled: wantStart,
+        version: def.version,
+        config: { autoStartOnBoot: false },
+      });
+      res.json({
+        ok: true,
+        plugin: stored,
+        output: logs.join('\n') || 'Plugin Bluetooth Control berhasil didaftarkan (default OFF).',
       });
       return;
     }
@@ -1399,7 +1914,16 @@ async function ensureSavedPlugin(deviceId: string, pluginId: string, defaultEnab
       installed: true,
       enabled: defaultEnabled,
       version: def.version,
-      config: { wifiServices: ['NetworkManager'] },
+      config: sanitizeWifiNmcliConfig({}),
+    });
+  } else if (pluginId === 'bluetooth' && (probe.btHardware || probe.bluezInstalled)) {
+    saved = pluginStore.upsert({
+      deviceId,
+      pluginId,
+      installed: true,
+      enabled: false,
+      version: def.version,
+      config: { autoStartOnBoot: false },
     });
   } else if (pluginId === 'tunnel-helper' && (probe.tailscaleInstalled || probe.cloudflaredInstalled)) {
     const svcs: string[] = [];
@@ -1472,9 +1996,32 @@ router.post('/:id/plugins/:pluginId/enable', async (req, res) => {
       if (sRes.stdout.trim()) logs.push(sRes.stdout.trim());
       logs.push('Samba / NAS Share diaktifkan.');
     } else if (pluginId === 'wifi-nmcli') {
-      const sRes = await sshPool.exec(deviceId, buildServiceCommand('start', ['NetworkManager']), 30000);
+      const sRes = await sshPool.exec(
+        deviceId,
+        [
+          buildServiceCommand('start', ['NetworkManager']),
+          'if command -v rfkill >/dev/null 2>&1; then rfkill unblock wifi 2>/dev/null || true; fi',
+          'if command -v nmcli >/dev/null 2>&1; then nmcli radio wifi on 2>&1 || true; fi',
+        ].join('\n'),
+        30000
+      );
       if (sRes.stdout.trim()) logs.push(sRes.stdout.trim());
-      logs.push('WiFi Manager (NetworkManager) diaktifkan.');
+      logs.push('WiFi Manager (NetworkManager + radio WiFi) diaktifkan.');
+    } else if (pluginId === 'bluetooth') {
+      const btRes = await sshPool.exec(
+        deviceId,
+        [
+          'if command -v rfkill >/dev/null 2>&1; then rfkill unblock bluetooth 2>/dev/null || true; echo "BT_UNBLOCKED"; fi',
+          'if [ -f /lib/systemd/system/bluetooth.service ] || [ -f /etc/systemd/system/bluetooth.service ]; then systemctl start bluetooth 2>/dev/null || true; echo "BT_STARTED"; else echo "BT_NO_BLUEZ"; fi',
+        ].join('\n'),
+        20000
+      );
+      if (btRes.stdout.includes('BT_UNBLOCKED')) logs.push('Radio Bluetooth diaktifkan (rfkill unblock bluetooth).');
+      if (btRes.stdout.includes('BT_STARTED')) {
+        logs.push('Service bluetooth dijalankan (tidak di-enable saat boot agar hemat RAM).');
+      } else if (btRes.stdout.includes('BT_NO_BLUEZ')) {
+        logs.push('Hardware Bluetooth siap & terbuka. Paket bluez belum terpasang (opsional untuk pairing: apt install bluez).');
+      }
     } else if (pluginId === 'tunnel-helper') {
       const rawSvcs = (saved.config as { tunnelServices?: string[] })?.tunnelServices;
       const svcs = Array.isArray(rawSvcs) && rawSvcs.length > 0 ? rawSvcs : ['tailscaled', 'cloudflared'];
@@ -1559,9 +2106,41 @@ router.post('/:id/plugins/:pluginId/disable', async (req, res) => {
       if (sRes.stdout.trim()) logs.push(sRes.stdout.trim());
       logs.push('Samba / NAS Share dinonaktifkan.');
     } else if (pluginId === 'wifi-nmcli') {
-      const sRes = await sshPool.exec(deviceId, buildServiceCommand('stop', ['NetworkManager']), 30000);
-      if (sRes.stdout.trim()) logs.push(sRes.stdout.trim());
-      logs.push('WiFi Manager (NetworkManager) dinonaktifkan.');
+      // Aman untuk LAN/SSH: jangan stop NetworkManager jika interface ethernet dikelola oleh NM
+      const safeDisableCmd = [
+        'if command -v nmcli >/dev/null 2>&1; then',
+        '  has_eth=$(nmcli -t -f TYPE,STATE dev status 2>/dev/null | grep -E "^ethernet:(connected|connecting|disconnected)" || true)',
+        '  nmcli radio wifi off 2>&1 || true',
+        '  if [ -n "$has_eth" ]; then',
+        '    echo "SAFE_MODE:LAN_PROTECTED"',
+        '  else',
+        '    echo "SAFE_MODE:WIFI_RADIO_OFF"',
+        '  fi',
+        'else',
+        `  ${buildServiceCommand('stop', ['NetworkManager'])}`,
+        'fi',
+      ].join('\n');
+      const sRes = await sshPool.exec(deviceId, safeDisableCmd, 30000);
+      if (sRes.stdout.includes('SAFE_MODE:LAN_PROTECTED')) {
+        logs.push('Radio WiFi dimatikan. NetworkManager tetap dibiarkan aktif agar koneksi LAN & SSH tidak terputus.');
+      } else if (sRes.stdout.includes('SAFE_MODE:WIFI_RADIO_OFF')) {
+        logs.push('Radio WiFi dimatikan (NetworkManager tetap siaga agar SSH/manajemen jaringan aman).');
+      } else {
+        if (sRes.stdout.trim()) logs.push(sRes.stdout.trim());
+        logs.push('WiFi Manager (NetworkManager) dinonaktifkan.');
+      }
+    } else if (pluginId === 'bluetooth') {
+      const btRes = await sshPool.exec(
+        deviceId,
+        [
+          'if [ -f /lib/systemd/system/bluetooth.service ] || [ -f /etc/systemd/system/bluetooth.service ]; then systemctl stop bluetooth 2>/dev/null || true; systemctl disable bluetooth 2>/dev/null || true; echo "BT_STOPPED"; fi',
+          'if command -v rfkill >/dev/null 2>&1; then rfkill block bluetooth 2>/dev/null || true; echo "BT_BLOCKED"; fi',
+        ].join('\n'),
+        20000
+      );
+      if (btRes.stdout.includes('BT_STOPPED')) logs.push('Service bluetooth dihentikan & dinonaktifkan saat boot.');
+      if (btRes.stdout.includes('BT_BLOCKED')) logs.push('Radio Bluetooth dimatikan (rfkill block bluetooth) — hemat daya & RAM.');
+      if (!btRes.stdout.trim()) logs.push('Bluetooth dinonaktifkan.');
     } else if (pluginId === 'tunnel-helper') {
       const rawSvcs = (saved.config as { tunnelServices?: string[] })?.tunnelServices;
       const svcs = Array.isArray(rawSvcs) && rawSvcs.length > 0 ? rawSvcs : ['tailscaled', 'cloudflared'];
@@ -1722,6 +2301,20 @@ router.put('/:id/plugins/:pluginId/config', async (req, res) => {
         ok: true,
         plugin: updated,
         output: 'Pengaturan Docker Engine disimpan.',
+      });
+      return;
+    }
+
+    if (pluginId === 'wifi-nmcli') {
+      const nextCfg = sanitizeWifiNmcliConfig(
+        req.body || {},
+        saved.config as Partial<WifiNmcliConfig>
+      );
+      const updated = pluginStore.upsert({ ...saved, config: nextCfg });
+      res.json({
+        ok: true,
+        plugin: updated,
+        output: `Pengaturan WiFi Manager disimpan (Auto-Connect default: ${nextCfg.autoConnectEnabled ? 'ON' : 'OFF'}, route metric: ${nextCfg.wifiRouteMetric}).`,
       });
       return;
     }

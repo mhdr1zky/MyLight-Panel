@@ -632,6 +632,51 @@ export interface WifiNetworkItem {
   active: boolean;
 }
 
+export interface WifiNmcliConfig {
+  wifiServices?: string[];
+  autoConnectEnabled?: boolean;
+  wifiRouteMetric?: number;
+  lanFriendlyMode?: boolean;
+}
+
+export interface WifiDeviceInfo {
+  device: string;
+  type: string;
+  state: string;
+  connection: string;
+}
+
+export interface WifiProfileItem {
+  name: string;
+  uuid: string;
+  ssid: string;
+  device: string;
+  autoconnect: boolean;
+  priority: number;
+  routeMetric: number | null;
+  state: string;
+  active: boolean;
+}
+
+export interface WifiStatusResponse {
+  nmcliInstalled: boolean;
+  nmcliVersion: string | null;
+  nmActive: string;
+  nmEnabled: string;
+  wifiRadio: string;
+  wifiDriver: string | null;
+  powersaveDisabled: boolean;
+  netplanRenderer: string | null;
+  rfkillSoftBlocked: boolean;
+  rfkillHardBlocked: boolean;
+  wifiDevices: WifiDeviceInfo[];
+  ethernetDevices: WifiDeviceInfo[];
+  defaultRoutes: string[];
+  conflicts: string[];
+  profiles: WifiProfileItem[];
+  config: WifiNmcliConfig;
+}
+
 export interface SambaShareItem {
   name: string;
   path: string;
@@ -681,6 +726,11 @@ export interface PluginHostPreflight {
   sambaInstalled: boolean;
   nmcliInstalled: boolean;
   wifiSsid: string | null;
+  btDevice?: string | null;
+  btHardware?: boolean;
+  bluezInstalled?: boolean;
+  btBlocked?: boolean;
+  btRunning?: boolean;
   casaosPort: number | null;
   dockerDataRoot: string | null;
   casaosUnits: string[];
@@ -699,6 +749,7 @@ export interface PluginHostPreflight {
     smbd: string;
     nmbd: string;
     networkManager: string;
+    bluetooth?: string;
   };
   webRunning: boolean;
   casaosRunning: boolean;
@@ -792,10 +843,23 @@ export interface SambaLiveProbe {
 
 export interface WifiLiveProbe {
   nmcliInstalled: boolean;
+  wifiRadio?: string;
   wifiSsid: string | null;
   running: boolean;
   services: {
     networkManager: string;
+  };
+  warnings: string[];
+}
+
+export interface BluetoothLiveProbe {
+  btHardware: boolean;
+  btDevice: string | null;
+  bluezInstalled: boolean;
+  btBlocked: boolean;
+  running: boolean;
+  services: {
+    bluetooth: string;
   };
   warnings: string[];
 }
@@ -833,6 +897,7 @@ export interface PluginItem {
     | TunnelLiveProbe
     | SambaLiveProbe
     | WifiLiveProbe
+    | BluetoothLiveProbe
     | AaPanelLiveProbe
     | null;
   probeError: string | null;

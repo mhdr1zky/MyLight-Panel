@@ -21,6 +21,13 @@ export interface DockerConfig {
   dockerServices: string[];
 }
 
+export interface WifiNmcliConfig {
+  wifiServices: string[];
+  autoConnectEnabled: boolean;
+  wifiRouteMetric: number;
+  lanFriendlyMode: boolean;
+}
+
 export interface StoredPluginState {
   deviceId: string;
   pluginId: string;
@@ -29,7 +36,12 @@ export interface StoredPluginState {
   version: string;
   installedAt: string;
   updatedAt: string;
-  config: WebStackConfig | CasaOsConfig | DockerConfig | Record<string, unknown>;
+  config:
+    | WebStackConfig
+    | CasaOsConfig
+    | DockerConfig
+    | WifiNmcliConfig
+    | Record<string, unknown>;
 }
 
 const PLUGINS_FILE = path.join(DATA_DIR, 'plugins.json');
@@ -64,6 +76,39 @@ export function defaultDockerConfig(): DockerConfig {
     rememberContainers: true,
     lastContainers: [],
     dockerServices: [...DEFAULT_DOCKER_SERVICES],
+  };
+}
+
+export function defaultWifiNmcliConfig(): WifiNmcliConfig {
+  return {
+    wifiServices: ['NetworkManager'],
+    autoConnectEnabled: true,
+    wifiRouteMetric: 600,
+    lanFriendlyMode: true,
+  };
+}
+
+export function sanitizeWifiNmcliConfig(
+  input: Partial<WifiNmcliConfig>,
+  existing?: Partial<WifiNmcliConfig>
+): WifiNmcliConfig {
+  const base = { ...defaultWifiNmcliConfig(), ...(existing || {}) };
+  const rawMetric =
+    input.wifiRouteMetric !== undefined ? Number(input.wifiRouteMetric) : base.wifiRouteMetric;
+  const wifiRouteMetric =
+    Number.isInteger(rawMetric) && rawMetric >= -1 && rawMetric <= 65535
+      ? rawMetric
+      : base.wifiRouteMetric;
+
+  return {
+    wifiServices: sanitizeServiceList(input.wifiServices, base.wifiServices),
+    autoConnectEnabled:
+      input.autoConnectEnabled !== undefined
+        ? Boolean(input.autoConnectEnabled)
+        : base.autoConnectEnabled,
+    wifiRouteMetric,
+    lanFriendlyMode:
+      input.lanFriendlyMode !== undefined ? Boolean(input.lanFriendlyMode) : base.lanFriendlyMode,
   };
 }
 

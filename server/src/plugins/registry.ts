@@ -61,6 +61,16 @@ export const PLUGIN_REGISTRY: PluginDefinition[] = [
     requirements: ['NetworkManager (nmcli)'],
   },
   {
+    id: 'bluetooth',
+    name: 'Bluetooth Control',
+    shortName: 'Bluetooth',
+    version: '1.0.0',
+    category: 'network',
+    description:
+      'Aktifkan atau matikan radio Bluetooth (rfkill + bluez) secara hemat daya. Default mati agar tidak membebani RAM dan boot STB saat tidak dipakai.',
+    requirements: ['Hardware Bluetooth (hci*)', 'rfkill / bluez (opsional)'],
+  },
+  {
     id: 'tunnel-helper',
     name: 'Tunnel & HTTPS Helper',
     shortName: 'Tunnel Helper',
