@@ -9,3 +9,12 @@ server/data/
 *.log
 .DS_Store
 Thumbs.db
+
+# Android build outputs
+android/.gradle/
+android/build/
+android/app/build/
+android/app/libs/*.aar
+android/local.properties
+android/tsnet-bridge/go.sum
+android-dist/

@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">MyLight Panel</string>
+    <string name="app_subtitle">Remote Dashboard · Tailscale Built-in</string>
+    <string name="add_server">Tambah Server</string>
+    <string name="edit_server">Edit Server</string>
+    <string name="delete_server">Hapus</string>
+    <string name="connect">Hubungkan</string>
+    <string name="open_panel">Buka Panel</string>
+    <string name="disconnect">Putuskan</string>
+    <string name="login_tailscale">Login Tailscale</string>
+    <string name="settings">Pengaturan</string>
+    <string name="empty_servers">Belum ada server MyLight Panel.\nTekan tombol + Tambah Server untuk memulai.</string>
+    <string name="notif_channel_name">Koneksi Tailscale</string>
+    <string name="notif_channel_desc">Menjaga koneksi Tailscale internal tetap aktif saat membuka MyLight Panel.</string>
+    <string name="bridge_missing_title">Modul Tailscale (tsnet) belum terbundel</string>
+    <string name="bridge_missing_msg">APK ini belum menyertakan file tsnetbridge.aar. Build melalui GitHub Actions atau jalankan android/build-tsnet.sh terlebih dahulu. Anda masih bisa memakai mode Direct/LAN.</string>
+</resources>
