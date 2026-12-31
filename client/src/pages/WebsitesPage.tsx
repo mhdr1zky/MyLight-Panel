@@ -18,7 +18,7 @@ import {
 } from 'lucide-react';
 import { api } from '../api';
 import { ConfirmModal } from '../components/ConfirmModal';
-import type { FileEntry, NginxSiteSummary, WebRootCandidate } from '../types';
+import type { FileEntry, NginxSiteSource, NginxSiteSummary, NginxWwwrootDir, WebRootCandidate } from '../types';
 
 interface WebsitesPageProps {
   deviceId: string;
@@ -41,6 +41,7 @@ function getVisitUrl(site: NginxSiteSummary, deviceHost?: string): string | null
 
 export function WebsitesPage({ deviceId, deviceHost, onNotify, onOpenFolder }: WebsitesPageProps) {
   const [sites, setSites] = useState<NginxSiteSummary[]>([]);
+  const [wwwrootDirs, setWwwrootDirs] = useState<NginxWwwrootDir[]>([]);
   const [nginxStatus, setNginxStatus] = useState('unknown');
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
@@ -67,26 +68,32 @@ export function WebsitesPage({ deviceId, deviceHost, onNotify, onOpenFolder }: W
   const [newSubfolderName, setNewSubfolderName] = useState('');
 
   // Editor modal
-  const [editingName, setEditingName] = useState<string | null>(null);
+  const [editingSite, setEditingSite] = useState<{
+    name: string;
+    source?: NginxSiteSource;
+    configPath?: string;
+  } | null>(null);
   const [editorContent, setEditorContent] = useState('');
   const [savingConfig, setSavingConfig] = useState(false);
 
   // Logs modal
   const [logModalOpen, setLogModalOpen] = useState(false);
   const [logSite, setLogSite] = useState<string | undefined>(undefined);
+  const [logSource, setLogSource] = useState<NginxSiteSource | undefined>(undefined);
   const [logType, setLogType] = useState<'error' | 'access'>('error');
   const [logFile, setLogFile] = useState('');
   const [logContent, setLogContent] = useState('');
   const [logLoading, setLogLoading] = useState(false);
 
   // Confirm delete
-  const [deleteTarget, setDeleteTarget] = useState<string | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<NginxSiteSummary | null>(null);
 
   const loadSites = useCallback(async () => {
     setLoading(true);
     try {
       const res = await api.listNginxSites(deviceId);
       setSites(res.sites);
+      setWwwrootDirs(res.wwwrootDirs || []);
       setNginxStatus(res.nginxStatus);
     } catch (err) {
       onNotify('error', err instanceof Error ? err.message : 'Gagal memuat site Nginx');
@@ -99,10 +106,14 @@ export function WebsitesPage({ deviceId, deviceHost, onNotify, onOpenFolder }: W
     void loadSites();
   }, [loadSites]);
 
-  const openEditor = async (name: string) => {
+  const openEditor = async (site: NginxSiteSummary) => {
     try {
-      const res = await api.getNginxSite(deviceId, name);
-      setEditingName(name);
+      const res = await api.getNginxSite(deviceId, site.name, site.source);
+      setEditingSite({
+        name: site.name,
+        source: res.source || site.source,
+        configPath: res.configPath || site.configPath,
+      });
       setEditorContent(res.content);
     } catch (err) {
       onNotify('error', err instanceof Error ? err.message : 'Gagal membuka config');
@@ -110,12 +121,12 @@ export function WebsitesPage({ deviceId, deviceHost, onNotify, onOpenFolder }: W
   };
 
   const handleSaveConfig = async () => {
-    if (!editingName) return;
+    if (!editingSite) return;
     setSavingConfig(true);
     try {
-      await api.updateNginxSite(deviceId, editingName, editorContent);
-      onNotify('success', `Config ${editingName} disimpan, lolos nginx -t & Nginx di-reload`);
-      setEditingName(null);
+      await api.updateNginxSite(deviceId, editingSite.name, editorContent, editingSite.source);
+      onNotify('success', `Config ${editingSite.name} disimpan, lolos nginx -t & Nginx di-reload`);
+      setEditingSite(null);
       await loadSites();
     } catch (err) {
       onNotify('error', err instanceof Error ? err.message : 'Gagal menyimpan config');
@@ -215,7 +226,7 @@ export function WebsitesPage({ deviceId, deviceHost, onNotify, onOpenFolder }: W
   const handleToggle = async (site: NginxSiteSummary) => {
     setBusy(true);
     try {
-      await api.toggleNginxSite(deviceId, site.name, !site.enabled);
+      await api.toggleNginxSite(deviceId, site.name, !site.enabled, site.source);
       onNotify('success', `${site.name} ${!site.enabled ? 'diaktifkan' : 'dinonaktifkan'}`);
       await loadSites();
     } catch (err) {
@@ -251,10 +262,10 @@ export function WebsitesPage({ deviceId, deviceHost, onNotify, onOpenFolder }: W
   };
 
   const fetchLogs = useCallback(
-    async (type: 'error' | 'access', site?: string) => {
+    async (type: 'error' | 'access', site?: string, source?: NginxSiteSource) => {
       setLogLoading(true);
       try {
-        const res = await api.getNginxLogs(deviceId, type, site, 120);
+        const res = await api.getNginxLogs(deviceId, type, site, 120, source);
         setLogFile(res.file);
         setLogContent(res.logs || '(Log kosong)');
       } catch (err) {
@@ -266,11 +277,29 @@ export function WebsitesPage({ deviceId, deviceHost, onNotify, onOpenFolder }: W
     [deviceId, onNotify]
   );
 
-  const openLogs = (site?: string) => {
+  const openLogs = (site?: string, source?: NginxSiteSource) => {
     setLogSite(site);
+    setLogSource(source);
     setLogType('error');
     setLogModalOpen(true);
-    void fetchLogs('error', site);
+    void fetchLogs('error', site, source);
+  };
+
+  const openCreateFromWwwroot = (dir: NginxWwwrootDir) => {
+    const slug = dir.name.replace(/[^a-zA-Z0-9._-]/g, '');
+    setNewName(slug || dir.name);
+    setNewMode('static');
+    setNewServerName(dir.name.includes('.') ? dir.name : '_');
+    setNewRootPath(dir.path);
+    setRootPathTouched(true);
+    setCreateRootDir(false);
+    setPickerOpen(false);
+    setNewSubfolderName('');
+    setCreateOpen(true);
+    api
+      .listWebRootCandidates(deviceId)
+      .then((res) => setRootCandidates(res.candidates || []))
+      .catch(() => setRootCandidates([]));
   };
 
   return (
@@ -364,14 +393,32 @@ export function WebsitesPage({ deviceId, deviceHost, onNotify, onOpenFolder }: W
               ) : sites.length === 0 ? (
                 <tr>
                   <td colSpan={6} className="px-4 py-8 text-center text-slate-500">
-                    Tidak ada site di /etc/nginx/sites-available.
+                    Tidak ada site di /etc/nginx/sites-available, /etc/nginx/conf.d, maupun /www/server/panel/vhost/nginx.
                   </td>
                 </tr>
               ) : (
                 sites.map((site) => (
-                  <tr key={site.name} className="hover:bg-slate-800/40">
+                  <tr key={`${site.source || 'nginx'}:${site.name}`} className="hover:bg-slate-800/40">
                     <td className="px-4 py-3">
-                      <div className="font-mono font-semibold text-slate-100">{site.name}</div>
+                      <div className="flex flex-wrap items-center gap-1.5 font-mono font-semibold text-slate-100">
+                        <span>{site.name}</span>
+                        {site.source === 'aapanel' && (
+                          <span
+                            title={site.configPath || '/www/server/panel/vhost/nginx'}
+                            className="rounded bg-amber-500/15 px-1.5 py-0.5 font-sans text-[10px] font-semibold text-amber-300"
+                          >
+                            aaPanel
+                          </span>
+                        )}
+                        {site.source === 'conf.d' && (
+                          <span
+                            title={site.configPath || '/etc/nginx/conf.d'}
+                            className="rounded bg-sky-500/15 px-1.5 py-0.5 font-sans text-[10px] font-semibold text-sky-300"
+                          >
+                            conf.d
+                          </span>
+                        )}
+                      </div>
                       <div className="text-[11px] text-slate-500">
                         {site.serverNames.join(', ') || '_'}
                         {site.hasBackup && (
@@ -457,21 +504,21 @@ export function WebsitesPage({ deviceId, deviceHost, onNotify, onOpenFolder }: W
                           <Power className="h-3.5 w-3.5" />
                         </button>
                         <button
-                          onClick={() => openEditor(site.name)}
+                          onClick={() => openEditor(site)}
                           title="Edit Config"
                           className="rounded-md p-1.5 text-slate-400 hover:bg-cyan-500/15 hover:text-cyan-300"
                         >
                           <Code2 className="h-3.5 w-3.5" />
                         </button>
                         <button
-                          onClick={() => openLogs(site.name)}
+                          onClick={() => openLogs(site.name, site.source)}
                           title="Lihat Logs"
                           className="rounded-md p-1.5 text-slate-400 hover:bg-amber-500/15 hover:text-amber-300"
                         >
                           <FileText className="h-3.5 w-3.5" />
                         </button>
                         <button
-                          onClick={() => setDeleteTarget(site.name)}
+                          onClick={() => setDeleteTarget(site)}
                           title="Hapus Site"
                           className="rounded-md p-1.5 text-slate-400 hover:bg-rose-500/15 hover:text-rose-300"
                         >
@@ -486,6 +533,57 @@ export function WebsitesPage({ deviceId, deviceHost, onNotify, onOpenFolder }: W
           </table>
         </div>
       </div>
+
+      {wwwrootDirs.length > 0 && (
+        <div className="overflow-hidden rounded-2xl border border-amber-500/25 bg-[#0f172a]/90">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 bg-amber-500/5 px-4 py-3">
+            <div>
+              <h3 className="text-xs font-semibold text-amber-200">
+                Folder Terdeteksi di <code>/www/wwwroot</code> (Belum Punya Config Vhost Aktif)
+              </h3>
+              <p className="text-[11px] text-slate-400">
+                Bekas website aaPanel/manual yang belum terhubung ke virtual host Nginx.
+              </p>
+            </div>
+            <span className="rounded-full bg-amber-500/15 px-2 py-0.5 font-mono text-[10px] font-semibold text-amber-300">
+              {wwwrootDirs.length} folder
+            </span>
+          </div>
+          <div className="divide-y divide-slate-800/70">
+            {wwwrootDirs.map((dir) => (
+              <div
+                key={dir.path}
+                className="flex flex-wrap items-center justify-between gap-2 px-4 py-2.5 hover:bg-slate-800/30"
+              >
+                <div className="min-w-0">
+                  <div className="truncate font-mono text-xs font-semibold text-slate-100">
+                    {dir.name}
+                  </div>
+                  <div className="truncate font-mono text-[11px] text-slate-500">{dir.path}</div>
+                </div>
+                <div className="flex items-center gap-1.5">
+                  {onOpenFolder && (
+                    <button
+                      onClick={() => onOpenFolder(dir.path)}
+                      className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-800 px-2.5 py-1 text-[11px] text-slate-200 hover:bg-slate-700"
+                    >
+                      <FolderOpen className="h-3 w-3 text-cyan-400" />
+                      Buka Folder
+                    </button>
+                  )}
+                  <button
+                    onClick={() => openCreateFromWwwroot(dir)}
+                    className="inline-flex items-center gap-1 rounded-lg bg-cyan-600/90 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-cyan-500"
+                  >
+                    <Plus className="h-3 w-3" />
+                    Buat Config
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
 
       {/* Create Site Modal */}
       {createOpen && (
@@ -774,20 +872,20 @@ export function WebsitesPage({ deviceId, deviceHost, onNotify, onOpenFolder }: W
       )}
 
       {/* Config Editor Modal */}
-      {editingName && (
+      {editingSite && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/80 p-4 backdrop-blur-sm">
           <div className="flex max-h-[88vh] w-full max-w-4xl flex-col rounded-2xl border border-slate-700 bg-[#0f172a] shadow-2xl">
             <div className="flex items-center justify-between border-b border-slate-800 px-5 py-3.5">
               <div>
                 <h3 className="font-mono text-sm font-semibold text-slate-100">
-                  /etc/nginx/sites-available/{editingName}
+                  {editingSite.configPath || `/etc/nginx/sites-available/${editingSite.name}`}
                 </h3>
                 <p className="text-[11px] text-slate-400">
                   Otomatis backup ke <code>.bak</code> &amp; rollback jika <code>nginx -t</code> gagal.
                 </p>
               </div>
               <button
-                onClick={() => setEditingName(null)}
+                onClick={() => setEditingSite(null)}
                 className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-800 hover:text-slate-100"
               >
                 <X className="h-4 w-4" />
@@ -801,7 +899,7 @@ export function WebsitesPage({ deviceId, deviceHost, onNotify, onOpenFolder }: W
             />
             <div className="flex items-center justify-end gap-2 border-t border-slate-800 px-5 py-3">
               <button
-                onClick={() => setEditingName(null)}
+                onClick={() => setEditingSite(null)}
                 className="rounded-lg border border-slate-700 px-4 py-2 text-xs font-medium text-slate-300 hover:bg-slate-800"
               >
                 Batal
@@ -836,7 +934,7 @@ export function WebsitesPage({ deviceId, deviceHost, onNotify, onOpenFolder }: W
                     key={t}
                     onClick={() => {
                       setLogType(t);
-                      void fetchLogs(t, logSite);
+                      void fetchLogs(t, logSite, logSource);
                     }}
                     className={`rounded-lg px-3 py-1.5 text-xs font-semibold uppercase ${
                       logType === t
@@ -848,7 +946,7 @@ export function WebsitesPage({ deviceId, deviceHost, onNotify, onOpenFolder }: W
                   </button>
                 ))}
                 <button
-                  onClick={() => fetchLogs(logType, logSite)}
+                  onClick={() => fetchLogs(logType, logSite, logSource)}
                   className="rounded-lg border border-slate-700 bg-slate-800 p-1.5 text-slate-300 hover:bg-slate-700"
                 >
                   <RefreshCw className={`h-3.5 w-3.5 ${logLoading ? 'animate-spin' : ''}`} />
@@ -872,16 +970,16 @@ export function WebsitesPage({ deviceId, deviceHost, onNotify, onOpenFolder }: W
 
       <ConfirmModal
         open={Boolean(deleteTarget)}
-        title={`Hapus site Nginx "${deleteTarget}"?`}
-        message="File config dan symlink akan dihapus dari Nginx, lalu Nginx di-reload."
+        title={`Hapus site Nginx "${deleteTarget?.name || ''}"?`}
+        message={`File config ${deleteTarget?.configPath || ''} akan dihapus dari Nginx, lalu Nginx di-reload.`}
         confirmLabel="Hapus Site"
         danger
         onCancel={() => setDeleteTarget(null)}
         onConfirm={async () => {
           if (!deleteTarget) return;
           try {
-            await api.deleteNginxSite(deviceId, deleteTarget);
-            onNotify('success', `Site "${deleteTarget}" dihapus`);
+            await api.deleteNginxSite(deviceId, deleteTarget.name, deleteTarget.source);
+            onNotify('success', `Site "${deleteTarget.name}" dihapus`);
             await loadSites();
           } catch (err) {
             onNotify('error', err instanceof Error ? err.message : 'Gagal menghapus site');

@@ -83,7 +83,7 @@ export function shellQuote(value: string): string {
   return `'${value.replace(/'/g, `'\\''`)}'`;
 }
 
-const SITE_NAME_RE = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/;
+const SITE_NAME_RE = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/;
 const DB_NAME_RE = /^[a-zA-Z0-9_]{1,64}$/;
 const CLEANUP_ACTIONS = new Set([
   'apt_clean',

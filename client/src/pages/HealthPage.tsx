@@ -1,6 +1,9 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Activity,
+  ArrowDown,
+  ArrowUp,
+  ArrowUpDown,
   Cpu,
   Globe,
   Lock,
@@ -11,6 +14,9 @@ import {
 import { api, formatBytes } from '../api';
 import type { ProcessItem } from '../types';
 
+type ProcessSortKey = 'pid' | 'user' | 'cpu' | 'mem' | 'args';
+type SortDirection = 'asc' | 'desc';
+
 interface HealthPageProps {
   deviceId: string;
   onNotify: (type: 'success' | 'error', msg: string) => void;
@@ -19,6 +25,10 @@ interface HealthPageProps {
 export function HealthPage({ deviceId, onNotify }: HealthPageProps) {
   const [subTab, setSubTab] = useState<'processes' | 'tuning' | 'tunnels'>('processes');
   const [sortBy, setSortBy] = useState<'mem' | 'cpu'>('mem');
+  const [tableSort, setTableSort] = useState<{ key: ProcessSortKey; dir: SortDirection }>({
+    key: 'mem',
+    dir: 'desc',
+  });
   const [processes, setProcesses] = useState<ProcessItem[]>([]);
   const [tuning, setTuning] = useState<{
     varlogDisk: { sizeBytes: number; usedBytes: number; availBytes: number; usePercent: number } | null;
@@ -57,6 +67,79 @@ export function HealthPage({ deviceId, onNotify }: HealthPageProps) {
   useEffect(() => {
     void loadAll();
   }, [loadAll]);
+
+  const handleQuickSort = (mode: 'mem' | 'cpu') => {
+    setSortBy(mode);
+    setTableSort({ key: mode, dir: 'desc' });
+  };
+
+  const handleColumnSort = (key: ProcessSortKey) => {
+    if (tableSort.key === key) {
+      setTableSort((prev) => ({ key, dir: prev.dir === 'asc' ? 'desc' : 'asc' }));
+      return;
+    }
+    const defaultDir: SortDirection = key === 'cpu' || key === 'mem' ? 'desc' : 'asc';
+    if (key === 'cpu' || key === 'mem') {
+      setSortBy(key);
+    }
+    setTableSort({ key, dir: defaultDir });
+  };
+
+  const sortedProcesses = useMemo(() => {
+    const dir = tableSort.dir === 'asc' ? 1 : -1;
+    return [...processes].sort((a, b) => {
+      let cmp = 0;
+      switch (tableSort.key) {
+        case 'pid':
+          cmp = a.pid - b.pid;
+          break;
+        case 'user':
+          cmp = a.user.localeCompare(b.user, undefined, { sensitivity: 'base' });
+          break;
+        case 'cpu':
+          cmp = a.cpuPercent - b.cpuPercent;
+          break;
+        case 'mem':
+          cmp = a.memPercent - b.memPercent || a.rssKb - b.rssKb;
+          break;
+        case 'args':
+          cmp = a.args.localeCompare(b.args, undefined, { sensitivity: 'base' });
+          break;
+      }
+      if (cmp !== 0) return cmp * dir;
+      return a.pid - b.pid;
+    });
+  }, [processes, tableSort]);
+
+  const renderSortHeader = (key: ProcessSortKey, label: string) => {
+    const isActive = tableSort.key === key;
+    return (
+      <th
+        className="px-4 py-2"
+        aria-sort={isActive ? (tableSort.dir === 'asc' ? 'ascending' : 'descending') : 'none'}
+      >
+        <button
+          type="button"
+          onClick={() => handleColumnSort(key)}
+          title={`Urutkan berdasarkan ${label}`}
+          className={`inline-flex items-center gap-1 uppercase transition-colors hover:text-slate-200 ${
+            isActive ? 'text-cyan-300' : 'text-slate-500'
+          }`}
+        >
+          <span>{label}</span>
+          {isActive ? (
+            tableSort.dir === 'asc' ? (
+              <ArrowUp className="h-3 w-3 shrink-0" />
+            ) : (
+              <ArrowDown className="h-3 w-3 shrink-0" />
+            )
+          ) : (
+            <ArrowUpDown className="h-3 w-3 shrink-0 opacity-45" />
+          )}
+        </button>
+      </th>
+    );
+  };
 
   const handleKill = async (p: ProcessItem) => {
     try {
@@ -121,7 +204,7 @@ export function HealthPage({ deviceId, onNotify }: HealthPageProps) {
             <span className="font-semibold text-slate-200">Top {processes.length} Proses</span>
             <div className="flex gap-1.5">
               <button
-                onClick={() => setSortBy('mem')}
+                onClick={() => handleQuickSort('mem')}
                 className={`rounded-lg px-2.5 py-1 ${
                   sortBy === 'mem' ? 'bg-cyan-600 text-white' : 'bg-slate-800 text-slate-300'
                 }`}
@@ -129,7 +212,7 @@ export function HealthPage({ deviceId, onNotify }: HealthPageProps) {
                 Urut RAM
               </button>
               <button
-                onClick={() => setSortBy('cpu')}
+                onClick={() => handleQuickSort('cpu')}
                 className={`rounded-lg px-2.5 py-1 ${
                   sortBy === 'cpu' ? 'bg-cyan-600 text-white' : 'bg-slate-800 text-slate-300'
                 }`}
@@ -142,16 +225,16 @@ export function HealthPage({ deviceId, onNotify }: HealthPageProps) {
             <table className="w-full text-left text-xs">
               <thead className="border-b border-slate-800 bg-slate-900/60 text-[11px] uppercase text-slate-500">
                 <tr>
-                  <th className="px-4 py-2">PID</th>
-                  <th className="px-4 py-2">User</th>
-                  <th className="px-4 py-2">CPU</th>
-                  <th className="px-4 py-2">RAM</th>
-                  <th className="px-4 py-2">Proses</th>
+                  {renderSortHeader('pid', 'PID')}
+                  {renderSortHeader('user', 'User')}
+                  {renderSortHeader('cpu', 'CPU')}
+                  {renderSortHeader('mem', 'RAM')}
+                  {renderSortHeader('args', 'Proses')}
                   <th className="px-4 py-2 text-right">Aksi</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-800/60">
-                {processes.map((p) => (
+                {sortedProcesses.map((p) => (
                   <tr key={p.pid} className="hover:bg-slate-800/30">
                     <td className="px-4 py-2 font-mono text-slate-300">{p.pid}</td>
                     <td className="px-4 py-2 text-slate-400">{p.user}</td>

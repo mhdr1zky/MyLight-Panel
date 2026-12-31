@@ -20,7 +20,9 @@ import type {
   GitCommitInfo,
   MigrationMode,
   NetworkInsights,
+  NginxSiteSource,
   NginxSiteSummary,
+  NginxWwwrootDir,
   OpenPortItem,
   PanelSettingsResponse,
   CasaOsConfig,
@@ -296,13 +298,15 @@ export const api = {
     ),
   // Nginx Websites
   listNginxSites: (id: string) =>
-    request<{ nginxStatus: string; sites: NginxSiteSummary[] }>(
+    request<{ nginxStatus: string; sites: NginxSiteSummary[]; wwwrootDirs?: NginxWwwrootDir[] }>(
       `/api/devices/${encodeURIComponent(id)}/nginx/sites`
     ),
-  getNginxSite: (id: string, name: string) =>
-    request<{ name: string; enabled: boolean; content: string }>(
-      `/api/devices/${encodeURIComponent(id)}/nginx/sites/${encodeURIComponent(name)}`
-    ),
+  getNginxSite: (id: string, name: string, source?: NginxSiteSource) => {
+    const qs = source ? `?source=${encodeURIComponent(source)}` : '';
+    return request<{ name: string; source?: NginxSiteSource; configPath?: string; enabled: boolean; content: string }>(
+      `/api/devices/${encodeURIComponent(id)}/nginx/sites/${encodeURIComponent(name)}${qs}`
+    );
+  },
   createNginxSite: (
     id: string,
     payload: {
@@ -320,21 +324,27 @@ export const api = {
       `/api/devices/${encodeURIComponent(id)}/nginx/sites`,
       { method: 'POST', body: JSON.stringify(payload) }
     ),
-  updateNginxSite: (id: string, name: string, content: string) =>
-    request<{ ok: true; name: string; testOutput: string }>(
-      `/api/devices/${encodeURIComponent(id)}/nginx/sites/${encodeURIComponent(name)}`,
-      { method: 'PUT', body: JSON.stringify({ content }) }
-    ),
-  toggleNginxSite: (id: string, name: string, enable: boolean) =>
-    request<{ ok: true; name: string; enabled: boolean }>(
-      `/api/devices/${encodeURIComponent(id)}/nginx/sites/${encodeURIComponent(name)}/toggle`,
-      { method: 'POST', body: JSON.stringify({ enable }) }
-    ),
-  deleteNginxSite: (id: string, name: string) =>
-    request<{ ok: true; name: string }>(
-      `/api/devices/${encodeURIComponent(id)}/nginx/sites/${encodeURIComponent(name)}`,
+  updateNginxSite: (id: string, name: string, content: string, source?: NginxSiteSource) => {
+    const qs = source ? `?source=${encodeURIComponent(source)}` : '';
+    return request<{ ok: true; name: string; testOutput: string }>(
+      `/api/devices/${encodeURIComponent(id)}/nginx/sites/${encodeURIComponent(name)}${qs}`,
+      { method: 'PUT', body: JSON.stringify({ content, source }) }
+    );
+  },
+  toggleNginxSite: (id: string, name: string, enable: boolean, source?: NginxSiteSource) => {
+    const qs = source ? `?source=${encodeURIComponent(source)}` : '';
+    return request<{ ok: true; name: string; enabled: boolean }>(
+      `/api/devices/${encodeURIComponent(id)}/nginx/sites/${encodeURIComponent(name)}/toggle${qs}`,
+      { method: 'POST', body: JSON.stringify({ enable, source }) }
+    );
+  },
+  deleteNginxSite: (id: string, name: string, source?: NginxSiteSource) => {
+    const qs = source ? `?source=${encodeURIComponent(source)}` : '';
+    return request<{ ok: true; name: string }>(
+      `/api/devices/${encodeURIComponent(id)}/nginx/sites/${encodeURIComponent(name)}${qs}`,
       { method: 'DELETE' }
-    ),
+    );
+  },
   testNginx: (id: string) =>
     request<{ ok: boolean; output: string }>(
       `/api/devices/${encodeURIComponent(id)}/nginx/test`,
@@ -345,9 +355,16 @@ export const api = {
       `/api/devices/${encodeURIComponent(id)}/nginx/reload`,
       { method: 'POST' }
     ),
-  getNginxLogs: (id: string, type: 'access' | 'error', site?: string, lines = 120) => {
+  getNginxLogs: (
+    id: string,
+    type: 'access' | 'error',
+    site?: string,
+    lines = 120,
+    source?: NginxSiteSource
+  ) => {
     const qs = new URLSearchParams({ type, lines: String(lines) });
     if (site) qs.set('site', site);
+    if (source) qs.set('source', source);
     return request<{ file: string; logs: string }>(
       `/api/devices/${encodeURIComponent(id)}/nginx/logs?${qs.toString()}`
     );

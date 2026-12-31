@@ -152,8 +152,12 @@ export interface MetricHistoryPoint {
   netByIface: Record<string, { rxKB: number; txKB: number }>;
 }
 
+export type NginxSiteSource = 'nginx' | 'conf.d' | 'aapanel';
+
 export interface NginxSiteSummary {
   name: string;
+  source?: NginxSiteSource;
+  configPath?: string;
   enabled: boolean;
   hasBackup: boolean;
   serverNames: string[];
@@ -162,6 +166,12 @@ export interface NginxSiteSummary {
   target: string;
   publicUrl?: string | null;
   sizeBytes: number;
+  modifiedAt: string;
+}
+
+export interface NginxWwwrootDir {
+  name: string;
+  path: string;
   modifiedAt: string;
 }
 

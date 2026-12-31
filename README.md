@@ -12,7 +12,7 @@ Cocok dijalankan di **komputer desktop pribadi** (Windows / macOS / Linux) maupu
 
 - **Multi-Server Fleet Control** — kelola banyak STB/VPS sekaligus, status online paralel, filter grup, *Bulk Import* CSV, batch command, dan batch power action.
 - **Monitoring Real-Time** — grafik CPU, suhu SoC, RAM, Swap, Disk, Network RX/TX via WebSocket, CPU Governor, dan Quick Actions (*Drop Cache*, *Sync NTP*, *Reboot*, *Shutdown*).
-- **Websites (Nginx)** — tambah/edit/toggle/hapus website, validasi `nginx -t` + backup & rollback otomatis, log viewer, deteksi URL Tailscale Funnel.
+- **Websites (Nginx)** — tambah/edit/toggle/hapus website, penentuan **root folder site** dengan **folder picker inline**, preset cepat, & pembuatan folder otomatis, validasi `nginx -t` + backup & rollback otomatis, log viewer, deteksi URL Tailscale Funnel.
 - **Databases (MariaDB) & phpMyAdmin** — CRUD database/user, backup `.sql.gz`, import SQL, dan **buka phpMyAdmin tanpa login** lewat SSH loopback tunnel yang aman.
 - **GitHub Deploy Manager** — deploy repo GitHub (publik, PAT, atau Deploy Key `ed25519`), adopsi folder existing, auto-check/auto-deploy, preset post-deploy (Static/PHP, Laravel, Node/Vite, Docker), rollback per commit.
 - **File Manager (SFTP) & Code Editor** — upload/download, rename, chmod, delete, dan editor kode inline (**CodeMirror 6 + One Dark**) dengan syntax highlighting otomatis.
@@ -21,7 +21,8 @@ Cocok dijalankan di **komputer desktop pribadi** (Windows / macOS / Linux) maupu
 - **Backups, Alerts & Health** — backup terjadwal ke USB / `rclone` (Google Drive, dll.), notifikasi **Telegram / Discord**, Process Manager, ZRAM guard, Services Manager, Cron & Security, Web Terminal (`xterm.js`).
 - **Export / Import Konfigurasi Terenkripsi** — pindahkan seluruh daftar server dalam 1 file `.mylight.enc` (kompatibel juga dengan `.stbpanel.enc` lama).
 - **Cek Versi & Auto-Update GitHub Releases** — cek rilis terbaru langsung dari menu **Servers & Settings** (atau badge versi di sidebar), unduh paket prebuilt ringan dengan verifikasi **SHA-256**, ganti `dist/` secara aman tanpa menyentuh `.env`/`server/data/`, dan **auto-restart `systemd`** otomatis. Tersedia opsi auto-cek tiap 6 jam dan auto-update otomatis.
-- **Login Dashboard & Kode Gerbang Akses** — ubah username/password login (di-hash `scrypt`) langsung dari menu **Servers & Settings**, dan sembunyikan halaman login di balik URL gerbang kustom (contoh: `http://IP:4100/kodeakses`, mirip aaPanel; akses langsung ke `/` menampilkan `404`).
+- **Login Dashboard & Kode Gerbang Akses** — ubah username/password login (di-hash `scrypt`) langsung dari menu **Servers & Settings**, dan sembunyikan halaman login di balik URL gerbang acak otomatis atau kustom (contoh: `http://IP:PORT/kodeakses`, mirip aaPanel; akses langsung ke `/` menampilkan `404`).
+- **Port Otomatis, Kustom & Manajemen Firewall (UFW)** — installer otomatis memilih port acak yang bebas (`10000–49999`) dan kode gerbang acak, otomatis membuka port di **UFW** saat instalasi (`HOST=0.0.0.0`), serta menyediakan pengaturan port & **editor rule UFW** (Allow/Deny/Hapus/Toggle dengan perlindungan anti-lockout SSH) langsung dari menu **Servers & Settings**.
 
 ---
 
@@ -103,18 +104,21 @@ curl -fsSL https://raw.githubusercontent.com/mhdr1zky/MyLight-Panel/main/deploy/
 1. Memasang `curl`, `git`, `openssl`, dan **Node.js 20 LTS** (jika belum ada / versinya terlalu lama).
 2. Mengunduh MyLight Panel ke `/opt/mylight-panel`.
 3. Memasang dependensi dan mem-build aplikasi (otomatis mendeteksi RAM kecil STB).
-4. Memandu Anda dengan **5 pertanyaan singkat** (bisa tekan **Enter** terus untuk memakai default):
-   - **Port dashboard** (default: `4100`)
+4. Memandu Anda dengan **6 pertanyaan singkat** (bisa tekan **Enter** terus untuk memakai nilai otomatis/default):
+   - **Port dashboard** (otomatis memilih port acak yang bebas di rentang `10000–49999`, bisa diganti kustom)
    - **Mode akses:**
-     - `1` = Langsung buka lewat IP server/LAN/Tailscale (`http://IP-SERVER:4100`)
+     - `1` = Langsung buka lewat IP server/LAN/Tailscale (`http://IP-SERVER:PORT`)
      - `2` = Hanya localhost (paling aman jika Anda akan memakai domain Nginx atau Tailscale Serve)
+   - **Kode gerbang akses rahasia** (otomatis dibuat 10 karakter acak; bisa ketik kode kustom atau `off` untuk menonaktifkan)
    - **Username login** (default: `admin`)
    - **Password login** (default: `admin123`, sangat disarankan segera diubah)
    - **Mode hemat RAM STB** (otomatis disarankan `y` jika RAM < 2 GB)
 5. Memasang & menyalakan layanan otomatis **`systemd` (`mylight-panel.service`)** sehingga panel **langsung aktif dan otomatis menyala lagi setelah server reboot**.
-6. Membuka port firewall `UFW` secara otomatis (jika UFW aktif dan Anda memilih mode akses `1`).
+6. **Membuka port di firewall `UFW` secara otomatis** (`ufw allow <PORT>/tcp comment 'MyLight Panel'`) jika UFW terpasang, berstatus aktif, dan Anda memilih mode akses `1` (`HOST=0.0.0.0`). Installer juga menulis `MYLIGHT_AUTO_UFW=1` agar saat panel start ulang/ganti port nanti, port tetap dipastikan terbuka di UFW.
 
-Di akhir instalasi, layar akan menampilkan **alamat URL**, **Username**, dan **Password** untuk langsung Anda buka di browser!
+Di akhir instalasi, layar akan menampilkan **URL akses lengkap beserta kode gerbang** (mis. `http://IP-SERVER:PORT/KODE_GERBANG`), **Username**, **Password**, dan status **Firewall UFW** untuk langsung Anda buka di browser!
+
+> **Catatan Firewall Cloud VPS:** UFW otomatis hanya mengatur firewall di dalam OS Linux server. Jika Anda memakai VPS cloud yang memiliki firewall eksternal terpisah (mis. **Oracle Cloud Security List / NSG**, **AWS Security Group**, **GCP Firewall**, atau **Alibaba Cloud**), Anda tetap perlu mengizinkan port TCP panel tersebut di dashboard penyedia VPS Anda.
 
 ---
 
@@ -234,11 +238,11 @@ Buka menu **Servers & Settings** di dalam dashboard → masukkan passphrase mini
 | Masalah | Solusi |
 | :--- | :--- |
 | **`Node.js belum terpasang` di Windows** | Ketik `Y` saat diminta `start-windows.bat`, atau install Node.js LTS dari <https://nodejs.org/>, lalu tutup & buka ulang `start-windows.bat`. |
-| **Port `4100` sudah dipakai aplikasi lain** | Buat file `.env` di folder proyek berisi `PORT=4200` (di server edit `/opt/mylight-panel/.env` lalu restart service). |
-| **Tidak bisa dibuka dari HP/laptop lain (Server)** | Pastikan `HOST=0.0.0.0` di `/opt/mylight-panel/.env`, cek firewall (`sudo ufw allow 4100/tcp`), dan cek firewall panel cloud VPS (Security Group / AWS / Oracle / dll.). |
+| **Port sudah dipakai aplikasi lain** | Ubah port langsung lewat **Servers & Settings → Port Panel & Firewall (UFW)** (tersedia tombol **Port Acak** + auto-restart `systemd`), atau edit `PORT=` di `/opt/mylight-panel/.env` lalu restart service. |
+| **Tidak bisa dibuka dari HP/laptop lain (Server)** | Pastikan `HOST=0.0.0.0` di `/opt/mylight-panel/.env`, klik **Buka Port di UFW** pada menu **Servers & Settings → Port Panel & Firewall (UFW)** (atau jalankan `sudo ufw allow <PORT>/tcp`), dan pastikan port juga dibuka di firewall cloud VPS (Oracle / AWS / GCP / dll.). |
 | **Build gagal kehabisan RAM di STB** | Tambahkan swap sementara atau gunakan **Cara 3 (Prebuilt)** di atas. |
 | **Lupa password login dashboard / kode gerbang** | Hapus override UI dengan `sudo rm -f /opt/mylight-panel/server/data/auth.json && sudo systemctl restart mylight-panel` (kembali ke nilai di `/opt/mylight-panel/.env`). Cek password awal di `sudo cat /opt/mylight-panel/.env`. |
-| **Muncul `404 Not Found` saat buka IP panel** | Fitur **Kode Gerbang Akses** sedang aktif. Buka link lengkapnya, misalnya `http://IP-SERVER:4100/kodeakses`. |
+| **Muncul `404 Not Found` saat buka IP panel** | Fitur **Kode Gerbang Akses** sedang aktif. Buka link lengkapnya, misalnya `http://IP-SERVER:PORT/kodeakses` (atau cek `MYLIGHT_GATE_CODE` di `/opt/mylight-panel/.env`). |
 | **Terminal / grafik live tidak mau konek lewat Nginx** | Pastikan config Nginx memuat `proxy_http_version 1.1;`, `Upgrade`, dan `Connection "upgrade";` seperti di `deploy/nginx-reverse-proxy.conf.example`. |
 | **Error `npm` execution policy di PowerShell** | Gunakan `start-windows.bat` atau ketik `npm.cmd` sebagai pengganti `npm`. |
 

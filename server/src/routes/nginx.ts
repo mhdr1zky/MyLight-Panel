@@ -8,8 +8,17 @@ import {
 
 const router = Router();
 
+export type NginxSiteSource = 'nginx' | 'conf.d' | 'aapanel';
+
+const NGINX_BIN_SETUP =
+  'NGINX_BIN=$(command -v nginx 2>/dev/null || ([ -x /www/server/nginx/sbin/nginx ] && echo /www/server/nginx/sbin/nginx) || echo nginx)';
+const NGINX_RELOAD_CMD =
+  'if systemctl is-active --quiet nginx 2>/dev/null; then systemctl reload nginx 2>&1; else "$NGINX_BIN" -s reload 2>&1; fi';
+
 interface NginxSiteSummary {
   name: string;
+  source: NginxSiteSource;
+  configPath: string;
   enabled: boolean;
   hasBackup: boolean;
   serverNames: string[];
@@ -19,6 +28,53 @@ interface NginxSiteSummary {
   publicUrl: string | null;
   sizeBytes: number;
   modifiedAt: string;
+}
+
+interface NginxWwwrootDir {
+  name: string;
+  path: string;
+  modifiedAt: string;
+}
+
+function assertValidSiteSource(raw: unknown): NginxSiteSource {
+  const val = String(raw || 'nginx').trim();
+  if (val === 'nginx' || val === 'conf.d' || val === 'aapanel') {
+    return val;
+  }
+  throw new Error(`Sumber config Nginx tidak valid: ${val}`);
+}
+
+function resolveSitePaths(name: string, source: NginxSiteSource): {
+  dir: string;
+  activePath: string;
+  disabledPath: string | null;
+  enabledLink: string | null;
+} {
+  if (source === 'conf.d') {
+    const dir = '/etc/nginx/conf.d';
+    return {
+      dir,
+      activePath: `${dir}/${name}`,
+      disabledPath: `${dir}/${name}.disabled`,
+      enabledLink: null,
+    };
+  }
+  if (source === 'aapanel') {
+    const dir = '/www/server/panel/vhost/nginx';
+    return {
+      dir,
+      activePath: `${dir}/${name}`,
+      disabledPath: `${dir}/${name}.disabled`,
+      enabledLink: null,
+    };
+  }
+  const dir = '/etc/nginx/sites-available';
+  return {
+    dir,
+    activePath: `${dir}/${name}`,
+    disabledPath: null,
+    enabledLink: `/etc/nginx/sites-enabled/${name}`,
+  };
 }
 
 function parseTailscaleFunnelPortMap(raw: string): Map<string, string> {
@@ -88,7 +144,7 @@ function detectSiteMeta(content: string): {
     .map((m) => m[1].trim())
     .filter(Boolean);
 
-  const proxyMatch = content.match(/proxy_pass\s+([^;]+);/);
+  const proxyMatch = content.match(/^\s*proxy_pass\s+([^;]+);/m);
   if (proxyMatch) {
     return {
       serverNames: Array.from(new Set(serverNames)),
@@ -99,7 +155,7 @@ function detectSiteMeta(content: string): {
   }
 
   const rootMatch = content.match(/^\s*root\s+([^;]+);/m);
-  if (/fastcgi_pass\s+/m.test(content)) {
+  if (/^\s*fastcgi_pass\s+/m.test(content) || /^\s*include\s+.*enable-php/im.test(content)) {
     return {
       serverNames: Array.from(new Set(serverNames)),
       listenPorts: Array.from(new Set(listenPorts)),
@@ -227,7 +283,7 @@ async function writeFileViaSsh(deviceId: string, remotePath: string, content: st
   });
 }
 
-// List all Nginx sites
+// List all Nginx sites (sites-available, conf.d, and aaPanel vhosts)
 router.get('/:id/nginx/sites', async (req, res) => {
   try {
     const cmd = [
@@ -237,15 +293,49 @@ router.get('/:id/nginx/sites', async (req, res) => {
       'for f in /etc/nginx/sites-available/*; do',
       '  [ -f "$f" ] || continue',
       '  base=$(basename "$f")',
-      '  echo "===SITE_START:$base==="',
+      '  echo "===SITE_START:nginx|$base|$f==="',
       '  stat -c "%s|%Y" "$f" 2>/dev/null || echo "0|0"',
       '  echo "---CONTENT---"',
       '  cat "$f"',
       '  echo ""',
       '  echo "===SITE_END==="',
       'done',
+      'for f in /etc/nginx/conf.d/*.conf /etc/nginx/conf.d/*.conf.disabled /etc/nginx/conf.d/*.bak; do',
+      '  [ -f "$f" ] || continue',
+      '  if [ -L "$f" ]; then',
+      '    tgt=$(readlink -f "$f" 2>/dev/null || true)',
+      '    case "$tgt" in /etc/nginx/sites-available/*) continue;; esac',
+      '  fi',
+      '  base=$(basename "$f")',
+      '  echo "===SITE_START:conf.d|$base|$f==="',
+      '  stat -c "%s|%Y" "$f" 2>/dev/null || echo "0|0"',
+      '  echo "---CONTENT---"',
+      '  cat "$f"',
+      '  echo ""',
+      '  echo "===SITE_END==="',
+      'done',
+      'for f in /www/server/panel/vhost/nginx/*.conf /www/server/panel/vhost/nginx/*.conf.disabled /www/server/panel/vhost/nginx/*.bak; do',
+      '  [ -f "$f" ] || continue',
+      '  base=$(basename "$f")',
+      '  echo "===SITE_START:aapanel|$base|$f==="',
+      '  stat -c "%s|%Y" "$f" 2>/dev/null || echo "0|0"',
+      '  echo "---CONTENT---"',
+      '  cat "$f"',
+      '  echo ""',
+      '  echo "===SITE_END==="',
+      'done',
+      'echo "===WWWROOT==="',
+      'for d in /www/wwwroot/*; do',
+      '  [ -d "$d" ] || continue',
+      '  base=$(basename "$d")',
+      '  case "$base" in *.bak-migrated-*) continue;; esac',
+      '  mt=$(stat -c "%Y" "$d" 2>/dev/null || echo 0)',
+      '  echo "$base|$d|$mt"',
+      'done',
       'echo "===STATUS==="',
-      'systemctl is-active nginx 2>/dev/null || echo inactive',
+      'st=$(systemctl is-active nginx 2>/dev/null || echo inactive)',
+      'if [ "$st" != "active" ] && pgrep -x nginx >/dev/null 2>&1; then st="active"; fi',
+      'echo "$st"',
       'echo "===TS_SERVE==="',
       'command -v tailscale >/dev/null 2>&1 && tailscale serve status 2>/dev/null || true',
     ].join('\n');
@@ -259,36 +349,67 @@ router.get('/:id/nginx/sites', async (req, res) => {
         .filter(Boolean)
     );
 
+    const wwwrootRaw = result.stdout.match(/===WWWROOT===\n([\s\S]*?)===STATUS===/)?.[1] || '';
     const statusMatch = result.stdout.match(/===STATUS===\n([^\n]+)/);
     const nginxStatus = statusMatch?.[1]?.trim() || 'unknown';
     const tsServeRaw = result.stdout.match(/===TS_SERVE===\n([\s\S]*)$/)?.[1] || '';
     const funnelMap = parseTailscaleFunnelPortMap(tsServeRaw);
 
-    const rawNames = new Set<string>();
-    const siteBlocks: Array<{ name: string; statLine: string; content: string }> = [];
+    const rawKeys = new Set<string>();
+    const activeConfKeys = new Set<string>();
+    const siteBlocks: Array<{
+      source: NginxSiteSource;
+      rawName: string;
+      name: string;
+      configPath: string;
+      isDisabledFile: boolean;
+      statLine: string;
+      content: string;
+    }> = [];
 
-    const blockRegex = /===SITE_START:([^=]+)===\n([\s\S]*?)\n?===SITE_END===/g;
+    const blockRegex = /===SITE_START:([^|]+)\|([^|]+)\|([^=]+)===\n([\s\S]*?)\n?===SITE_END===/g;
     let m: RegExpExecArray | null;
     while ((m = blockRegex.exec(result.stdout)) !== null) {
-      const name = m[1].trim();
-      rawNames.add(name);
-      const body = m[2];
+      const srcRaw = m[1].trim();
+      if (srcRaw !== 'nginx' && srcRaw !== 'conf.d' && srcRaw !== 'aapanel') continue;
+      const source: NginxSiteSource = srcRaw;
+      const rawName = m[2].trim();
+      const configPath = m[3].trim();
+      rawKeys.add(`${source}:${rawName}`);
+      const isDisabledFile = source !== 'nginx' && rawName.endsWith('.disabled');
+      const name = isDisabledFile ? rawName.slice(0, -'.disabled'.length) : rawName;
+      if (source !== 'nginx' && !rawName.endsWith('.bak') && !isDisabledFile) {
+        activeConfKeys.add(`${source}:${name}`);
+      }
+      const body = m[4];
       const sepIdx = body.indexOf('---CONTENT---\n');
       const statLine = sepIdx >= 0 ? body.slice(0, sepIdx).trim() : '0|0';
       const content = sepIdx >= 0 ? body.slice(sepIdx + '---CONTENT---\n'.length) : '';
-      siteBlocks.push({ name, statLine, content });
+      siteBlocks.push({ source, rawName, name, configPath, isDisabledFile, statLine, content });
     }
 
+    const referencedRoots = new Set<string>();
     const sites: NginxSiteSummary[] = siteBlocks
-      .filter((b) => !b.name.endsWith('.bak'))
+      .filter((b) => {
+        if (b.rawName.endsWith('.bak')) return false;
+        if (b.isDisabledFile && activeConfKeys.has(`${b.source}:${b.name}`)) return false;
+        if (b.source !== 'nginx' && !/\bserver\s*\{/.test(b.content)) return false;
+        return true;
+      })
       .map((b) => {
         const [sizeStr, mtimeStr] = b.statLine.split('|');
         const meta = detectSiteMeta(b.content);
+        if (meta.target.startsWith('/')) {
+          referencedRoots.add(meta.target.replace(/\/+$/, '') || '/');
+        }
         const mtimeSec = Number(mtimeStr) || 0;
+        const enabled = b.source === 'nginx' ? enabledSet.has(b.name) : !b.isDisabledFile;
         return {
           name: b.name,
-          enabled: enabledSet.has(b.name),
-          hasBackup: rawNames.has(`${b.name}.bak`),
+          source: b.source,
+          configPath: b.configPath,
+          enabled,
+          hasBackup: rawKeys.has(`${b.source}:${b.name}.bak`),
           serverNames: meta.serverNames,
           listenPorts: meta.listenPorts,
           mode: meta.mode,
@@ -298,9 +419,25 @@ router.get('/:id/nginx/sites', async (req, res) => {
           modifiedAt: mtimeSec > 0 ? new Date(mtimeSec * 1000).toISOString() : '',
         };
       })
+      .sort((a, b) => a.name.localeCompare(b.name) || a.source.localeCompare(b.source));
+
+    const wwwrootDirs: NginxWwwrootDir[] = wwwrootRaw
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .filter(Boolean)
+      .map((line) => {
+        const [name, fullPath, mt] = line.split('|');
+        const mtimeSec = Number(mt) || 0;
+        return {
+          name: name || '',
+          path: (fullPath || '').replace(/\/+$/, ''),
+          modifiedAt: mtimeSec > 0 ? new Date(mtimeSec * 1000).toISOString() : '',
+        };
+      })
+      .filter((d) => d.name && d.path && !referencedRoots.has(d.path))
       .sort((a, b) => a.name.localeCompare(b.name));
 
-    res.json({ nginxStatus, sites });
+    res.json({ nginxStatus, sites, wwwrootDirs });
   } catch (err) {
     res.status(502).json({ error: err instanceof Error ? err.message : 'Gagal memuat site Nginx' });
   }
@@ -310,9 +447,15 @@ router.get('/:id/nginx/sites', async (req, res) => {
 router.get('/:id/nginx/sites/:name', async (req, res) => {
   try {
     const name = assertValidSiteName(req.params.name);
-    const avail = shellQuote(`/etc/nginx/sites-available/${name}`);
-    const enabled = shellQuote(`/etc/nginx/sites-enabled/${name}`);
-    const cmd = `if [ ! -f ${avail} ]; then echo "NOT_FOUND"; exit 44; fi; echo "ENABLED:$( [ -e ${enabled} ] && echo 1 || echo 0 )"; echo "---CONTENT---"; cat ${avail}`;
+    const source = assertValidSiteSource(req.query.source);
+    const paths = resolveSitePaths(name, source);
+    const qActive = shellQuote(paths.activePath);
+    const qDisabled = paths.disabledPath ? shellQuote(paths.disabledPath) : "''";
+    const qEnabled = paths.enabledLink ? shellQuote(paths.enabledLink) : "''";
+    const cmd =
+      source === 'nginx'
+        ? `if [ ! -f ${qActive} ]; then echo "NOT_FOUND"; exit 44; fi; echo "PATH:${paths.activePath}"; echo "ENABLED:$( [ -e ${qEnabled} ] && echo 1 || echo 0 )"; echo "---CONTENT---"; cat ${qActive}`
+        : `if [ -f ${qActive} ]; then echo "PATH:${paths.activePath}"; echo "ENABLED:1"; echo "---CONTENT---"; cat ${qActive}; elif [ -f ${qDisabled} ]; then echo "PATH:${paths.disabledPath}"; echo "ENABLED:0"; echo "---CONTENT---"; cat ${qDisabled}; else echo "NOT_FOUND"; exit 44; fi`;
     const result = await sshPool.exec(req.params.id, cmd, 10000);
     if (result.code === 44) {
       res.status(404).json({ error: `Site ${name} tidak ditemukan` });
@@ -321,8 +464,11 @@ router.get('/:id/nginx/sites/:name', async (req, res) => {
     const idx = result.stdout.indexOf('---CONTENT---\n');
     const header = idx >= 0 ? result.stdout.slice(0, idx) : '';
     const content = idx >= 0 ? result.stdout.slice(idx + '---CONTENT---\n'.length) : result.stdout;
+    const configPath = header.match(/^PATH:(.+)$/m)?.[1]?.trim() || paths.activePath;
     res.json({
       name,
+      source,
+      configPath,
       enabled: /ENABLED:1/.test(header),
       content,
     });
@@ -396,15 +542,15 @@ router.post('/:id/nginx/sites', async (req, res) => {
       await sshPool.exec(req.params.id, `ln -sf ${qAvail} ${qEnabled}`, 8000);
     }
 
-    const testRes = await sshPool.exec(req.params.id, 'nginx -t 2>&1', 10000);
+    const testRes = await sshPool.exec(req.params.id, `${NGINX_BIN_SETUP}; "$NGINX_BIN" -t 2>&1`, 10000);
     if (testRes.code !== 0) {
       await sshPool.exec(req.params.id, `rm -f ${qEnabled} ${qAvail}`, 8000);
       res.status(400).json({ error: `Validasi nginx -t gagal (rollback otomatis):\n${testRes.stdout}${testRes.stderr}` });
       return;
     }
 
-    await sshPool.exec(req.params.id, 'systemctl reload nginx 2>&1', 10000);
-    res.status(201).json({ ok: true, name, enabled, testOutput: testRes.stdout.trim() });
+    await sshPool.exec(req.params.id, `${NGINX_BIN_SETUP}; ${NGINX_RELOAD_CMD}`, 10000);
+    res.status(201).json({ ok: true, name, source: 'nginx', configPath: availPath, enabled, testOutput: testRes.stdout.trim() });
   } catch (err) {
     res.status(400).json({ error: err instanceof Error ? err.message : 'Gagal membuat site Nginx' });
   }
@@ -414,38 +560,44 @@ router.post('/:id/nginx/sites', async (req, res) => {
 router.put('/:id/nginx/sites/:name', async (req, res) => {
   try {
     const name = assertValidSiteName(req.params.name);
+    const source = assertValidSiteSource(req.query.source ?? req.body?.source);
     const content = req.body?.content;
     if (typeof content !== 'string' || !content.trim()) {
       res.status(400).json({ error: 'Isi config Nginx tidak boleh kosong' });
       return;
     }
 
-    const availPath = `/etc/nginx/sites-available/${name}`;
-    const qAvail = shellQuote(availPath);
-    const qBak = shellQuote(`${availPath}.bak`);
+    const paths = resolveSitePaths(name, source);
+    const qActive = shellQuote(paths.activePath);
+    const qDisabled = paths.disabledPath ? shellQuote(paths.disabledPath) : "''";
+    const qBak = shellQuote(`${paths.activePath}.bak`);
 
     const bakRes = await sshPool.exec(
       req.params.id,
-      `if [ ! -f ${qAvail} ]; then exit 44; fi; cp -f ${qAvail} ${qBak}`,
+      source === 'nginx'
+        ? `if [ ! -f ${qActive} ]; then exit 44; fi; cp -f ${qActive} ${qBak}; echo "TARGET:${paths.activePath}"`
+        : `if [ -f ${qActive} ]; then cp -f ${qActive} ${qBak}; echo "TARGET:${paths.activePath}"; elif [ -f ${qDisabled} ]; then cp -f ${qDisabled} ${qBak}; echo "TARGET:${paths.disabledPath}"; else exit 44; fi`,
       10000
     );
     if (bakRes.code === 44) {
       res.status(404).json({ error: `Site ${name} tidak ditemukan` });
       return;
     }
+    const targetPath = bakRes.stdout.match(/^TARGET:(.+)$/m)?.[1]?.trim() || paths.activePath;
+    const qTarget = shellQuote(targetPath);
 
-    await writeFileViaSsh(req.params.id, availPath, content);
-    const testRes = await sshPool.exec(req.params.id, 'nginx -t 2>&1', 10000);
+    await writeFileViaSsh(req.params.id, targetPath, content);
+    const testRes = await sshPool.exec(req.params.id, `${NGINX_BIN_SETUP}; "$NGINX_BIN" -t 2>&1`, 10000);
     if (testRes.code !== 0) {
-      await sshPool.exec(req.params.id, `cp -f ${qBak} ${qAvail}`, 8000);
+      await sshPool.exec(req.params.id, `cp -f ${qBak} ${qTarget}`, 8000);
       res.status(400).json({
         error: `Validasi nginx -t gagal (config dikembalikan ke backup .bak):\n${testRes.stdout}${testRes.stderr}`,
       });
       return;
     }
 
-    await sshPool.exec(req.params.id, 'systemctl reload nginx 2>&1', 10000);
-    res.json({ ok: true, name, testOutput: testRes.stdout.trim() });
+    await sshPool.exec(req.params.id, `${NGINX_BIN_SETUP}; ${NGINX_RELOAD_CMD}`, 10000);
+    res.json({ ok: true, name, source, configPath: targetPath, testOutput: testRes.stdout.trim() });
   } catch (err) {
     res.status(400).json({ error: err instanceof Error ? err.message : 'Gagal menyimpan config Nginx' });
   }
@@ -455,13 +607,28 @@ router.put('/:id/nginx/sites/:name', async (req, res) => {
 router.post('/:id/nginx/sites/:name/toggle', async (req, res) => {
   try {
     const name = assertValidSiteName(req.params.name);
+    const source = assertValidSiteSource(req.query.source ?? req.body?.source);
     const enable = Boolean(req.body?.enable);
-    const qAvail = shellQuote(`/etc/nginx/sites-available/${name}`);
-    const qEnabled = shellQuote(`/etc/nginx/sites-enabled/${name}`);
+    const paths = resolveSitePaths(name, source);
+    const qActive = shellQuote(paths.activePath);
 
-    const cmd = enable
-      ? `if [ ! -f ${qAvail} ]; then exit 44; fi; ln -sf ${qAvail} ${qEnabled}`
-      : `rm -f ${qEnabled}`;
+    let cmd: string;
+    let revert: string;
+    if (source === 'nginx' && paths.enabledLink) {
+      const qEnabled = shellQuote(paths.enabledLink);
+      cmd = enable
+        ? `if [ ! -f ${qActive} ]; then exit 44; fi; ln -sf ${qActive} ${qEnabled}`
+        : `rm -f ${qEnabled}`;
+      revert = enable ? `rm -f ${qEnabled}` : `ln -sf ${qActive} ${qEnabled}`;
+    } else {
+      const qDisabled = shellQuote(paths.disabledPath || `${paths.activePath}.disabled`);
+      cmd = enable
+        ? `if [ -f ${qActive} ]; then exit 0; elif [ -f ${qDisabled} ]; then mv -f ${qDisabled} ${qActive}; else exit 44; fi`
+        : `if [ -f ${qDisabled} ]; then exit 0; elif [ -f ${qActive} ]; then mv -f ${qActive} ${qDisabled}; else exit 44; fi`;
+      revert = enable
+        ? `if [ -f ${qActive} ]; then mv -f ${qActive} ${qDisabled}; fi`
+        : `if [ -f ${qDisabled} ]; then mv -f ${qDisabled} ${qActive}; fi`;
+    }
 
     const linkRes = await sshPool.exec(req.params.id, cmd, 8000);
     if (linkRes.code === 44) {
@@ -469,17 +636,15 @@ router.post('/:id/nginx/sites/:name/toggle', async (req, res) => {
       return;
     }
 
-    const testRes = await sshPool.exec(req.params.id, 'nginx -t 2>&1', 10000);
+    const testRes = await sshPool.exec(req.params.id, `${NGINX_BIN_SETUP}; "$NGINX_BIN" -t 2>&1`, 10000);
     if (testRes.code !== 0) {
-      // revert toggle
-      const revert = enable ? `rm -f ${qEnabled}` : `ln -sf ${qAvail} ${qEnabled}`;
       await sshPool.exec(req.params.id, revert, 8000);
       res.status(400).json({ error: `Validasi nginx -t gagal:\n${testRes.stdout}${testRes.stderr}` });
       return;
     }
 
-    await sshPool.exec(req.params.id, 'systemctl reload nginx 2>&1', 10000);
-    res.json({ ok: true, name, enabled: enable });
+    await sshPool.exec(req.params.id, `${NGINX_BIN_SETUP}; ${NGINX_RELOAD_CMD}`, 10000);
+    res.json({ ok: true, name, source, enabled: enable });
   } catch (err) {
     res.status(400).json({ error: err instanceof Error ? err.message : 'Gagal mengubah status site' });
   }
@@ -489,14 +654,17 @@ router.post('/:id/nginx/sites/:name/toggle', async (req, res) => {
 router.delete('/:id/nginx/sites/:name', async (req, res) => {
   try {
     const name = assertValidSiteName(req.params.name);
-    const qAvail = shellQuote(`/etc/nginx/sites-available/${name}`);
-    const qEnabled = shellQuote(`/etc/nginx/sites-enabled/${name}`);
+    const source = assertValidSiteSource(req.query.source);
+    const paths = resolveSitePaths(name, source);
+    const rmTargets = [shellQuote(paths.activePath)];
+    if (paths.enabledLink) rmTargets.push(shellQuote(paths.enabledLink));
+    if (paths.disabledPath) rmTargets.push(shellQuote(paths.disabledPath));
     await sshPool.exec(
       req.params.id,
-      `rm -f ${qEnabled} ${qAvail}; nginx -t 2>&1 && systemctl reload nginx 2>&1`,
+      `rm -f ${rmTargets.join(' ')}; ${NGINX_BIN_SETUP}; "$NGINX_BIN" -t 2>&1 && ${NGINX_RELOAD_CMD}`,
       12000
     );
-    res.json({ ok: true, name });
+    res.json({ ok: true, name, source });
   } catch (err) {
     res.status(400).json({ error: err instanceof Error ? err.message : 'Gagal menghapus site Nginx' });
   }
@@ -505,7 +673,7 @@ router.delete('/:id/nginx/sites/:name', async (req, res) => {
 // Test or reload Nginx
 router.post('/:id/nginx/test', async (req, res) => {
   try {
-    const result = await sshPool.exec(req.params.id, 'nginx -t 2>&1', 10000);
+    const result = await sshPool.exec(req.params.id, `${NGINX_BIN_SETUP}; "$NGINX_BIN" -t 2>&1`, 10000);
     res.json({ ok: result.code === 0, output: `${result.stdout}${result.stderr}`.trim() });
   } catch (err) {
     res.status(400).json({ error: err instanceof Error ? err.message : 'Gagal menjalankan nginx -t' });
@@ -514,12 +682,12 @@ router.post('/:id/nginx/test', async (req, res) => {
 
 router.post('/:id/nginx/reload', async (req, res) => {
   try {
-    const testRes = await sshPool.exec(req.params.id, 'nginx -t 2>&1', 10000);
+    const testRes = await sshPool.exec(req.params.id, `${NGINX_BIN_SETUP}; "$NGINX_BIN" -t 2>&1`, 10000);
     if (testRes.code !== 0) {
       res.status(400).json({ error: `nginx -t gagal:\n${testRes.stdout}${testRes.stderr}` });
       return;
     }
-    await sshPool.exec(req.params.id, 'systemctl reload nginx 2>&1', 10000);
+    await sshPool.exec(req.params.id, `${NGINX_BIN_SETUP}; ${NGINX_RELOAD_CMD}`, 10000);
     res.json({ ok: true, output: `${testRes.stdout}\nNginx reloaded successfully.`.trim() });
   } catch (err) {
     res.status(400).json({ error: err instanceof Error ? err.message : 'Gagal reload Nginx' });
@@ -533,13 +701,45 @@ router.get('/:id/nginx/logs', async (req, res) => {
     const rawLines = Number(req.query.lines || 100);
     const lines = Number.isFinite(rawLines) ? Math.max(10, Math.min(500, Math.floor(rawLines))) : 100;
     const siteParam = req.query.site ? assertValidSiteName(String(req.query.site)) : null;
+    const source = assertValidSiteSource(req.query.source);
 
-    const candidate = siteParam
-      ? `/var/log/nginx/${siteParam}_${type}.log`
-      : `/var/log/nginx/${type}.log`;
-    const fallback = `/var/log/nginx/${type}.log`;
+    const candidates: string[] = [];
+    if (siteParam) {
+      const siteBase = siteParam.replace(/\.conf$/i, '');
+      const paths = resolveSitePaths(siteParam, source);
+      const qActive = shellQuote(paths.activePath);
+      const qDisabled = paths.disabledPath ? shellQuote(paths.disabledPath) : "''";
+      const cfgRes = await sshPool.exec(
+        req.params.id,
+        `if [ -f ${qActive} ]; then cat ${qActive}; elif [ -f ${qDisabled} ]; then cat ${qDisabled}; fi`,
+        8000
+      );
+      const directive = type === 'access' ? 'access_log' : 'error_log';
+      const logMatch = cfgRes.stdout.match(new RegExp(`^\\s*${directive}\\s+([^;\\s]+)`, 'm'));
+      if (logMatch?.[1] && logMatch[1].startsWith('/') && logMatch[1] !== '/dev/null') {
+        candidates.push(logMatch[1]);
+      }
+      if (source === 'aapanel') {
+        candidates.push(
+          type === 'access'
+            ? `/www/wwwlogs/${siteBase}.log`
+            : `/www/wwwlogs/${siteBase}.error.log`
+        );
+      }
+      candidates.push(`/var/log/nginx/${siteBase}_${type}.log`);
+      candidates.push(`/var/log/nginx/${siteParam}_${type}.log`);
+    }
+    candidates.push(`/var/log/nginx/${type}.log`);
+    candidates.push(`/www/wwwlogs/nginx_${type}.log`);
 
-    const cmd = `if [ -f ${shellQuote(candidate)} ]; then echo "FILE:${candidate}"; tail -n ${lines} ${shellQuote(candidate)} 2>&1; elif [ -f ${shellQuote(fallback)} ]; then echo "FILE:${fallback}"; tail -n ${lines} ${shellQuote(fallback)} 2>&1; else echo "FILE:none"; echo "Log file tidak ditemukan."; fi`;
+    const uniqueCandidates = Array.from(new Set(candidates));
+    const checkLoop = uniqueCandidates
+      .map((p) => {
+        const q = shellQuote(p);
+        return `if [ -f ${q} ]; then echo "FILE:${p}"; tail -n ${lines} ${q} 2>&1; exit 0; fi`;
+      })
+      .join('; ');
+    const cmd = `${checkLoop}; echo "FILE:none"; echo "Log file tidak ditemukan."`;
     const result = await sshPool.exec(req.params.id, cmd, 12000);
     const firstNewline = result.stdout.indexOf('\n');
     const fileLine = firstNewline >= 0 ? result.stdout.slice(0, firstNewline).trim() : '';

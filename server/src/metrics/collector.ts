@@ -270,7 +270,7 @@ export async function collectMetrics(
     'echo "===IP==="',
     'ip -brief addr 2>/dev/null',
     'echo "===COUNTS==="',
-    'find /etc/nginx/sites-enabled -maxdepth 1 \\( -type l -o -type f \\) 2>/dev/null | wc -l',
+    '(find /etc/nginx/sites-enabled -maxdepth 1 \\( -type l -o -type f \\) 2>/dev/null; find /etc/nginx/conf.d /www/server/panel/vhost/nginx -maxdepth 1 -type f -name "*.conf" 2>/dev/null) | wc -l',
     '(mysql -N -e "SHOW DATABASES;" 2>/dev/null | grep -Ev "^(information_schema|performance_schema|mysql|sys)$" | wc -l) || echo 0',
     '(command -v docker >/dev/null 2>&1 && docker ps -q 2>/dev/null | wc -l) || echo 0',
     '(command -v docker >/dev/null 2>&1 && docker ps -aq 2>/dev/null | wc -l) || echo 0',

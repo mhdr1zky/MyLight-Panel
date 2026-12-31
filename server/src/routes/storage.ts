@@ -769,7 +769,7 @@ router.post('/:id/storage/web/prepare', async (req, res) => {
   }
 });
 
-// 7) List Nginx web roots & /var/www/* candidates with sizes and backups
+// 7) List Nginx web roots & /var/www/* + /www/wwwroot/* candidates with sizes and backups
 router.get('/:id/storage/web/candidates', async (req, res) => {
   try {
     const cmd = [
@@ -779,14 +779,36 @@ router.get('/:id/storage/web/candidates', async (req, res) => {
       'for f in /etc/nginx/sites-available/*; do',
       '  [ -f "$f" ] || continue',
       '  base=$(basename "$f")',
-      '  case "$base" in *.bak) echo "BAK:$base"; continue;; esac',
-      '  echo "SITE_START:$base"',
+      '  case "$base" in *.bak) echo "BAK:nginx:$base"; continue;; esac',
+      '  echo "SITE_START:nginx|$base"',
+      '  cat "$f"',
+      '  echo ""',
+      '  echo "SITE_END"',
+      'done',
+      'for f in /etc/nginx/conf.d/*.conf /etc/nginx/conf.d/*.bak; do',
+      '  [ -f "$f" ] || continue',
+      '  if [ -L "$f" ]; then',
+      '    tgt=$(readlink -f "$f" 2>/dev/null || true)',
+      '    case "$tgt" in /etc/nginx/sites-available/*) continue;; esac',
+      '  fi',
+      '  base=$(basename "$f")',
+      '  case "$base" in *.bak) echo "BAK:confd:$base"; continue;; esac',
+      '  echo "SITE_START:confd|$base"',
+      '  cat "$f"',
+      '  echo ""',
+      '  echo "SITE_END"',
+      'done',
+      'for f in /www/server/panel/vhost/nginx/*.conf /www/server/panel/vhost/nginx/*.bak; do',
+      '  [ -f "$f" ] || continue',
+      '  base=$(basename "$f")',
+      '  case "$base" in *.bak) echo "BAK:aapanel:$base"; continue;; esac',
+      '  echo "SITE_START:aapanel|$base"',
       '  cat "$f"',
       '  echo ""',
       '  echo "SITE_END"',
       'done',
       'echo "===VAR_WWW==="',
-      'for d in /var/www/*; do',
+      'for d in /var/www/* /www/wwwroot/*; do',
       '  [ -e "$d" ] || continue',
       '  echo "WWW:$d"',
       'done',
@@ -803,30 +825,31 @@ router.get('/:id/storage/web/candidates', async (req, res) => {
     const varWwwBlock = result.stdout.match(/===VAR_WWW===\n([\s\S]*)$/)?.[1] || '';
 
     const nginxBakSet = new Set<string>();
-    for (const m of nginxBlock.matchAll(/^BAK:(.+)\.bak$/gm)) {
-      nginxBakSet.add(m[1].trim());
+    for (const m of nginxBlock.matchAll(/^BAK:([^:]+):(.+)\.bak$/gm)) {
+      nginxBakSet.add(`${m[1].trim()}:${m[2].trim()}`);
     }
 
     const candidates: WebRootCandidate[] = [];
     const seenPaths = new Set<string>();
 
-    const siteRegex = /SITE_START:([^\r\n]+)\n([\s\S]*?)\n?SITE_END/g;
+    const siteRegex = /SITE_START:([^|\r\n]+)\|([^\r\n]+)\n([\s\S]*?)\n?SITE_END/g;
     let sm: RegExpExecArray | null;
     while ((sm = siteRegex.exec(nginxBlock)) !== null) {
-      const siteName = sm[1].trim();
-      const content = sm[2];
+      const src = sm[1].trim();
+      const siteName = sm[2].trim();
+      const content = sm[3];
       // Skip reverse proxy sites without root directive
       const rootMatch = content.match(/^\s*root\s+([^;\s]+)\s*;/m);
       if (!rootMatch) continue;
       const sourcePath = rootMatch[1].trim().replace(/\/+$/, '') || '/';
-      const isPhp = /fastcgi_pass\s+/m.test(content);
+      const isPhp = /^\s*fastcgi_pass\s+/m.test(content) || /^\s*include\s+.*enable-php/im.test(content);
       seenPaths.add(sourcePath);
 
       candidates.push({
-        id: `nginx:${siteName}`,
+        id: `${src}:${siteName}`,
         name: siteName,
-        siteName,
-        siteEnabled: enabledSet.has(siteName),
+        siteName: src === 'nginx' ? siteName : null,
+        siteEnabled: src === 'nginx' ? enabledSet.has(siteName) : true,
         siteMode: isPhp ? 'php' : 'static',
         sourcePath,
         isSymlink: false,
@@ -834,7 +857,7 @@ router.get('/:id/storage/web/candidates', async (req, res) => {
         sizeBytes: 0,
         onExternal: sourcePath.startsWith('/mnt/'),
         backupPaths: [],
-        hasNginxBackup: nginxBakSet.has(siteName),
+        hasNginxBackup: nginxBakSet.has(`${src}:${siteName}`),
       });
     }
 
