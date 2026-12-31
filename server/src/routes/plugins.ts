@@ -69,6 +69,8 @@ async function probeHost(deviceId: string) {
     'casaSt=$(svc_state casaos)',
     'if [ "$casaSt" = "inactive" ]; then casaSt=$(svc_state casaos-gateway); fi',
     'echo "casaosActive=$casaSt"',
+    'echo "devmonInstalled=$( ( [ -f /lib/systemd/system/devmon@.service ] || [ -f /etc/systemd/system/devmon@.service ] ) && echo 1 || echo 0 )"',
+    'echo "devmonActive=$(svc_state devmon@devmon.service)"',
     'echo "tailscaleInstalled=$( command -v tailscale >/dev/null 2>&1 && echo 1 || echo 0 )"',
     'echo "cloudflaredInstalled=$( command -v cloudflared >/dev/null 2>&1 && echo 1 || echo 0 )"',
     'echo "tailscaleActive=$(svc_state tailscaled)"',
@@ -153,6 +155,8 @@ async function probeHost(deviceId: string) {
   const phpFpmState = normalizeSvcState(host.phpFpmActive);
   const dockerState = normalizeSvcState(host.dockerActive);
   const casaosState = normalizeSvcState(host.casaosActive);
+  const devmonInstalled = parseBool(host.devmonInstalled);
+  const devmonState = normalizeSvcState(host.devmonActive);
   const tailscaleState = normalizeSvcState(host.tailscaleActive);
   const cloudflaredState = normalizeSvcState(host.cloudflaredActive);
   const smbdState = normalizeSvcState(host.smbdActive);
@@ -218,6 +222,8 @@ async function probeHost(deviceId: string) {
     casaosPort: casaosPort || null,
     dockerDataRoot: host.dockerDataRoot || null,
     casaosUnits,
+    devmonInstalled,
+    devmonActive: devmonState === 'active',
     runningContainers,
     busyPorts,
     services: {
@@ -241,6 +247,15 @@ async function probeHost(deviceId: string) {
     casaosWarnings,
     dockerWarnings,
   };
+}
+
+function buildDevmonCommand(op: 'start' | 'stop'): string {
+  const unitCheck =
+    '[ -f /lib/systemd/system/devmon@.service ] || [ -f /etc/systemd/system/devmon@.service ]';
+  if (op === 'start') {
+    return `if ${unitCheck}; then systemctl start devmon@devmon.service 2>/dev/null || true; echo "start:devmon@devmon.service"; fi`;
+  }
+  return `if ${unitCheck}; then systemctl stop devmon@devmon.service 2>/dev/null || true; systemctl disable devmon@devmon.service 2>/dev/null || true; echo "stop:devmon@devmon.service"; fi`;
 }
 
 function buildServiceCommand(op: 'start' | 'stop' | 'enable' | 'disable', services: string[]): string {
@@ -370,6 +385,8 @@ router.get('/:id/plugins', async (req, res) => {
               casaosInstalled: hostProbe.casaosInstalled,
               casaosPort: hostProbe.casaosPort,
               casaosUnits: hostProbe.casaosUnits,
+              devmonInstalled: hostProbe.devmonInstalled,
+              devmonActive: hostProbe.devmonActive,
               running: hostProbe.casaosRunning,
               services: {
                 casaos: hostProbe.services.casaos,
@@ -1191,6 +1208,13 @@ router.post('/:id/plugins/:pluginId/install', async (req, res) => {
       if (startNow) {
         const sRes = await sshPool.exec(deviceId, buildServiceCommand('start', cfg.casaosServices), 45000);
         if (sRes.stdout.trim()) logs.push(sRes.stdout.trim());
+        if (cfg.automountUsb) {
+          const dRes = await sshPool.exec(deviceId, buildDevmonCommand('start'), 15000);
+          if (dRes.stdout.trim()) {
+            logs.push(dRes.stdout.trim());
+            logs.push('Automount USB (devmon@devmon.service) diaktifkan.');
+          }
+        }
         logs.push('Service CasaOS dijalankan.');
       }
 
@@ -1423,6 +1447,13 @@ router.post('/:id/plugins/:pluginId/enable', async (req, res) => {
       const cfg = sanitizeCasaOsConfig(saved.config as Partial<CasaOsConfig>);
       const sRes = await sshPool.exec(deviceId, buildServiceCommand('start', cfg.casaosServices), 60000);
       if (sRes.stdout.trim()) logs.push(sRes.stdout.trim());
+      if (cfg.automountUsb) {
+        const dRes = await sshPool.exec(deviceId, buildDevmonCommand('start'), 15000);
+        if (dRes.stdout.trim()) {
+          logs.push(dRes.stdout.trim());
+          logs.push('Automount USB (devmon@devmon.service) diaktifkan.');
+        }
+      }
       logs.push('CasaOS diaktifkan.');
     } else if (pluginId === 'docker') {
       const cfg = sanitizeDockerConfig(saved.config as Partial<DockerConfig>);
@@ -1496,6 +1527,11 @@ router.post('/:id/plugins/:pluginId/disable', async (req, res) => {
       const cfg = sanitizeCasaOsConfig(saved.config as Partial<CasaOsConfig>);
       const sRes = await sshPool.exec(deviceId, buildServiceCommand('stop', cfg.casaosServices), 60000);
       if (sRes.stdout.trim()) logs.push(sRes.stdout.trim());
+      const dRes = await sshPool.exec(deviceId, buildDevmonCommand('stop'), 15000);
+      if (dRes.stdout.trim()) {
+        logs.push(dRes.stdout.trim());
+        logs.push('Automount USB (devmon@devmon.service) dinonaktifkan.');
+      }
       logs.push('CasaOS dinonaktifkan.');
     } else if (pluginId === 'docker') {
       const cfg = sanitizeDockerConfig(saved.config as Partial<DockerConfig>);
@@ -1580,6 +1616,7 @@ router.delete('/:id/plugins/:pluginId', async (req, res) => {
       logs.push('Menghentikan dan menghapus CasaOS dari STB...');
       const purgeCmd = [
         'systemctl stop casaos casaos-gateway casaos-app-management casaos-local-storage casaos-user-service casaos-message-bus 2>/dev/null || true',
+        buildDevmonCommand('stop'),
         'if command -v casaos-uninstall >/dev/null 2>&1; then yes | casaos-uninstall 2>&1 || true; fi',
         'echo "PURGE_DONE"',
       ].join('\n');
@@ -1619,6 +1656,7 @@ router.put('/:id/plugins/:pluginId/config', async (req, res) => {
     }
 
     if (pluginId === 'casaos') {
+      const prevCfg = sanitizeCasaOsConfig(saved.config as Partial<CasaOsConfig>);
       const nextCfg = sanitizeCasaOsConfig(
         req.body || {},
         saved.config as Partial<CasaOsConfig>
@@ -1638,6 +1676,31 @@ router.put('/:id/plugins/:pluginId/config', async (req, res) => {
         );
         if (pRes.stdout.includes('PORT_UPDATED')) {
           logs.push(`Port CasaOS diperbarui ke :${nextCfg.casaosPort}.`);
+        }
+      }
+      if (req.body && req.body.automountUsb !== undefined) {
+        if (nextCfg.automountUsb) {
+          const dRes = await sshPool.exec(
+            deviceId,
+            [
+              'if systemctl is-active --quiet casaos 2>/dev/null || systemctl is-active --quiet casaos-gateway 2>/dev/null; then',
+              `  ${buildDevmonCommand('start')}`,
+              'else',
+              '  echo "DEVMON_DEFERRED"',
+              'fi',
+            ].join('\n'),
+            15000
+          );
+          if (dRes.stdout.includes('start:devmon@devmon.service')) {
+            logs.push('Automount USB (devmon@devmon.service) diaktifkan.');
+          } else if (dRes.stdout.includes('DEVMON_DEFERRED')) {
+            logs.push('Automount USB disimpan — akan otomatis aktif saat CasaOS dinyalakan.');
+          }
+        } else if (prevCfg.automountUsb !== false || req.body.automountUsb === false) {
+          const dRes = await sshPool.exec(deviceId, buildDevmonCommand('stop'), 15000);
+          if (dRes.stdout.includes('stop:devmon@devmon.service')) {
+            logs.push('Automount USB (devmon@devmon.service) dinonaktifkan.');
+          }
         }
       }
       const updated = pluginStore.upsert({ ...saved, config: nextCfg });

@@ -613,6 +613,7 @@ export interface WebStackConfig {
 export interface CasaOsConfig {
   casaosPort: number;
   casaosServices: string[];
+  automountUsb?: boolean;
 }
 
 export interface DockerConfig {
@@ -683,6 +684,8 @@ export interface PluginHostPreflight {
   casaosPort: number | null;
   dockerDataRoot: string | null;
   casaosUnits: string[];
+  devmonInstalled?: boolean;
+  devmonActive?: boolean;
   runningContainers: string[];
   busyPorts: Array<{ port: number; address: string; process: string }>;
   services: {
@@ -730,6 +733,8 @@ export interface CasaOsLiveProbe {
   casaosInstalled: boolean;
   casaosPort: number | null;
   casaosUnits: string[];
+  devmonInstalled?: boolean;
+  devmonActive?: boolean;
   running: boolean;
   services: {
     casaos: string;

@@ -10,6 +10,7 @@ export interface WebStackConfig {
 export interface CasaOsConfig {
   casaosPort: number;
   casaosServices: string[];
+  automountUsb?: boolean;
 }
 
 export interface DockerConfig {
@@ -54,6 +55,7 @@ export function defaultCasaOsConfig(): CasaOsConfig {
   return {
     casaosPort: 81,
     casaosServices: [...DEFAULT_CASAOS_SERVICES],
+    automountUsb: false,
   };
 }
 
@@ -115,9 +117,15 @@ export function sanitizeCasaOsConfig(
   const casaosPort =
     Number.isInteger(rawPort) && rawPort >= 80 && rawPort <= 65535 ? rawPort : base.casaosPort;
 
+  const automountUsb =
+    input.automountUsb !== undefined
+      ? Boolean(input.automountUsb)
+      : Boolean(base.automountUsb);
+
   return {
     casaosPort,
     casaosServices: sanitizeServiceList(input.casaosServices, base.casaosServices),
+    automountUsb,
   };
 }
 

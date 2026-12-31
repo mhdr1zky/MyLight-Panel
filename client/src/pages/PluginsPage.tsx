@@ -144,9 +144,10 @@ export function PluginsPage({ deviceId, onNotify }: PluginsPageProps) {
   const [purgeApps, setPurgeApps] = useState(false);
   const [confirmText, setConfirmText] = useState('');
 
-  // Config modal state (CasaOS port / Docker rememberContainers)
+  // Config modal state (CasaOS port / automount USB / Docker rememberContainers)
   const [configTarget, setConfigTarget] = useState<PluginItem | null>(null);
   const [cfgPort, setCfgPort] = useState(81);
+  const [cfgAutomountUsb, setCfgAutomountUsb] = useState(false);
   const [cfgRemember, setCfgRemember] = useState(true);
   const [savingConfig, setSavingConfig] = useState(false);
 
@@ -314,6 +315,7 @@ export function PluginsPage({ deviceId, onNotify }: PluginsPageProps) {
       const cfg = plugin.config as CasaOsConfig;
       const live = isCasaOsLive(plugin.live) ? plugin.live : null;
       setCfgPort(cfg?.casaosPort || live?.casaosPort || 81);
+      setCfgAutomountUsb(Boolean(cfg?.automountUsb));
     } else if (plugin.id === 'docker') {
       const cfg = plugin.config as DockerConfig;
       setCfgRemember(cfg?.rememberContainers !== false);
@@ -326,7 +328,7 @@ export function PluginsPage({ deviceId, onNotify }: PluginsPageProps) {
     try {
       const payload =
         configTarget.id === 'casaos'
-          ? { casaosPort: cfgPort }
+          ? { casaosPort: cfgPort, automountUsb: cfgAutomountUsb }
           : { rememberContainers: cfgRemember };
       const res = await api.updatePluginConfig(deviceId, configTarget.id, payload);
       onNotify('success', `Pengaturan ${configTarget.shortName} disimpan`);
@@ -647,6 +649,17 @@ export function PluginsPage({ deviceId, onNotify }: PluginsPageProps) {
                       {(casaCfg?.casaosPort || casaLive.casaosPort) && (
                         <span className="rounded-lg border border-slate-700/80 bg-slate-900/80 px-2 py-0.5 text-[10px] font-medium text-slate-300">
                           Port: :{casaCfg?.casaosPort || casaLive.casaosPort}
+                        </span>
+                      )}
+                      {casaLive.devmonInstalled && (
+                        <span
+                          className={`rounded-lg border px-2 py-0.5 text-[10px] font-medium ${
+                            casaLive.devmonActive
+                              ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-300'
+                              : 'border-slate-700/80 bg-slate-900/80 text-slate-400'
+                          }`}
+                        >
+                          USB Automount: {casaLive.devmonActive ? 'Aktif' : casaCfg?.automountUsb ? 'Siaga' : 'Off'}
                         </span>
                       )}
                     </div>
@@ -1552,17 +1565,35 @@ export function PluginsPage({ deviceId, onNotify }: PluginsPageProps) {
             </div>
             <div className="mt-4 space-y-4 text-xs">
               {configTarget.id === 'casaos' ? (
-                <label className="block text-slate-300">
-                  <span className="mb-1 block font-medium">Port CasaOS</span>
-                  <input
-                    type="number"
-                    min={80}
-                    max={65535}
-                    value={cfgPort}
-                    onChange={(e) => setCfgPort(Number(e.target.value))}
-                    className="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-xs text-slate-100 outline-none focus:border-cyan-500"
-                  />
-                </label>
+                <>
+                  <label className="block text-slate-300">
+                    <span className="mb-1 block font-medium">Port CasaOS</span>
+                    <input
+                      type="number"
+                      min={80}
+                      max={65535}
+                      value={cfgPort}
+                      onChange={(e) => setCfgPort(Number(e.target.value))}
+                      className="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-xs text-slate-100 outline-none focus:border-cyan-500"
+                    />
+                  </label>
+                  <label className="flex cursor-pointer items-start gap-2.5 rounded-xl border border-slate-800 bg-slate-900/60 p-3 text-slate-200">
+                    <input
+                      type="checkbox"
+                      className="mt-0.5"
+                      checked={cfgAutomountUsb}
+                      onChange={(e) => setCfgAutomountUsb(e.target.checked)}
+                    />
+                    <span>
+                      <span className="block font-medium">
+                        Aktifkan automount USB (<code className="font-mono text-[11px] text-cyan-300">devmon@devmon.service</code>) saat CasaOS aktif
+                      </span>
+                      <span className="mt-0.5 block text-[11px] text-slate-400">
+                        Nonaktif secara default agar flashdisk tidak memicu hang/drop daya di STB saat CasaOS mati. Akan otomatis ikut dihentikan saat CasaOS dinonaktifkan.
+                      </span>
+                    </span>
+                  </label>
+                </>
               ) : (
                 <label className="flex cursor-pointer items-center gap-2 text-slate-200">
                   <input
