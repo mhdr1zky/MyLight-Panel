@@ -35,19 +35,36 @@ data class UpdateCheckResult(
 )
 
 object AppUpdater {
+    private const val REPO = "mhdr1zky/MyLight-Panel"
     private const val RELEASES_API =
-        "https://api.github.com/repos/mhdr1zky/MyLight-Panel/releases?per_page=20"
+        "https://api.github.com/repos/$REPO/releases?per_page=20"
+    private const val RELEASES_ATOM =
+        "https://github.com/$REPO/releases.atom"
     private const val TAG_PREFIX = "android-v"
     private const val APK_ASSET_NAME = "mylight-panel-android.apk"
     private const val SHA_ASSET_NAME = "mylight-panel-android.apk.sha256"
 
     /**
-     * Checks GitHub Releases strictly filtered by `android-v*` tags so Android updates
-     * never collide with web panel `v*` releases.
+     * Checks GitHub Releases strictly filtered by `android-v*` tags.
+     * Falls back automatically to the rate-limit-free `releases.atom` feed when
+     * `api.github.com` returns HTTP 403/429 on shared mobile IPs.
      */
     suspend fun checkForUpdate(): UpdateCheckResult = withContext(Dispatchers.IO) {
         val current = BuildConfig.VERSION_NAME
-        try {
+        val apiResult = checkViaApi(current)
+        if (apiResult.error == null) {
+            return@withContext apiResult
+        }
+        // Fallback to Atom feed (no GitHub REST API rate limit)
+        val atomResult = checkViaAtom(current)
+        if (atomResult.error == null) {
+            return@withContext atomResult
+        }
+        apiResult
+    }
+
+    private fun checkViaApi(current: String): UpdateCheckResult {
+        return try {
             val conn = (URL(RELEASES_API).openConnection() as HttpURLConnection).apply {
                 requestMethod = "GET"
                 connectTimeout = 10_000
@@ -57,11 +74,8 @@ object AppUpdater {
             }
             val code = conn.responseCode
             if (code !in 200..299) {
-                return@withContext UpdateCheckResult(
-                    currentVersion = current,
-                    hasUpdate = false,
-                    error = "GitHub API HTTP $code"
-                )
+                conn.disconnect()
+                return UpdateCheckResult(current, false, null, "GitHub API HTTP $code")
             }
             val body = conn.inputStream.bufferedReader().use { it.readText() }
             conn.disconnect()
@@ -109,14 +123,65 @@ object AppUpdater {
                     best = candidate
                 }
             }
-
             if (best == null) {
-                return@withContext UpdateCheckResult(current, false, null)
+                UpdateCheckResult(current, false, null)
+            } else {
+                UpdateCheckResult(current, compareVersions(best.version, current) > 0, best)
             }
-            val hasUpdate = compareVersions(best.version, current) > 0
-            UpdateCheckResult(current, hasUpdate, best)
         } catch (e: Exception) {
             UpdateCheckResult(current, false, null, e.message ?: "Gagal cek update")
+        }
+    }
+
+    private fun checkViaAtom(current: String): UpdateCheckResult {
+        return try {
+            val conn = (URL(RELEASES_ATOM).openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                connectTimeout = 10_000
+                readTimeout = 12_000
+                instanceFollowRedirects = true
+                setRequestProperty("User-Agent", "MyLightPanelAndroid/$current")
+            }
+            val code = conn.responseCode
+            if (code !in 200..299) {
+                conn.disconnect()
+                return UpdateCheckResult(current, false, null, "Atom HTTP $code")
+            }
+            val xml = conn.inputStream.bufferedReader().use { it.readText() }
+            conn.disconnect()
+
+            val tagRegex = Regex("""/releases/tag/(android-v[0-9]+\.[0-9]+\.[0-9]+[a-zA-Z0-9._-]*)""")
+            val tags = tagRegex.findAll(xml)
+                .map { it.groupValues[1] }
+                .distinct()
+                .toList()
+
+            var bestTag: String? = null
+            var bestVer = ""
+            for (tag in tags) {
+                val ver = tag.removePrefix(TAG_PREFIX)
+                if (bestTag == null || compareVersions(ver, bestVer) > 0) {
+                    bestTag = tag
+                    bestVer = ver
+                }
+            }
+            if (bestTag == null) {
+                return UpdateCheckResult(current, false, null)
+            }
+            val info = UpdateInfo(
+                tagName = bestTag,
+                version = bestVer,
+                title = "MyLight Panel Android v$bestVer",
+                notes = "Rilis terbaru $bestTag tersedia di GitHub Releases.",
+                apkUrl = "https://github.com/$REPO/releases/download/$bestTag/$APK_ASSET_NAME",
+                sha256Url = "https://github.com/$REPO/releases/download/$bestTag/$SHA_ASSET_NAME",
+                apkSizeBytes = 0L,
+                publishedAt = "",
+                htmlUrl = "https://github.com/$REPO/releases/tag/$bestTag"
+            )
+            UpdateCheckResult(current, compareVersions(bestVer, current) > 0, info)
+        } catch (e: Exception) {
+            UpdateCheckResult(current, false, null, e.message ?: "Gagal cek feed rilis")
         }
     }
 
@@ -130,7 +195,6 @@ object AppUpdater {
         onProgress: (percent: Int) -> Unit
     ): File = withContext(Dispatchers.IO) {
         val updatesDir = File(context.cacheDir, "updates").apply { mkdirs() }
-        // Clean previous APKs
         updatesDir.listFiles()?.forEach { if (it.isFile) it.delete() }
         val targetFile = File(updatesDir, APK_ASSET_NAME)
 
