@@ -589,6 +589,10 @@ export default function App() {
           >
             {loginBusy ? 'Memverifikasi...' : 'Masuk'}
           </button>
+
+          <p className="mt-4 text-center text-[11px] text-slate-500">
+            Lupa password? Jalankan <code className="rounded bg-slate-800/80 px-1.5 py-0.5 text-slate-300">sudo mylight reset</code> di SSH server.
+          </p>
         </form>
       </div>
     );

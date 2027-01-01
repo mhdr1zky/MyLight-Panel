@@ -123,8 +123,11 @@ export function saveUpdateConfig(patch: Partial<UpdateConfig>): UpdateConfig {
   return next;
 }
 
-function parseSemver(ver: string): [number, number, number] {
+const PANEL_TAG_REGEX = /^v?\d+\.\d+\.\d+$/i;
+
+function parseSemver(ver: string): [number, number, number] | null {
   const clean = ver.trim().replace(/^v/i, '').split('-')[0];
+  if (!/^\d+\.\d+\.\d+$/.test(clean)) return null;
   const parts = clean.split('.').map((n) => Number.parseInt(n, 10));
   return [
     Number.isFinite(parts[0]) ? parts[0] : 0,
@@ -136,11 +139,56 @@ function parseSemver(ver: string): [number, number, number] {
 export function isNewerVersion(latest: string, current: string): boolean {
   const a = parseSemver(latest);
   const b = parseSemver(current);
+  if (!a || !b) return false;
   for (let i = 0; i < 3; i++) {
     if (a[i] > b[i]) return true;
     if (a[i] < b[i]) return false;
   }
   return false;
+}
+
+interface GitHubReleaseAsset {
+  name?: string;
+  browser_download_url?: string;
+  size?: number;
+}
+
+interface GitHubRelease {
+  tag_name?: string;
+  name?: string;
+  html_url?: string;
+  body?: string;
+  published_at?: string;
+  draft?: boolean;
+  prerelease?: boolean;
+  assets?: GitHubReleaseAsset[];
+}
+
+function pickLatestPanelRelease(releases: GitHubRelease[]): GitHubRelease | null {
+  const candidates = releases.filter((rel) => {
+    if (!rel || rel.draft || rel.prerelease) return false;
+    const tag = String(rel.tag_name || '').trim();
+    return PANEL_TAG_REGEX.test(tag);
+  });
+
+  if (candidates.length === 0) return null;
+
+  const pickHighest = (list: GitHubRelease[]): GitHubRelease | null => {
+    let best: GitHubRelease | null = null;
+    for (const rel of list) {
+      const tag = String(rel.tag_name || '').trim();
+      if (!best || isNewerVersion(tag, String(best.tag_name || ''))) {
+        best = rel;
+      }
+    }
+    return best;
+  };
+
+  // Prefer the newest panel release that already has the prebuilt tarball attached
+  const withAsset = candidates.filter(
+    (rel) => Array.isArray(rel.assets) && rel.assets.some((a) => a.name === ASSET_NAME)
+  );
+  return pickHighest(withAsset) || pickHighest(candidates);
 }
 
 function githubHeaders(): Record<string, string> {
@@ -441,6 +489,27 @@ export async function applyUpdate(opts?: { trigger?: 'manual' | 'auto' }): Promi
       'update.sh',
     ]) {
       copyIfExists(path.join(stageDir, script), path.join(APP_ROOT, script));
+    }
+
+    // Install/refresh short CLI command /usr/local/bin/mylight on Linux when running as root
+    if (process.platform === 'linux') {
+      const cliWrapper = path.join(APP_ROOT, 'deploy', 'mylight-cli.sh');
+      if (fs.existsSync(cliWrapper)) {
+        try {
+          fs.chmodSync(cliWrapper, 0o755);
+          if (typeof process.getuid === 'function' && process.getuid() === 0) {
+            const binPath = '/usr/local/bin/mylight';
+            fs.writeFileSync(
+              binPath,
+              `#!/usr/bin/env bash\nexec bash "${cliWrapper}" "$@"\n`,
+              { mode: 0o755 }
+            );
+            fs.chmodSync(binPath, 0o755);
+          }
+        } catch {
+          // Ignore if /usr/local/bin is not writable
+        }
+      }
     }
 
     if (lockChanged) {

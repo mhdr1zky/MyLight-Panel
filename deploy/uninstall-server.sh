@@ -14,6 +14,7 @@ echo ">>> Menghentikan dan menghapus layanan ${SERVICE_NAME}..."
 systemctl stop "$SERVICE_NAME" 2>/dev/null || true
 systemctl disable "$SERVICE_NAME" 2>/dev/null || true
 rm -f "/etc/systemd/system/${SERVICE_NAME}"
+rm -f /usr/local/bin/mylight
 systemctl daemon-reload
 
 echo ""

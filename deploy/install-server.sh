@@ -327,6 +327,16 @@ systemctl daemon-reload
 systemctl enable "${SERVICE_NAME}"
 systemctl restart "${SERVICE_NAME}"
 
+# Pasang perintah singkat "mylight" (seperti "bt" di aaPanel)
+if [ -f "${APP_DIR}/deploy/mylight-cli.sh" ]; then
+  chmod +x "${APP_DIR}/deploy/mylight-cli.sh" 2>/dev/null || true
+  cat > /usr/local/bin/mylight <<EOF
+#!/usr/bin/env bash
+exec bash "${APP_DIR}/deploy/mylight-cli.sh" "\$@"
+EOF
+  chmod 755 /usr/local/bin/mylight
+fi
+
 # Buka port firewall UFW jika aktif & mode akses langsung
 UFW_NOTE=""
 if [ "$PANEL_HOST" = "0.0.0.0" ] && command -v ufw >/dev/null 2>&1; then
@@ -386,6 +396,9 @@ else
 fi
 echo ""
 echo "  Perintah berguna:"
+echo "    Menu CLI      : sudo mylight"
+echo "    Reset pass    : sudo mylight reset"
+echo "    Info akses    : sudo mylight info"
 echo "    Cek status    : sudo systemctl status mylight-panel"
 echo "    Lihat log     : sudo journalctl -u mylight-panel -f"
 echo "    Restart       : sudo systemctl restart mylight-panel"

@@ -6,7 +6,7 @@ import { Router, type NextFunction, type Request, type Response } from 'express'
 import { getEffectiveBasePath, withBasePath } from './utils/basePath';
 import { DATA_DIR, getSigningKey } from './utils/crypto';
 
-const AUTH_FILE_PATH = path.join(DATA_DIR, 'auth.json');
+export const AUTH_FILE_PATH = path.join(DATA_DIR, 'auth.json');
 const SESSION_COOKIE = 'mylight_session';
 const GATE_COOKIE = 'mylight_gate';
 const SESSION_TTL_SEC = 7 * 24 * 60 * 60; // 7 days
@@ -44,7 +44,7 @@ const LOCKOUT_WINDOW_MS = 5 * 60 * 1000;
 let cachedConfig: StoredAuthConfig | null = null;
 let cachedMtimeMs = -1;
 
-function loadAuthConfig(): StoredAuthConfig {
+export function loadAuthConfig(): StoredAuthConfig {
   try {
     if (!fs.existsSync(AUTH_FILE_PATH)) {
       cachedConfig = {};
@@ -66,7 +66,7 @@ function loadAuthConfig(): StoredAuthConfig {
   }
 }
 
-function saveAuthConfig(next: StoredAuthConfig): void {
+export function saveAuthConfig(next: StoredAuthConfig): void {
   if (!fs.existsSync(DATA_DIR)) {
     fs.mkdirSync(DATA_DIR, { recursive: true, mode: 0o700 });
   }
@@ -85,7 +85,7 @@ function saveAuthConfig(next: StoredAuthConfig): void {
   cachedConfig = payload;
 }
 
-function hashPassword(password: string): string {
+export function hashPassword(password: string): string {
   const salt = crypto.randomBytes(16);
   const derived = crypto.scryptSync(password, salt, 64);
   return `scrypt:${salt.toString('base64')}:${derived.toString('base64')}`;
@@ -119,7 +119,7 @@ function getEnvGateCode(): string {
     .replace(/^\/+|\/+$/g, '');
 }
 
-function getTokenVersion(): number {
+export function getTokenVersion(): number {
   const cfg = loadAuthConfig();
   return typeof cfg.tokenVersion === 'number' && Number.isFinite(cfg.tokenVersion)
     ? cfg.tokenVersion
@@ -195,6 +195,19 @@ export function ensureAutoGateIfEnabled(): { created: boolean; gateCode: string 
     gateCode: generated,
   });
   return { created: true, gateCode: generated };
+}
+
+export function validateUsername(
+  raw: string
+): { ok: true; username: string } | { ok: false; error: string } {
+  const cleaned = raw.trim();
+  if (cleaned.length < 3 || cleaned.length > 40 || !/^[a-zA-Z0-9._-]+$/.test(cleaned)) {
+    return {
+      ok: false,
+      error: 'Username minimal 3 karakter (hanya huruf, angka, titik, underscore, atau tanda hubung).',
+    };
+  }
+  return { ok: true, username: cleaned };
 }
 
 export function validateGateCode(raw: string): { ok: true; code: string } | { ok: false; error: string } {
@@ -538,12 +551,12 @@ authRouter.post('/change-password', requireAuth, (req, res) => {
     return;
   }
 
-  if (newUsername.length < 3 || newUsername.length > 40 || !/^[a-zA-Z0-9._-]+$/.test(newUsername)) {
-    res.status(400).json({
-      error: 'Username minimal 3 karakter (hanya huruf, angka, titik, underscore, atau tanda hubung).',
-    });
+  const userCheck = validateUsername(newUsername);
+  if (!userCheck.ok) {
+    res.status(400).json({ error: userCheck.error });
     return;
   }
+  const validatedUser = userCheck.username;
 
   if (newPassword.length < 6) {
     res.status(400).json({ error: 'Password baru minimal 6 karakter.' });
@@ -554,13 +567,13 @@ authRouter.post('/change-password', requireAuth, (req, res) => {
   const nextVersion = getTokenVersion() + 1;
   saveAuthConfig({
     ...cur,
-    username: newUsername,
+    username: validatedUser,
     passwordHash: hashPassword(newPassword),
     tokenVersion: nextVersion,
   });
 
   // Issue fresh cookies so the current browser stays logged in while old sessions are invalidated
-  setSessionCookie(req, res, newUsername);
+  setSessionCookie(req, res, validatedUser);
   const activeGate = getActiveGateCode();
   if (activeGate) {
     setGateCookie(req, res, activeGate);
@@ -569,7 +582,7 @@ authRouter.post('/change-password', requireAuth, (req, res) => {
   res.json({
     ok: true,
     authEnabled: true,
-    username: newUsername,
+    username: validatedUser,
     message: 'Username & password login berhasil diperbarui. Sesi lama di perangkat lain otomatis keluar.',
   });
 });

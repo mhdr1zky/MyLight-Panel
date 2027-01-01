@@ -241,12 +241,17 @@ sudo tailscale serve --bg 4100
 
 | Kebutuhan | Perintah |
 | :--- | :--- |
-| Cek status apakah berjalan | `sudo systemctl status mylight-panel` |
-| Lihat log real-time | `sudo journalctl -u mylight-panel -f` |
-| Restart panel | `sudo systemctl restart mylight-panel` |
+| Menu manajemen CLI (mirip `bt` di aaPanel) | `sudo mylight` |
+| **Reset password login dashboard** | `sudo mylight reset` |
+| Ubah username login dashboard | `sudo mylight user` |
+| Lihat URL akses, port & kode gerbang | `sudo mylight info` |
+| Matikan / acak / ubah kode gerbang | `sudo mylight gate off` / `sudo mylight gate random` |
+| Cek status apakah berjalan | `sudo systemctl status mylight-panel` (atau `sudo mylight status`) |
+| Lihat log real-time | `sudo journalctl -u mylight-panel -f` (atau `sudo mylight logs`) |
+| Restart panel | `sudo systemctl restart mylight-panel` (atau `sudo mylight restart`) |
 | Hentikan panel | `sudo systemctl stop mylight-panel` |
 | Update otomatis ke versi terbaru | `sudo bash /opt/mylight-panel/update.sh` |
-| Ganti password / port / setting | `sudo nano /opt/mylight-panel/.env` lalu `sudo systemctl restart mylight-panel` |
+| Ganti port / setting env | `sudo nano /opt/mylight-panel/.env` lalu `sudo mylight restart` |
 | Hapus instalasi (uninstall aman) | `sudo bash /opt/mylight-panel/deploy/uninstall-server.sh` |
 
 **Backup & Pindah Perangkat:**
@@ -262,7 +267,7 @@ Buka menu **Servers & Settings** di dalam dashboard → masukkan passphrase mini
 | **Port sudah dipakai aplikasi lain** | Ubah port langsung lewat **Servers & Settings → Port Panel & Firewall (UFW)** (tersedia tombol **Port Acak** + auto-restart `systemd`), atau edit `PORT=` di `/opt/mylight-panel/.env` lalu restart service. |
 | **Tidak bisa dibuka dari HP/laptop lain (Server)** | Pastikan `HOST=0.0.0.0` di `/opt/mylight-panel/.env`, klik **Buka Port di UFW** pada menu **Servers & Settings → Port Panel & Firewall (UFW)** (atau jalankan `sudo ufw allow <PORT>/tcp`), dan pastikan port juga dibuka di firewall cloud VPS (Oracle / AWS / GCP / dll.). |
 | **Build gagal kehabisan RAM di STB** | Tambahkan swap sementara atau gunakan **Cara 3 (Prebuilt)** di atas. |
-| **Lupa password login dashboard / kode gerbang** | Hapus override UI dengan `sudo rm -f /opt/mylight-panel/server/data/auth.json && sudo systemctl restart mylight-panel` (kembali ke nilai di `/opt/mylight-panel/.env`). Cek password awal di `sudo cat /opt/mylight-panel/.env`. |
+| **Lupa password login dashboard / kode gerbang** | Jalankan **`sudo mylight reset`** lewat SSH untuk mereset password langsung (input tersembunyi, otomatis restart & hapus lockout). Gunakan **`sudo mylight info`** untuk melihat URL & kode gerbang, atau **`sudo mylight gate off`** untuk mematikan gerbang. (Di Windows/desktop: `npm run reset-password`). |
 | **Muncul `404 Not Found` saat buka IP panel** | Fitur **Kode Gerbang Akses** sedang aktif. Buka link lengkapnya, misalnya `http://IP-SERVER:PORT/kodeakses` (atau cek `MYLIGHT_GATE_CODE` di `/opt/mylight-panel/.env`). |
 | **Terminal / grafik live tidak mau konek lewat Nginx** | Pastikan config Nginx memuat `proxy_http_version 1.1;`, `Upgrade`, dan `Connection "upgrade";` seperti di `deploy/nginx-reverse-proxy.conf.example`. |
 | **Error `npm` execution policy di PowerShell** | Gunakan `start-windows.bat` atau ketik `npm.cmd` sebagai pengganti `npm`. |
@@ -297,6 +302,7 @@ Buka menu **Servers & Settings** di dalam dashboard → masukkan passphrase mini
 ├── deploy/
 │   ├── install-server.sh       # Installer otomatis 1 perintah Server / VPS / STB
 │   ├── install-prebuilt.sh     # Installer prebuilt untuk STB RAM sangat kecil
+│   ├── mylight-cli.sh          # Wrapper CLI singkat "mylight" (reset password, info, dll.)
 │   ├── uninstall-server.sh     # Uninstaller aman
 │   ├── mylight-panel.service   # Template systemd service
 │   ├── .env.example            # Template konfigurasi environment
