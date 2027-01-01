@@ -37,6 +37,7 @@ import type {
   DockerConfig,
   FluffyChatBackupList,
   FluffyChatMatrixStatus,
+  FluffyChatMatrixUsersResponse,
   FluffyChatReleaseInfo,
   FluffyChatStatusResponse,
   PluginHostPreflight,
@@ -1448,6 +1449,25 @@ export const api = {
     request<{ ok: true; output: string }>(
       `/api/devices/${encodeURIComponent(id)}/plugins/fluffychat/matrix/uninstall`,
       { method: 'DELETE', body: JSON.stringify({ removeData }) }
+    ),
+  listFluffyChatMatrixUsers: (id: string) =>
+    request<FluffyChatMatrixUsersResponse>(
+      `/api/devices/${encodeURIComponent(id)}/plugins/fluffychat/matrix/users`
+    ),
+  createFluffyChatMatrixUser: (id: string, payload: { username: string; password: string }) =>
+    request<{ ok: true; userId: string; output: string }>(
+      `/api/devices/${encodeURIComponent(id)}/plugins/fluffychat/matrix/users`,
+      { method: 'POST', body: JSON.stringify(payload) }
+    ),
+  resetFluffyChatMatrixPassword: (id: string, payload: { username: string; password?: string }) =>
+    request<{ ok: true; userId: string; output: string }>(
+      `/api/devices/${encodeURIComponent(id)}/plugins/fluffychat/matrix/users/reset-password`,
+      { method: 'POST', body: JSON.stringify(payload) }
+    ),
+  deactivateFluffyChatMatrixUser: (id: string, username: string) =>
+    request<{ ok: true; userId: string; output: string }>(
+      `/api/devices/${encodeURIComponent(id)}/plugins/fluffychat/matrix/users/deactivate`,
+      { method: 'POST', body: JSON.stringify({ username }) }
     ),
   listFluffyChatBackups: (id: string) =>
     request<FluffyChatBackupList>(

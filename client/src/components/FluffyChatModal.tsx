@@ -6,6 +6,7 @@ import {
   Copy,
   Download,
   ExternalLink,
+  KeyRound,
   MessageCircle,
   Power,
   PowerOff,
@@ -16,12 +17,16 @@ import {
   Server,
   Settings,
   Trash2,
+  UserPlus,
+  Users,
+  UserX,
   X,
 } from 'lucide-react';
 import { api, formatBytes } from '../api';
 import type {
   FluffyChatBackupList,
   FluffyChatMatrixStatus,
+  FluffyChatMatrixUsersResponse,
   FluffyChatReleaseInfo,
   FluffyChatStatusResponse,
 } from '../types';
@@ -35,7 +40,7 @@ interface FluffyChatModalProps {
   onOpenCloudflare?: () => void;
 }
 
-type ModalTab = 'setup' | 'matrix' | 'backup' | 'routing' | 'config';
+type ModalTab = 'setup' | 'matrix' | 'users' | 'backup' | 'routing' | 'config';
 
 export function FluffyChatModal({
   deviceId,
@@ -94,10 +99,18 @@ export function FluffyChatModal({
   const [mxHomeserverUrl, setMxHomeserverUrl] = useState('');
   const [mxPort, setMxPort] = useState(6167);
   const [mxAllowReg, setMxAllowReg] = useState(true);
+  const [mxRegMode, setMxRegMode] = useState<'off' | 'token' | 'open'>('token');
   const [mxRegToken, setMxRegToken] = useState('');
   const [mxAllowFed, setMxAllowFed] = useState(false);
   const [mxLockPreset, setMxLockPreset] = useState(false);
   const [mxRemoveData, setMxRemoveData] = useState(false);
+
+  // Matrix user management
+  const [mxUsersData, setMxUsersData] = useState<FluffyChatMatrixUsersResponse | null>(null);
+  const [mxUsersLoading, setMxUsersLoading] = useState(false);
+  const [newUsername, setNewUsername] = useState('');
+  const [newPassword, setNewPassword] = useState('');
+  const [mxUserOutput, setMxUserOutput] = useState<string | null>(null);
 
   // Backup & restore
   const [backups, setBackups] = useState<FluffyChatBackupList | null>(null);
@@ -149,8 +162,11 @@ export function FluffyChatModal({
       if (m.config) {
         setMxServerName(m.config.serverName || '');
         setMxPort(m.config.port || 6167);
-        setMxAllowReg(Boolean(m.config.allowRegistration));
-        setMxRegToken(m.config.registrationToken || '');
+        const allow = Boolean(m.config.allowRegistration);
+        const tok = m.config.registrationToken || '';
+        setMxAllowReg(allow);
+        setMxRegToken(tok);
+        setMxRegMode(!allow ? 'off' : tok ? 'token' : 'open');
         setMxAllowFed(Boolean(m.config.allowFederation));
         setMxHomeserverUrl((prev) => prev || `https://${m.config!.serverName}`);
       }
@@ -294,11 +310,17 @@ export function FluffyChatModal({
   };
 
   const handleSaveMatrixConfig = async () => {
+    const allowRegistration = mxRegMode !== 'off';
+    const tokenToSave = mxRegMode === 'token' ? mxRegToken.trim() : '';
+    if (mxRegMode === 'token' && !tokenToSave) {
+      onNotify('error', 'Isi Token Registrasi atau pilih mode Publik Terbuka / Mati.');
+      return;
+    }
     setBusy(true);
     try {
       const res = await api.saveFluffyChatMatrixConfig(deviceId, {
-        allowRegistration: mxAllowReg,
-        registrationToken: mxRegToken.trim(),
+        allowRegistration,
+        registrationToken: tokenToSave,
         allowFederation: mxAllowFed,
       });
       onNotify('success', res.output);
@@ -308,6 +330,93 @@ export function FluffyChatModal({
     } finally {
       setBusy(false);
     }
+  };
+
+  const handleLoadMatrixUsers = async () => {
+    setMxUsersLoading(true);
+    setMxUserOutput(null);
+    try {
+      const res = await api.listFluffyChatMatrixUsers(deviceId);
+      setMxUsersData(res);
+    } catch (err) {
+      onNotify('error', err instanceof Error ? err.message : 'Gagal memuat daftar pengguna');
+    } finally {
+      setMxUsersLoading(false);
+    }
+  };
+
+  const handleCreateMatrixUser = async () => {
+    const u = newUsername.trim().toLowerCase();
+    if (!u || newPassword.length < 6) {
+      onNotify('error', 'Isi username dan password (minimal 6 karakter).');
+      return;
+    }
+    setBusy(true);
+    setMxUserOutput(null);
+    try {
+      const res = await api.createFluffyChatMatrixUser(deviceId, {
+        username: u,
+        password: newPassword,
+      });
+      setMxUserOutput(res.output);
+      setNewUsername('');
+      setNewPassword('');
+      onNotify('success', `Akun ${res.userId} dibuat.`);
+      await handleLoadMatrixUsers();
+    } catch (err) {
+      onNotify('error', err instanceof Error ? err.message : 'Gagal membuat akun Matrix');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleResetMatrixPassword = async (userId: string) => {
+    const username = userId.replace(/^@/, '').split(':')[0];
+    const custom = window.prompt(
+      `Password baru untuk ${userId} (kosongkan agar Continuwuity membuat password acak):`,
+      ''
+    );
+    if (custom === null) return;
+    setBusy(true);
+    setMxUserOutput(null);
+    try {
+      const res = await api.resetFluffyChatMatrixPassword(deviceId, {
+        username,
+        password: custom.trim() || undefined,
+      });
+      setMxUserOutput(res.output);
+      onNotify('success', `Password ${userId} di-reset.`);
+    } catch (err) {
+      onNotify('error', err instanceof Error ? err.message : 'Gagal mereset password');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleDeactivateMatrixUser = async (userId: string) => {
+    const username = userId.replace(/^@/, '').split(':')[0];
+    if (!window.confirm(`Nonaktifkan akun ${userId}? Akun akan dikeluarkan dari semua ruang chat.`)) {
+      return;
+    }
+    setBusy(true);
+    setMxUserOutput(null);
+    try {
+      const res = await api.deactivateFluffyChatMatrixUser(deviceId, username);
+      setMxUserOutput(res.output);
+      onNotify('success', `Akun ${userId} dinonaktifkan.`);
+      await handleLoadMatrixUsers();
+    } catch (err) {
+      onNotify('error', err instanceof Error ? err.message : 'Gagal menonaktifkan akun');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const randomToken = () => {
+    const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789';
+    const arr = new Uint8Array(16);
+    crypto.getRandomValues(arr);
+    setMxRegToken(Array.from(arr, (b) => chars[b % chars.length]).join(''));
   };
 
   const handlePointFluffy = async () => {
@@ -634,6 +743,7 @@ export function FluffyChatModal({
             [
               { id: 'setup', label: 'Install & Aktivasi', icon: Download },
               { id: 'matrix', label: 'Server Matrix (Ringan)', icon: Server },
+              { id: 'users', label: 'Pengguna', icon: Users },
               { id: 'backup', label: 'Backup', icon: Archive },
               { id: 'routing', label: 'Arahkan (Port & Tunnel)', icon: Route },
               { id: 'config', label: 'Atur (Homeserver & JSON)', icon: Settings },
@@ -989,51 +1099,116 @@ export function FluffyChatModal({
 
                   {/* Registration & Federation Settings */}
                   <div className="space-y-3 rounded-2xl border border-slate-800 bg-slate-950/60 p-4">
-                    <h4 className="font-bold text-slate-100">Pengaturan Akun &amp; Federation</h4>
-                    <div className="flex flex-wrap gap-4 text-[11px] text-slate-300">
-                      <label className="flex items-center gap-1.5">
-                        <input
-                          type="checkbox"
-                          checked={mxAllowReg}
-                          onChange={(e) => setMxAllowReg(e.target.checked)}
-                        />
-                        Izinkan registrasi akun baru
-                      </label>
-                      <label className="flex items-center gap-1.5">
-                        <input
-                          type="checkbox"
-                          checked={mxAllowFed}
-                          onChange={(e) => setMxAllowFed(e.target.checked)}
-                        />
-                        Federation aktif
-                      </label>
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <h4 className="font-bold text-slate-100">Signup Publik &amp; Federation</h4>
+                      <span
+                        className={`rounded-full border px-2 py-0.5 text-[10px] font-semibold ${
+                          mxRegMode === 'off'
+                            ? 'border-slate-700 bg-slate-900 text-slate-400'
+                            : mxRegMode === 'open'
+                            ? 'border-amber-500/30 bg-amber-500/10 text-amber-300'
+                            : 'border-emerald-500/30 bg-emerald-500/10 text-emerald-300'
+                        }`}
+                      >
+                        {mxRegMode === 'off'
+                          ? 'Signup: Mati'
+                          : mxRegMode === 'open'
+                          ? 'Signup: Publik Terbuka'
+                          : 'Signup: Publik + Token'}
+                      </span>
                     </div>
-                    {mxAllowReg && (
-                      <div className="space-y-2">
-                        <div className="flex items-center gap-2">
-                          <input
-                            value={mxRegToken}
-                            onChange={(e) => setMxRegToken(e.target.value)}
-                            placeholder="Kosongkan untuk pendaftaran publik tanpa token"
-                            className="flex-1 rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 font-mono text-[11px] text-emerald-300"
-                          />
-                          {mxRegToken && (
-                            <button
-                              type="button"
-                              onClick={() => copyText(mxRegToken, 'Registration token')}
-                              className="rounded-lg border border-slate-700 bg-slate-900 p-2 text-slate-300 hover:bg-slate-800"
-                            >
-                              <Copy className="h-3.5 w-3.5" />
-                            </button>
-                          )}
-                        </div>
-                        <p className="text-[10px] text-slate-400">
-                          {mxRegToken.trim()
-                            ? 'Publik bisa mendaftar lewat halaman /register menggunakan token di atas.'
-                            : 'Mode registrasi publik terbuka (tanpa token). Isi token jika ingin membatasi pendaftar.'}
-                        </p>
+
+                    <div className="grid gap-2 sm:grid-cols-3">
+                      {(
+                        [
+                          { id: 'off', label: 'Mati (Admin saja)', desc: 'Tombol Sign up disembunyikan' },
+                          { id: 'token', label: 'Publik + Token', desc: 'Daftar pakai token rahasia' },
+                          { id: 'open', label: 'Publik Terbuka', desc: 'Siapa pun daftar tanpa token' },
+                        ] as const
+                      ).map((opt) => (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          onClick={() => setMxRegMode(opt.id)}
+                          className={`rounded-xl border p-2.5 text-left transition ${
+                            mxRegMode === opt.id
+                              ? 'border-violet-500/60 bg-violet-500/15 text-violet-100'
+                              : 'border-slate-800 bg-slate-900/60 text-slate-400 hover:border-slate-700'
+                          }`}
+                        >
+                          <div className="text-[11px] font-semibold">{opt.label}</div>
+                          <div className="mt-0.5 text-[10px] opacity-80">{opt.desc}</div>
+                        </button>
+                      ))}
+                    </div>
+
+                    {mxRegMode === 'token' && (
+                      <div className="flex items-center gap-2">
+                        <input
+                          value={mxRegToken}
+                          onChange={(e) => setMxRegToken(e.target.value)}
+                          placeholder="Token registrasi rahasia"
+                          className="flex-1 rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 font-mono text-[11px] text-emerald-300"
+                        />
+                        <button
+                          type="button"
+                          onClick={randomToken}
+                          className="rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-[10px] font-semibold text-slate-200 hover:bg-slate-800"
+                        >
+                          Acak
+                        </button>
+                        {mxRegToken && (
+                          <button
+                            type="button"
+                            onClick={() => copyText(mxRegToken, 'Registration token')}
+                            className="rounded-lg border border-slate-700 bg-slate-900 p-2 text-slate-300 hover:bg-slate-800"
+                          >
+                            <Copy className="h-3.5 w-3.5" />
+                          </button>
+                        )}
                       </div>
                     )}
+
+                    {mxRegMode === 'open' && (
+                      <div className="rounded-xl border border-amber-500/25 bg-amber-500/10 p-2.5 text-[10px] text-amber-200">
+                        Mode <strong>Publik Terbuka</strong> mengizinkan siapa saja membuat akun tanpa token. Aktifkan <strong>Publik + Token</strong> atau <strong>Mati</strong> kapan saja jika mulai ada akun spam.
+                      </div>
+                    )}
+
+                    {mxRegMode !== 'off' && (defaultHomeserver || mxHomeserverUrl) && (
+                      <div className="flex items-center gap-2 text-[11px]">
+                        <span className="shrink-0 text-slate-400">Link Daftar:</span>
+                        <code className="flex-1 truncate rounded border border-slate-700 bg-slate-900 px-2 py-1 text-cyan-300">
+                          {`${(defaultHomeserver || mxHomeserverUrl).replace(/\/+$/, '')}${
+                            (defaultHomeserver || mxHomeserverUrl).includes('.ts.net') ? '/chat' : ''
+                          }/register`}
+                        </code>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            copyText(
+                              `${(defaultHomeserver || mxHomeserverUrl).replace(/\/+$/, '')}${
+                                (defaultHomeserver || mxHomeserverUrl).includes('.ts.net') ? '/chat' : ''
+                              }/register`,
+                              'Link pendaftaran'
+                            )
+                          }
+                          className="rounded border border-slate-700 bg-slate-900 p-1.5 text-slate-300 hover:bg-slate-800"
+                        >
+                          <Copy className="h-3 w-3" />
+                        </button>
+                      </div>
+                    )}
+
+                    <label className="flex items-center gap-1.5 text-[11px] text-slate-300">
+                      <input
+                        type="checkbox"
+                        checked={mxAllowFed}
+                        onChange={(e) => setMxAllowFed(e.target.checked)}
+                      />
+                      Federation antar server Matrix aktif
+                    </label>
+
                     <div className="flex justify-end">
                       <button
                         onClick={() => void handleSaveMatrixConfig()}
@@ -1090,6 +1265,135 @@ export function FluffyChatModal({
                     >
                       Uninstall Matrix
                     </button>
+                  </div>
+                </>
+              )}
+            </div>
+          ) : tab === 'users' ? (
+            <div className="space-y-4">
+              {!matrixStatus?.installed ? (
+                <div className="rounded-2xl border border-slate-800 bg-slate-950/60 p-6 text-center text-[11px] text-slate-400">
+                  Server Matrix (Continuwuity) belum terpasang. Pasang dulu di tab{' '}
+                  <strong>Server Matrix (Ringan)</strong>.
+                </div>
+              ) : (
+                <>
+                  {/* Create User */}
+                  <div className="space-y-3 rounded-2xl border border-slate-800 bg-slate-950/60 p-4">
+                    <div>
+                      <h4 className="font-bold text-slate-100">Buat Akun Matrix (Admin)</h4>
+                      <p className="mt-0.5 text-[11px] text-slate-400">
+                        Bisa membuat akun kapan saja <strong>meskipun signup publik dimatikan</strong>.
+                      </p>
+                    </div>
+                    <div className="grid gap-3 sm:grid-cols-2">
+                      <div>
+                        <label className="mb-1 block text-[10px] font-semibold text-slate-400">
+                          Username (huruf kecil, tanpa spasi)
+                        </label>
+                        <input
+                          value={newUsername}
+                          onChange={(e) =>
+                            setNewUsername(e.target.value.toLowerCase().replace(/[^a-z0-9._=-]/g, ''))
+                          }
+                          placeholder="contoh: budi"
+                          className="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 font-mono text-[11px] text-slate-100"
+                        />
+                      </div>
+                      <div>
+                        <label className="mb-1 block text-[10px] font-semibold text-slate-400">
+                          Password (min 6 karakter, tanpa spasi)
+                        </label>
+                        <input
+                          type="password"
+                          value={newPassword}
+                          onChange={(e) => setNewPassword(e.target.value)}
+                          placeholder="Password akun"
+                          className="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs text-slate-100"
+                        />
+                      </div>
+                    </div>
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="font-mono text-[10px] text-violet-300">
+                        ID: @{newUsername || 'user'}:{matrixStatus.config?.serverName || 'server'}
+                      </span>
+                      <button
+                        onClick={() => void handleCreateMatrixUser()}
+                        disabled={busy}
+                        className="inline-flex items-center gap-1.5 rounded-lg bg-violet-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-violet-500 disabled:opacity-50"
+                      >
+                        <UserPlus className="h-3.5 w-3.5" /> Buat Akun
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="rounded-xl border border-amber-500/25 bg-amber-500/10 p-2.5 text-[11px] text-amber-200">
+                    Continuwuity tidak menyediakan REST Admin API bawaan, sehingga baca/tambah/reset/nonaktifkan akun menjeda <code>conduwuit.service</code> sebentar (~2–5 detik) lalu otomatis aktif kembali.
+                  </div>
+
+                  {mxUserOutput && (
+                    <pre className="max-h-40 overflow-auto whitespace-pre-wrap rounded-xl border border-cyan-500/30 bg-slate-950 p-3 font-mono text-[10px] text-cyan-200">
+                      {mxUserOutput}
+                    </pre>
+                  )}
+
+                  {/* User List */}
+                  <div className="space-y-2.5 rounded-2xl border border-slate-800 bg-slate-950/60 p-4">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <h4 className="font-bold text-slate-100">
+                        Daftar Pengguna Lokal
+                        {mxUsersData && (
+                          <span className="ml-2 text-[11px] font-normal text-slate-400">
+                            ({mxUsersData.users.length} akun)
+                          </span>
+                        )}
+                      </h4>
+                      <button
+                        onClick={() => void handleLoadMatrixUsers()}
+                        disabled={mxUsersLoading || busy}
+                        className="inline-flex items-center gap-1 rounded-lg border border-cyan-500/40 bg-cyan-500/10 px-3 py-1 text-[11px] font-semibold text-cyan-200 hover:bg-cyan-500/20 disabled:opacity-50"
+                      >
+                        <RefreshCw className={`h-3 w-3 ${mxUsersLoading ? 'animate-spin' : ''}`} />
+                        {mxUsersData ? 'Refresh Pengguna' : 'Muat Daftar Pengguna'}
+                      </button>
+                    </div>
+
+                    {!mxUsersData ? (
+                      <div className="rounded-xl border border-dashed border-slate-800 py-8 text-center text-[11px] text-slate-500">
+                        Klik <strong>Muat Daftar Pengguna</strong> untuk membaca akun dari database Matrix.
+                      </div>
+                    ) : mxUsersData.users.length === 0 ? (
+                      <div className="rounded-xl border border-dashed border-slate-800 py-8 text-center text-[11px] text-slate-500">
+                        Belum ada akun terdaftar. Buat akun pertama di form atas atau lewat halaman <code>/register</code>.
+                      </div>
+                    ) : (
+                      <div className="divide-y divide-slate-800/80 overflow-hidden rounded-xl border border-slate-800">
+                        {mxUsersData.users.map((userId) => (
+                          <div
+                            key={userId}
+                            className="flex flex-wrap items-center justify-between gap-2 bg-slate-900/40 px-3 py-2.5 text-[11px]"
+                          >
+                            <code className="font-semibold text-emerald-300">{userId}</code>
+                            <div className="flex items-center gap-1.5">
+                              <button
+                                onClick={() => void handleResetMatrixPassword(userId)}
+                                disabled={busy}
+                                className="inline-flex items-center gap-1 rounded-lg border border-amber-500/40 bg-amber-500/10 px-2.5 py-1 text-[10px] font-semibold text-amber-200 hover:bg-amber-500/20 disabled:opacity-50"
+                              >
+                                <KeyRound className="h-3 w-3" /> Reset Password
+                              </button>
+                              <button
+                                onClick={() => void handleDeactivateMatrixUser(userId)}
+                                disabled={busy}
+                                className="inline-flex items-center gap-1 rounded-lg border border-rose-500/40 bg-rose-500/10 px-2.5 py-1 text-[10px] font-semibold text-rose-200 hover:bg-rose-500/20 disabled:opacity-50"
+                              >
+                                <UserX className="h-3 w-3" /> Nonaktifkan
+                              </button>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    )}
                   </div>
                 </>
               )}

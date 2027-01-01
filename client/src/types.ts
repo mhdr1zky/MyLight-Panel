@@ -1037,6 +1037,12 @@ export interface FluffyChatMatrixStatus {
   } | null;
 }
 
+export interface FluffyChatMatrixUsersResponse {
+  serverName: string;
+  users: string[];
+  raw: string;
+}
+
 export interface FluffyChatBackupList {
   backupDir: string;
   schedule: 'off' | 'daily' | 'weekly';

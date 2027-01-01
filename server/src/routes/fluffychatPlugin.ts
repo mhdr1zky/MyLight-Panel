@@ -280,6 +280,16 @@ function readMatrixServerName() {
   }
 }
 
+function readMatrixAllowReg() {
+  try {
+    const raw = fs.readFileSync('/etc/conduwuit/conduwuit.toml', 'utf8');
+    const m = raw.match(/^\\s*allow_registration\\s*=\\s*(true|false)/m);
+    return m ? m[1] === 'true' : false;
+  } catch {
+    return false;
+  }
+}
+
 http.createServer((req, res) => {
   const rawUrl = req.url || '/';
   let reqPath = '/';
@@ -370,17 +380,21 @@ http.createServer((req, res) => {
   if (isIndex) {
     const baseHref = resolveBaseHref(req);
     let html = fs.readFileSync(filePath, 'utf8').replace(/<base\\s+href="[^"]*">/, '<base href="' + baseHref + '">');
-    const regSnippet =
-      '<a id="ml-reg-pill" href="' + baseHref + 'register" ' +
-      'style="position:fixed;right:20px;bottom:52px;z-index:99999;display:none;align-items:center;gap:6px;' +
-      'padding:10px 16px;border-radius:999px;background:#7c3aed;color:#fff;font:600 13px/1 system-ui,-apple-system,sans-serif;' +
-      'text-decoration:none;box-shadow:0 8px 24px rgba(124,58,237,.45);border:1px solid rgba(255,255,255,.18);">' +
-      '+ Daftar Akun Baru</a>' +
-      '<script>(function(){var el=document.getElementById("ml-reg-pill");if(!el)return;' +
-      'function sync(){var h=location.hash||"";var show=(h===""||h==="#"||h==="#/"||h.indexOf("#/home")===0||h.indexOf("#/login")===0);el.style.display=show?"inline-flex":"none";}' +
-      '["pushState","replaceState"].forEach(function(k){var o=history[k];history[k]=function(){var r=o.apply(this,arguments);sync();return r;};});' +
-      'window.addEventListener("hashchange",sync);window.addEventListener("popstate",sync);setInterval(sync,600);sync();})();</script>';
-    html = html.includes('</body>') ? html.replace('</body>', regSnippet + '</body>') : html + regSnippet;
+    if (readMatrixAllowReg()) {
+      const regSnippet =
+        '<a id="ml-reg-pill" href="' + baseHref + 'register" ' +
+        'style="position:fixed;left:50%;transform:translateX(-50%);bottom:calc(4px + env(safe-area-inset-bottom,0px));' +
+        'z-index:99999;display:none;align-items:center;justify-content:center;' +
+        'width:calc(100% - 64px);max-width:260px;height:28px;border-radius:999px;' +
+        'background:#f5f3ff;color:#5b3fd9;font:600 13px/1 system-ui,-apple-system,Segoe UI,Roboto,sans-serif;' +
+        'text-decoration:none;border:1px solid rgba(124,58,237,0.35);">' +
+        'Sign up</a>' +
+        '<script>(function(){var el=document.getElementById("ml-reg-pill");if(!el)return;' +
+        'function sync(){var h=location.hash||"";var show=(h===""||h==="#"||h==="#/"||h.indexOf("#/home")===0);el.style.display=show?"inline-flex":"none";}' +
+        '["pushState","replaceState"].forEach(function(k){var o=history[k];history[k]=function(){var r=o.apply(this,arguments);sync();return r;};});' +
+        'window.addEventListener("hashchange",sync);window.addEventListener("popstate",sync);setInterval(sync,500);sync();})();</script>';
+      html = html.includes('</body>') ? html.replace('</body>', regSnippet + '</body>') : html + regSnippet;
+    }
     const buf = Buffer.from(html, 'utf8');
     res.setHeader('Content-Length', buf.length);
     res.writeHead(200);
@@ -1766,6 +1780,146 @@ router.delete('/:id/plugins/fluffychat/matrix/uninstall', async (req, res) => {
     });
   } catch (err) {
     res.status(400).json({ error: err instanceof Error ? err.message : 'Gagal menghapus server Matrix' });
+  }
+});
+
+// =========================================================================
+// 9b) Matrix User Management (via Continuwuity maintenance --execute CLI)
+// =========================================================================
+function assertValidMatrixLocalpart(raw: unknown): string {
+  const s = String(raw ?? '')
+    .trim()
+    .toLowerCase()
+    .replace(/^@/, '')
+    .split(':')[0];
+  if (!/^[a-z0-9._=-]{1,64}$/.test(s)) {
+    throw new Error('Username hanya boleh huruf kecil, angka, titik, _, -, = (1–64 karakter).');
+  }
+  return s;
+}
+
+function assertValidMatrixPassword(raw: unknown): string {
+  const s = String(raw ?? '');
+  if (s.length < 6 || s.length > 128) {
+    throw new Error('Password harus 6–128 karakter.');
+  }
+  if (/[\r\n\0\s"']/.test(s)) {
+    throw new Error('Password tidak boleh mengandung spasi, tanda kutip, atau newline.');
+  }
+  return s;
+}
+
+async function readMatrixServerConfig(deviceId: string) {
+  const out = await sshPool.exec(deviceId, `cat ${shellQuote(MATRIX_CONFIG)} 2>/dev/null || true`, 10000);
+  if (!out.stdout.trim()) {
+    throw new Error('Server Matrix (Continuwuity) belum terpasang.');
+  }
+  return parseConduwuitToml(out.stdout);
+}
+
+async function runConduwuitAdmin(deviceId: string, adminCmd: string): Promise<string> {
+  const cmd = [
+    'set -e',
+    `if [ ! -x ${shellQuote(MATRIX_BIN)} ]; then echo "ERROR:NO_BIN"; exit 1; fi`,
+    'WAS_ACTIVE=0',
+    `if systemctl is-active --quiet ${MATRIX_SERVICE} 2>/dev/null; then WAS_ACTIVE=1; fi`,
+    `cleanup() { if [ "$WAS_ACTIVE" = "1" ]; then systemctl start ${MATRIX_SERVICE} 2>/dev/null || true; fi; }`,
+    'trap cleanup EXIT',
+    `if [ "$WAS_ACTIVE" = "1" ]; then systemctl stop ${MATRIX_SERVICE} 2>/dev/null || true; sleep 1; fi`,
+    `echo "===ADMIN_OUT==="`,
+    `timeout 12 ${shellQuote(MATRIX_BIN)} -c ${shellQuote(MATRIX_CONFIG)} --maintenance --execute ${shellQuote(adminCmd)} 2>&1 || true`,
+    'echo "===ADMIN_END==="',
+    'cleanup',
+    'WAS_ACTIVE=0',
+  ].join('\n');
+  const out = await sshPool.exec(deviceId, cmd, 35000);
+  if (out.stdout.includes('ERROR:NO_BIN')) {
+    throw new Error('Binary /usr/local/bin/conduwuit tidak ditemukan.');
+  }
+  const m = out.stdout.match(/===ADMIN_OUT===\r?\n([\s\S]*?)===ADMIN_END===/);
+  return (m ? m[1] : out.stdout)
+    .replace(/\u001b\[[0-9;]*m/g, '')
+    .trim();
+}
+
+router.get('/:id/plugins/fluffychat/matrix/users', async (req, res) => {
+  const deviceId = req.params.id;
+  try {
+    const cfg = await readMatrixServerConfig(deviceId);
+    const raw = await runConduwuitAdmin(deviceId, 'users list');
+    const seen = new Set<string>();
+    const users: string[] = [];
+    const re = new RegExp(`@[a-z0-9._=-]+:${cfg.serverName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`, 'gi');
+    for (const m of raw.matchAll(re)) {
+      const id = m[0];
+      if (!seen.has(id)) {
+        seen.add(id);
+        users.push(id);
+      }
+    }
+    res.json({
+      serverName: cfg.serverName,
+      users,
+      raw,
+    });
+  } catch (err) {
+    res.status(400).json({ error: err instanceof Error ? err.message : 'Gagal memuat daftar pengguna Matrix' });
+  }
+});
+
+router.post('/:id/plugins/fluffychat/matrix/users', async (req, res) => {
+  const deviceId = req.params.id;
+  try {
+    const cfg = await readMatrixServerConfig(deviceId);
+    const username = assertValidMatrixLocalpart(req.body?.username);
+    const password = assertValidMatrixPassword(req.body?.password);
+    const raw = await runConduwuitAdmin(deviceId, `users create-user ${username} ${password}`);
+    if (/error|failed|already|invalid/i.test(raw) && !/created|success/i.test(raw)) {
+      throw new Error(raw || 'Gagal membuat akun Matrix.');
+    }
+    res.json({
+      ok: true,
+      userId: `@${username}:${cfg.serverName}`,
+      output: raw || `Akun @${username}:${cfg.serverName} berhasil dibuat.`,
+    });
+  } catch (err) {
+    res.status(400).json({ error: err instanceof Error ? err.message : 'Gagal membuat akun Matrix' });
+  }
+});
+
+router.post('/:id/plugins/fluffychat/matrix/users/reset-password', async (req, res) => {
+  const deviceId = req.params.id;
+  try {
+    const cfg = await readMatrixServerConfig(deviceId);
+    const username = assertValidMatrixLocalpart(req.body?.username);
+    const password = req.body?.password ? assertValidMatrixPassword(req.body.password) : '';
+    const adminCmd = password
+      ? `users reset-password ${username} ${password}`
+      : `users reset-password ${username}`;
+    const raw = await runConduwuitAdmin(deviceId, adminCmd);
+    res.json({
+      ok: true,
+      userId: `@${username}:${cfg.serverName}`,
+      output: raw || `Password untuk @${username}:${cfg.serverName} telah di-reset.`,
+    });
+  } catch (err) {
+    res.status(400).json({ error: err instanceof Error ? err.message : 'Gagal mereset password pengguna' });
+  }
+});
+
+router.post('/:id/plugins/fluffychat/matrix/users/deactivate', async (req, res) => {
+  const deviceId = req.params.id;
+  try {
+    const cfg = await readMatrixServerConfig(deviceId);
+    const username = assertValidMatrixLocalpart(req.body?.username);
+    const raw = await runConduwuitAdmin(deviceId, `users deactivate @${username}:${cfg.serverName}`);
+    res.json({
+      ok: true,
+      userId: `@${username}:${cfg.serverName}`,
+      output: raw || `Akun @${username}:${cfg.serverName} dinonaktifkan.`,
+    });
+  } catch (err) {
+    res.status(400).json({ error: err instanceof Error ? err.message : 'Gagal menonaktifkan pengguna' });
   }
 });
 
