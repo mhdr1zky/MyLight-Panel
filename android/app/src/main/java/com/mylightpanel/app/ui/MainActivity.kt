@@ -281,9 +281,13 @@ class MainActivity : AppCompatActivity() {
                     .show()
             } else {
                 refreshList()
+                val lastTsLog = if (shouldUseTailscale(profile)) {
+                    val tail = TunnelService.logs.value.takeLast(3).joinToString("\n")
+                    if (tail.isNotEmpty()) "\n\nLog Tailscale:\n$tail" else ""
+                } else ""
                 AlertDialog.Builder(this@MainActivity)
                     .setTitle("Koneksi SSH Gagal")
-                    .setMessage(res.error)
+                    .setMessage(res.error + lastTsLog)
                     .setPositiveButton("OK", null)
                     .show()
             }

@@ -87,8 +87,9 @@ class ShellHandle(
 }
 
 object SshManager {
-    private const val CONNECT_TIMEOUT_MS = 12_000
-    private const val CMD_TIMEOUT_MS = 15_000
+    private const val CONNECT_TIMEOUT_MS = 15_000
+    private const val TAILSCALE_CONNECT_TIMEOUT_MS = 35_000
+    private const val CMD_TIMEOUT_MS = 20_000
 
     /**
      * Parses a local TCP endpoint string returned by tsnetbridge (`127.0.0.1:12345`).
@@ -140,9 +141,10 @@ object SshManager {
             put("ServerAliveInterval", "15")
             put("ServerAliveCountMax", "3")
         }
+        val timeoutMs = if (overrideHost != null) TAILSCALE_CONNECT_TIMEOUT_MS else CONNECT_TIMEOUT_MS
         session.setConfig(config)
-        session.timeout = CONNECT_TIMEOUT_MS
-        session.connect(CONNECT_TIMEOUT_MS)
+        session.timeout = timeoutMs
+        session.connect(timeoutMs)
         return session
     }
 

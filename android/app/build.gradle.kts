@@ -11,8 +11,8 @@ android {
         applicationId = "com.mylightpanel.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = (project.findProperty("versionCode") as String?)?.toIntOrNull() ?: 8
-        versionName = (project.findProperty("versionName") as String?)?.takeIf { it.isNotBlank() } ?: "2.3.1"
+        versionCode = (project.findProperty("versionCode") as String?)?.toIntOrNull() ?: 9
+        versionName = (project.findProperty("versionName") as String?)?.takeIf { it.isNotBlank() } ?: "2.3.2"
 
         ndk {
             abiFilters += listOf("arm64-v8a", "armeabi-v7a")

@@ -626,13 +626,16 @@ func (c *Client) startProxy(ctx context.Context, ts *tsnet.Server, target *url.U
 
 func (c *Client) relayTCP(ctx context.Context, ts *tsnet.Server, clientConn net.Conn, targetAddr string) {
 	defer clientConn.Close()
-	dialCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	c.emitLog("Dialing via Tailscale: " + targetAddr)
+	dialCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
+	start := time.Now()
 	remoteConn, err := ts.Dial(dialCtx, "tcp", targetAddr)
 	if err != nil {
-		c.emitLog("Dial error to " + targetAddr + ": " + err.Error())
+		c.emitLog(fmt.Sprintf("Dial FAILED to %s after %v: %v", targetAddr, time.Since(start).Round(time.Millisecond), err))
 		return
 	}
+	c.emitLog(fmt.Sprintf("Dial OK to %s in %v", targetAddr, time.Since(start).Round(time.Millisecond)))
 	defer remoteConn.Close()
 
 	done := make(chan struct{}, 2)
