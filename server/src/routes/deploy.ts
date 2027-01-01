@@ -1,6 +1,7 @@
 import { Router } from 'express';
 import {
   checkDeploymentUpdates,
+  getDeployProgress,
   getGitCommits,
   initDeployment,
   isDeploying,
@@ -15,10 +16,14 @@ const router = Router();
 // List all deployments for a device
 router.get('/:id/deploy', (req, res) => {
   try {
-    const items = deployStore.listByDevice(req.params.id).map((item) => ({
-      ...item,
-      status: isDeploying(item.id) ? 'deploying' : item.status,
-    }));
+    const items = deployStore.listByDevice(req.params.id).map((item) => {
+      const running = isDeploying(item.id);
+      return {
+        ...item,
+        status: running ? 'deploying' : item.status,
+        progress: running ? getDeployProgress(item.id) : null,
+      };
+    });
     res.json({ deployments: items });
   } catch (err) {
     res.status(500).json({ error: err instanceof Error ? err.message : 'Gagal memuat daftar deploy' });

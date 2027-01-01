@@ -62,7 +62,12 @@ function buildConnectConfig(target: {
   return base;
 }
 
-function execOnClient(client: Client, command: string, timeoutMs = 15000): Promise<ExecResult> {
+function execOnClient(
+  client: Client,
+  command: string,
+  timeoutMs = 15000,
+  onChunk?: (chunk: string, isStderr: boolean) => void
+): Promise<ExecResult> {
   return new Promise((resolve, reject) => {
     let settled = false;
     let stdout = '';
@@ -85,11 +90,15 @@ function execOnClient(client: Client, command: string, timeoutMs = 15000): Promi
       }
 
       stream.on('data', (chunk: Buffer) => {
-        stdout += chunk.toString('utf8');
+        const text = chunk.toString('utf8');
+        stdout += text;
+        onChunk?.(text, false);
       });
 
       stream.stderr.on('data', (chunk: Buffer) => {
-        stderr += chunk.toString('utf8');
+        const text = chunk.toString('utf8');
+        stderr += text;
+        onChunk?.(text, true);
       });
 
       stream.on('close', (code: number | null) => {
@@ -201,7 +210,12 @@ class SshPool {
     }
   }
 
-  async exec(deviceId: string, command: string, timeoutMs = 15000): Promise<ExecResult> {
+  async exec(
+    deviceId: string,
+    command: string,
+    timeoutMs = 15000,
+    onChunk?: (chunk: string, isStderr: boolean) => void
+  ): Promise<ExecResult> {
     const client = await this.getClient(deviceId);
     const entry = this.pool.get(deviceId);
     const wrappedCommand =
@@ -209,7 +223,7 @@ class SshPool {
         ? `sudo -n bash -c ${shellQuote(command)}`
         : command;
     try {
-      return await execOnClient(client, wrappedCommand, timeoutMs);
+      return await execOnClient(client, wrappedCommand, timeoutMs, onChunk);
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       if (/Not connected|Channel open failure|closed|ECONNRESET/i.test(msg)) {

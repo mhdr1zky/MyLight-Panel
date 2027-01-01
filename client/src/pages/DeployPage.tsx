@@ -9,6 +9,7 @@ import {
   GitCommitHorizontal,
   History,
   KeyRound,
+  Loader2,
   Play,
   Plus,
   RefreshCw,
@@ -55,11 +56,20 @@ const STATUS_BADGE: Record<DeploymentItem['status'], { label: string; cls: strin
   uninitialized: { label: 'Belum Di-clone', cls: 'bg-slate-700/70 text-slate-300' },
 };
 
+function formatElapsed(ms: number): string {
+  const totalSec = Math.max(0, Math.floor(ms / 1000));
+  const m = Math.floor(totalSec / 60);
+  const s = totalSec % 60;
+  return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+}
+
 export function DeployPage({ deviceId, onNotify, onOpenFilesPath }: DeployPageProps) {
   const [deployments, setDeployments] = useState<DeploymentItem[]>([]);
   const [nginxSites, setNginxSites] = useState<NginxSiteSummary[]>([]);
   const [loading, setLoading] = useState(true);
   const [busyId, setBusyId] = useState<string | null>(null);
+  const [busyStartedAt, setBusyStartedAt] = useState<number | null>(null);
+  const [tickNow, setTickNow] = useState<number>(() => Date.now());
 
   // Add / Edit modal
   const [modalOpen, setModalOpen] = useState(false);
@@ -97,25 +107,53 @@ export function DeployPage({ deviceId, onNotify, onOpenFilesPath }: DeployPagePr
   // Confirm delete
   const [deleteTarget, setDeleteTarget] = useState<DeploymentItem | null>(null);
 
-  const loadAll = useCallback(async () => {
-    setLoading(true);
+  const loadAll = useCallback(async (silent = false) => {
+    if (!silent) setLoading(true);
     try {
       const [depRes, siteRes] = await Promise.all([
         api.listDeployments(deviceId),
-        api.listNginxSites(deviceId).catch(() => ({ nginxStatus: 'unknown', sites: [] })),
+        silent
+          ? Promise.resolve(null)
+          : api.listNginxSites(deviceId).catch(() => ({ nginxStatus: 'unknown', sites: [] })),
       ]);
       setDeployments(depRes.deployments);
-      setNginxSites(siteRes.sites.filter((s) => s.target.startsWith('/')));
+      if (siteRes) {
+        setNginxSites(siteRes.sites.filter((s) => s.target.startsWith('/')));
+      }
     } catch (err) {
-      onNotify('error', err instanceof Error ? err.message : 'Gagal memuat daftar GitHub Deploy');
+      if (!silent) {
+        onNotify('error', err instanceof Error ? err.message : 'Gagal memuat daftar GitHub Deploy');
+      }
     } finally {
-      setLoading(false);
+      if (!silent) setLoading(false);
     }
   }, [deviceId, onNotify]);
 
   useEffect(() => {
     void loadAll();
   }, [loadAll]);
+
+  const hasActiveDeploy = useMemo(() => {
+    if (busyId && (busyId.startsWith('init:') || busyId.startsWith('run:') || busyId.startsWith('rb:'))) {
+      return true;
+    }
+    return deployments.some((d) => d.status === 'deploying');
+  }, [busyId, deployments]);
+
+  useEffect(() => {
+    if (!hasActiveDeploy) return;
+    setTickNow(Date.now());
+    const pollId = window.setInterval(() => {
+      void loadAll(true);
+    }, 1000);
+    const clockId = window.setInterval(() => {
+      setTickNow(Date.now());
+    }, 1000);
+    return () => {
+      window.clearInterval(pollId);
+      window.clearInterval(clockId);
+    };
+  }, [hasActiveDeploy, loadAll]);
 
   const stats = useMemo(() => {
     const updates = deployments.filter((d) => d.status === 'update_available').length;
@@ -238,6 +276,7 @@ export function DeployPage({ deviceId, onNotify, onOpenFilesPath }: DeployPagePr
 
   const handleInit = async (dep: DeploymentItem) => {
     setBusyId(`init:${dep.id}`);
+    setBusyStartedAt(Date.now());
     try {
       const res = await api.initDeployment(deviceId, dep.id, true);
       if (res.ok) {
@@ -250,11 +289,13 @@ export function DeployPage({ deviceId, onNotify, onOpenFilesPath }: DeployPagePr
       onNotify('error', err instanceof Error ? err.message : 'Gagal init repo');
     } finally {
       setBusyId(null);
+      setBusyStartedAt(null);
     }
   };
 
   const handleDeploy = async (dep: DeploymentItem) => {
     setBusyId(`run:${dep.id}`);
+    setBusyStartedAt(Date.now());
     try {
       const res = await api.runDeployment(deviceId, dep.id);
       if (res.ok) {
@@ -272,11 +313,13 @@ export function DeployPage({ deviceId, onNotify, onOpenFilesPath }: DeployPagePr
       onNotify('error', err instanceof Error ? err.message : 'Gagal menjalankan deploy');
     } finally {
       setBusyId(null);
+      setBusyStartedAt(null);
     }
   };
 
   const handleRollback = async (dep: DeploymentItem, sha?: string) => {
     setBusyId(`rb:${dep.id}`);
+    setBusyStartedAt(Date.now());
     try {
       const res = await api.rollbackDeployment(deviceId, dep.id, sha);
       if (res.ok) {
@@ -292,6 +335,7 @@ export function DeployPage({ deviceId, onNotify, onOpenFilesPath }: DeployPagePr
       onNotify('error', err instanceof Error ? err.message : 'Gagal rollback');
     } finally {
       setBusyId(null);
+      setBusyStartedAt(null);
     }
   };
 
@@ -410,20 +454,44 @@ export function DeployPage({ deviceId, onNotify, onOpenFilesPath }: DeployPagePr
       ) : (
         <div className="space-y-3">
           {deployments.map((dep) => {
-            const badge = STATUS_BADGE[dep.status] || STATUS_BADGE.uninitialized;
-            const isBusy = busyId?.endsWith(`:${dep.id}`);
+            const isActionBusy =
+              busyId === `init:${dep.id}` ||
+              busyId === `run:${dep.id}` ||
+              busyId === `rb:${dep.id}`;
+            const isRunning = dep.status === 'deploying' || isActionBusy;
+            const effectiveStatus = isRunning ? 'deploying' : dep.status;
+            const badge = STATUS_BADGE[effectiveStatus] || STATUS_BADGE.uninitialized;
+            const isBusy = Boolean(busyId?.endsWith(`:${dep.id}`)) || dep.status === 'deploying';
+            const prog = dep.progress;
+            const progressPct = Math.max(4, Math.min(100, prog?.percent ?? 8));
+            const elapsedMs = prog?.startedAt
+              ? Math.max(0, tickNow - Date.parse(prog.startedAt))
+              : busyStartedAt && isActionBusy
+                ? Math.max(0, tickNow - busyStartedAt)
+                : 0;
+            const actionLabel =
+              prog?.action === 'init' || busyId === `init:${dep.id}`
+                ? 'Init / Clone'
+                : prog?.action === 'rollback' || busyId === `rb:${dep.id}`
+                  ? 'Rollback'
+                  : 'Pull & Deploy';
             return (
               <div
                 key={dep.id}
-                className="rounded-2xl border border-slate-800/90 bg-[#0f172a] p-4 transition hover:border-slate-700"
+                className={`rounded-2xl border p-4 transition ${
+                  isRunning
+                    ? 'border-cyan-500/60 bg-[#0f172a] shadow-[0_0_24px_-8px_rgba(6,182,212,0.45)]'
+                    : 'border-slate-800/90 bg-[#0f172a] hover:border-slate-700'
+                }`}
               >
                 <div className="flex flex-wrap items-start justify-between gap-4">
                   <div className="min-w-0 flex-1 space-y-1.5">
                     <div className="flex flex-wrap items-center gap-2">
                       <span className="text-sm font-bold text-slate-100">{dep.name}</span>
                       <span
-                        className={`rounded-full px-2.5 py-0.5 text-[10px] font-semibold ${badge.cls}`}
+                        className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[10px] font-semibold ${badge.cls}`}
                       >
+                        {isRunning && <Loader2 className="h-3 w-3 animate-spin" />}
                         {badge.label}
                       </span>
                       <span className="rounded bg-slate-800 px-1.5 py-0.5 font-mono text-[10px] text-cyan-300">
@@ -463,7 +531,34 @@ export function DeployPage({ deviceId, onNotify, onOpenFilesPath }: DeployPagePr
                       )}
                     </div>
 
-                    {dep.lastError && (
+                    {isRunning && (
+                      <div className="mt-2 rounded-xl border border-cyan-500/30 bg-slate-950/70 p-3">
+                        <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                          <span className="inline-flex items-center gap-1.5 font-medium text-cyan-200">
+                            <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-cyan-400" />
+                            {prog?.message || `Menjalankan ${actionLabel} di STB...`}
+                          </span>
+                          <span className="inline-flex items-center gap-2 font-mono text-[11px] text-slate-300">
+                            <span className="font-semibold text-cyan-300">{progressPct}%</span>
+                            <span className="text-slate-500">•</span>
+                            <span className="text-slate-400">{formatElapsed(elapsedMs)}</span>
+                          </span>
+                        </div>
+                        <div className="mt-2 h-2 w-full overflow-hidden rounded-full bg-slate-800">
+                          <div
+                            className="h-full rounded-full bg-gradient-to-r from-cyan-500 via-sky-400 to-emerald-400 transition-all duration-500 ease-out animate-pulse"
+                            style={{ width: `${progressPct}%` }}
+                          />
+                        </div>
+                        {prog?.lastLine && (
+                          <div className="mt-1.5 truncate font-mono text-[10px] text-slate-400">
+                            {prog.lastLine}
+                          </div>
+                        )}
+                      </div>
+                    )}
+
+                    {!isRunning && dep.lastError && (
                       <div className="mt-1 flex items-start gap-1.5 rounded-lg border border-rose-500/30 bg-rose-500/10 px-2.5 py-1.5 text-[11px] text-rose-300">
                         <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
                         <span className="line-clamp-2">{dep.lastError}</span>
@@ -483,27 +578,39 @@ export function DeployPage({ deviceId, onNotify, onOpenFilesPath }: DeployPagePr
                       Check
                     </button>
 
-                    {dep.status === 'uninitialized' ? (
+                    {dep.status === 'uninitialized' && !isRunning ? (
                       <button
                         onClick={() => void handleInit(dep)}
                         disabled={Boolean(isBusy)}
                         className="inline-flex items-center gap-1 rounded-lg bg-cyan-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-cyan-500 disabled:opacity-50"
                       >
-                        <Play className="h-3.5 w-3.5" />
-                        Init / Adopt
+                        {busyId === `init:${dep.id}` ? (
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                        ) : (
+                          <Play className="h-3.5 w-3.5" />
+                        )}
+                        {busyId === `init:${dep.id}` ? 'Init...' : 'Init / Adopt'}
                       </button>
                     ) : (
                       <button
                         onClick={() => void handleDeploy(dep)}
                         disabled={Boolean(isBusy)}
-                        className={`inline-flex items-center gap-1 rounded-lg px-3 py-1.5 text-xs font-semibold text-white disabled:opacity-50 ${
-                          dep.status === 'update_available'
-                            ? 'bg-amber-600 hover:bg-amber-500'
-                            : 'bg-cyan-600 hover:bg-cyan-500'
+                        className={`inline-flex items-center gap-1 rounded-lg px-3 py-1.5 text-xs font-semibold text-white disabled:opacity-60 ${
+                          isRunning
+                            ? 'bg-cyan-700'
+                            : dep.status === 'update_available'
+                              ? 'bg-amber-600 hover:bg-amber-500'
+                              : 'bg-cyan-600 hover:bg-cyan-500'
                         }`}
                       >
-                        <Play className="h-3.5 w-3.5" />
-                        Pull &amp; Deploy
+                        {isRunning ? (
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                        ) : (
+                          <Play className="h-3.5 w-3.5" />
+                        )}
+                        {isRunning
+                          ? `${actionLabel}... ${progressPct}%`
+                          : 'Pull & Deploy'}
                       </button>
                     )}
 

@@ -464,6 +464,16 @@ export type MigrationMode = 'nginx_root' | 'symlink';
 export type GitAuthMode = 'none' | 'pat' | 'ssh_key';
 export type DeployStatus = 'uninitialized' | 'synced' | 'update_available' | 'deploying' | 'failed';
 
+export interface DeployProgress {
+  action: 'init' | 'deploy' | 'rollback';
+  phase: string;
+  message: string;
+  percent: number;
+  startedAt: string;
+  elapsedMs: number;
+  lastLine?: string;
+}
+
 export interface DeployHistoryEntry {
   id: string;
   timestamp: string;
@@ -500,6 +510,7 @@ export interface DeploymentItem {
   lastCommitMsg?: string;
   lastError?: string;
   status: DeployStatus;
+  progress?: DeployProgress | null;
   historyCount: number;
   latestHistory: DeployHistoryEntry | null;
   createdAt: string;

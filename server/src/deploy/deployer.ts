@@ -1,7 +1,7 @@
 import crypto from 'crypto';
 import path from 'path';
 import { sshPool } from '../ssh/sshPool';
-import type { DeployHistoryEntry, GitCommitInfo, StoredDeployment } from '../types';
+import type { DeployHistoryEntry, DeployProgress, GitCommitInfo, StoredDeployment } from '../types';
 import {
   assertValidGitSha,
   redactSecrets,
@@ -10,9 +10,171 @@ import {
 import { deployStore } from '../store/deployStore';
 
 const activeLocks = new Set<string>();
+const activeProgress = new Map<string, Omit<DeployProgress, 'elapsedMs'>>();
 
 export function isDeploying(depId: string): boolean {
   return activeLocks.has(depId);
+}
+
+export function getDeployProgress(depId: string): DeployProgress | null {
+  const cur = activeProgress.get(depId);
+  if (!cur) return null;
+  const elapsedMs = Math.max(0, Date.now() - Date.parse(cur.startedAt));
+  return { ...cur, elapsedMs };
+}
+
+function setProgress(
+  depId: string,
+  patch: Partial<Omit<DeployProgress, 'elapsedMs'>> & {
+    action?: DeployProgress['action'];
+  }
+): void {
+  const existing = activeProgress.get(depId);
+  const base: Omit<DeployProgress, 'elapsedMs'> = existing || {
+    action: patch.action || 'deploy',
+    phase: 'prepare',
+    message: 'Mempersiapkan proses...',
+    percent: 5,
+    startedAt: new Date().toISOString(),
+  };
+  activeProgress.set(depId, {
+    ...base,
+    ...patch,
+    percent: Math.max(0, Math.min(100, Math.round(patch.percent ?? base.percent))),
+  });
+}
+
+function normalizeGitOutput(raw: string): string {
+  return raw
+    .split('\n')
+    .map((line) => {
+      if (!line.includes('\r')) return line;
+      const parts = line.split('\r').filter((p) => p.trim().length > 0);
+      return parts.length > 0 ? parts[parts.length - 1] : '';
+    })
+    .join('\n')
+    .trim();
+}
+
+function createProgressParser(
+  depId: string,
+  action: DeployProgress['action'],
+  secretList: string[]
+): (chunk: string) => void {
+  let tail = '';
+  return (chunk: string) => {
+    const clean = redactSecrets(chunk, secretList);
+    const combined = tail + clean;
+    const segments = combined.split(/[\r\n]+/);
+    tail = segments.pop() || '';
+    for (const rawLine of segments) {
+      const line = rawLine.trim();
+      if (!line) continue;
+
+      if (line.startsWith('STEP:prepare')) {
+        setProgress(depId, { action, phase: 'prepare', message: 'Mempersiapkan folder & environment di STB...', percent: 8 });
+        continue;
+      }
+      if (line.startsWith('STEP:backup')) {
+        setProgress(depId, { action, phase: 'backup', message: 'Membackup file lokal yang dilindungi...', percent: 16 });
+        continue;
+      }
+      if (line.startsWith('STEP:clone')) {
+        setProgress(depId, { action, phase: 'clone', message: 'Meng-clone repository dari GitHub...', percent: 22 });
+        continue;
+      }
+      if (line.startsWith('STEP:fetch')) {
+        setProgress(depId, { action, phase: 'fetch', message: 'Mengunduh commit terbaru dari GitHub...', percent: 28 });
+        continue;
+      }
+      if (line.startsWith('STEP:checkout')) {
+        setProgress(depId, { action, phase: 'checkout', message: 'Menerapkan perubahan commit ke folder web...', percent: 70 });
+        continue;
+      }
+      if (line.startsWith('STEP:restore')) {
+        setProgress(depId, { action, phase: 'restore', message: 'Memulihkan file lokal yang dilindungi...', percent: 82 });
+        continue;
+      }
+      if (line.startsWith('STEP:post')) {
+        setProgress(depId, { action, phase: 'post', message: 'Menjalankan post-deploy command...', percent: 89 });
+        continue;
+      }
+      if (line.startsWith('STEP:chown')) {
+        setProgress(depId, { action, phase: 'chown', message: 'Mengatur ownership & permission file...', percent: 95 });
+        continue;
+      }
+      if (line.startsWith('STEP:done')) {
+        setProgress(depId, { action, phase: 'done', message: 'Menyelesaikan sinkronisasi...', percent: 98 });
+        continue;
+      }
+
+      const recv = line.match(/Receiving objects:\s+(\d+)%/i);
+      if (recv) {
+        const pct = Number(recv[1]);
+        const mapped = action === 'init' ? 22 + pct * 0.3 : 28 + pct * 0.25;
+        setProgress(depId, {
+          action,
+          phase: 'download',
+          message: `Mengunduh objek Git (${pct}%)...`,
+          percent: Math.min(60, mapped),
+          lastLine: line.slice(0, 140),
+        });
+        continue;
+      }
+      const delta = line.match(/Resolving deltas:\s+(\d+)%/i);
+      if (delta) {
+        const pct = Number(delta[1]);
+        const mapped = 55 + pct * 0.1;
+        setProgress(depId, {
+          action,
+          phase: 'resolve',
+          message: `Menyusun delta Git (${pct}%)...`,
+          percent: Math.min(66, mapped),
+          lastLine: line.slice(0, 140),
+        });
+        continue;
+      }
+      const upd = line.match(/Updating files:\s+(\d+)%/i);
+      if (upd) {
+        const pct = Number(upd[1]);
+        const mapped = 66 + pct * 0.15;
+        setProgress(depId, {
+          action,
+          phase: 'checkout',
+          message: `Mengekstrak file (${pct}%)...`,
+          percent: Math.min(82, mapped),
+          lastLine: line.slice(0, 140),
+        });
+        continue;
+      }
+
+      if (!line.startsWith('FINAL_') && !line.startsWith('PREV_SHA:')) {
+        setProgress(depId, { lastLine: line.slice(0, 140) });
+      }
+    }
+  };
+}
+
+const DEPLOY_SSH_TIMEOUT_MS = 600_000;
+const DEPLOY_GIT_TIMEOUT_SEC = 540;
+const ROLLBACK_SSH_TIMEOUT_MS = 300_000;
+const ROLLBACK_GIT_TIMEOUT_SEC = 270;
+const CHECK_SSH_TIMEOUT_MS = 30_000;
+const CHECK_GIT_TIMEOUT_SEC = 25;
+
+function resolveEffectiveRepoUrl(dep: StoredDeployment): string {
+  const raw = dep.repoUrl.trim();
+  if (dep.authMode === 'ssh_key') {
+    const m = raw.match(/^https:\/\/([^/]+)\/([^/]+\/[^/]+?)(?:\.git)?\/?$/i);
+    if (m) {
+      return `git@${m[1]}:${m[2]}.git`;
+    }
+  }
+  return raw;
+}
+
+function wrapGitTimeout(gitCmd: string, timeoutSec: number): string {
+  return `(if command -v timeout >/dev/null 2>&1; then timeout -k 10 ${timeoutSec} env ${gitCmd}; else ${gitCmd}; fi)`;
 }
 
 function buildGitPrefix(dep: StoredDeployment, token?: string): { prefix: string; secretList: string[] } {
@@ -37,7 +199,9 @@ function buildGitPrefix(dep: StoredDeployment, token?: string): { prefix: string
   } else if (dep.authMode === 'ssh_key') {
     const keyPath = (dep.deployKeyPath || '~/.ssh/stbpanel_deploy_ed25519').replace(/^~\//, '$HOME/');
     envParts.push(
-      `GIT_SSH_COMMAND=${shellQuote(`ssh -i ${keyPath} -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new`)}`
+      `GIT_SSH_COMMAND=${shellQuote(
+        `ssh -i ${keyPath} -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new -o ServerAliveInterval=15 -o ServerAliveCountMax=4`
+      )}`
     );
   }
 
@@ -76,7 +240,7 @@ export async function checkDeploymentUpdates(depId: string): Promise<{
   const token = deployStore.getToken(dep);
   const { prefix, secretList } = buildGitPrefix(dep, token);
   const qTarget = shellQuote(dep.targetPath);
-  const qRepo = shellQuote(dep.repoUrl);
+  const qRepo = shellQuote(resolveEffectiveRepoUrl(dep));
   const qBranch = shellQuote(dep.branch);
 
   const cmd = [
@@ -89,12 +253,12 @@ export async function checkDeploymentUpdates(depId: string): Promise<{
     '  echo "LOCAL_SHA:"',
     '  echo "LOCAL_MSG:"',
     'fi',
-    `REMOTE_LINE=$(${prefix} ls-remote --heads ${qRepo} ${qBranch} 2>&1 || true)`,
+    `REMOTE_LINE=$(${wrapGitTimeout(`${prefix} ls-remote --heads ${qRepo} ${qBranch}`, CHECK_GIT_TIMEOUT_SEC)} 2>&1 || true)`,
     'echo "===REMOTE==="',
     'echo "$REMOTE_LINE"',
   ].join('\n');
 
-  const res = await sshPool.exec(dep.deviceId, cmd, 25000);
+  const res = await sshPool.exec(dep.deviceId, cmd, CHECK_SSH_TIMEOUT_MS);
   const cleanOut = redactSecrets(`${res.stdout}\n${res.stderr}`, secretList);
   const isGit = /IS_GIT:1/.test(cleanOut);
   const localSha = (cleanOut.match(/LOCAL_SHA:([a-fA-F0-9]*)/)?.[1] || '').trim();
@@ -179,10 +343,18 @@ export async function initDeployment(
   deployStore.patchRuntime(depId, { status: 'deploying', lastError: undefined });
 
   const qTarget = shellQuote(dep.targetPath);
-  const qRepo = shellQuote(dep.repoUrl);
+  const qRepo = shellQuote(resolveEffectiveRepoUrl(dep));
   const qBranch = shellQuote(dep.branch);
   const stamp = new Date().toISOString().replace(/[-:TZ.]/g, '').slice(0, 14);
   const stagingPath = `${dep.targetPath}.staging-${stamp}`;
+  setProgress(depId, {
+    action: 'init',
+    phase: 'prepare',
+    message: 'Menghubungi STB & mempersiapkan folder target...',
+    percent: 6,
+    startedAt: new Date(startMs).toISOString(),
+    lastLine: '',
+  });
   const backupPath = `${dep.targetPath}.bak-git-${stamp}`;
   const qStaging = shellQuote(stagingPath);
   const qBackup = shellQuote(backupPath);
@@ -191,7 +363,11 @@ export async function initDeployment(
   const preserveLines = (dep.preservePaths || []).map((rel) => {
     const qRel = shellQuote(rel);
     return [
-      `if [ -e ${qTarget}/${qRel} ]; then`,
+      `if [ -d ${qTarget}/${qRel} ]; then`,
+      `  mkdir -p ${qStaging}/${qRel}`,
+      `  cp -a ${qTarget}/${qRel}/. ${qStaging}/${qRel}/`,
+      `  echo "PRESERVED:${rel}"`,
+      `elif [ -e ${qTarget}/${qRel} ]; then`,
       `  mkdir -p "$(dirname ${qStaging}/${qRel})"`,
       `  cp -a ${qTarget}/${qRel} ${qStaging}/${qRel}`,
       `  echo "PRESERVED:${rel}"`,
@@ -207,8 +383,18 @@ export async function initDeployment(
     ? `chown -R ${shellQuote(dep.chownUser)} ${qTarget} 2>&1 || true`
     : 'true';
 
+  const cloneStagingCmd = wrapGitTimeout(
+    `${prefix} clone --progress --depth 1 --branch ${qBranch} --single-branch ${qRepo} ${qStaging}`,
+    DEPLOY_GIT_TIMEOUT_SEC
+  );
+  const cloneTargetCmd = wrapGitTimeout(
+    `${prefix} clone --progress --depth 1 --branch ${qBranch} --single-branch ${qRepo} ${qTarget}`,
+    DEPLOY_GIT_TIMEOUT_SEC
+  );
+
   const scriptLines = [
     'set -e',
+    'echo "STEP:prepare"',
     `mkdir -p ${shellQuote(parentDir)}`,
     `if [ -d ${qTarget}/.git ]; then`,
     '  echo "ALREADY_GIT_REPO"',
@@ -216,8 +402,10 @@ export async function initDeployment(
     adoptExisting
       ? [
           `echo "ADOPTING_EXISTING_FOLDER"`,
+          'echo "STEP:clone"',
           `rm -rf ${qStaging}`,
-          `${prefix} clone --branch ${qBranch} --single-branch ${qRepo} ${qStaging} 2>&1`,
+          `${cloneStagingCmd} 2>&1 || { rm -rf ${qStaging}; exit 1; }`,
+          'echo "STEP:restore"',
           ...preserveLines,
           `mv ${qTarget} ${qBackup}`,
           `mv ${qStaging} ${qTarget}`,
@@ -225,21 +413,26 @@ export async function initDeployment(
         ].join('\n')
       : 'echo "TARGET_NOT_EMPTY"; exit 11',
     'else',
+    '  echo "STEP:clone"',
     `  rm -rf ${qTarget}`,
-    `  ${prefix} clone --branch ${qBranch} --single-branch ${qRepo} ${qTarget} 2>&1`,
+    `  ${cloneTargetCmd} 2>&1 || { rm -rf ${qTarget}; exit 1; }`,
     'fi',
     `git config --global --add safe.directory ${qTarget} 2>/dev/null || true`,
     `cd ${qTarget}`,
     'export COMPOSER_ALLOW_SUPERUSER=1',
+    postCmdLines.length > 0 ? 'echo "STEP:post"' : 'true',
     ...postCmdLines,
+    'echo "STEP:chown"',
     chownLine,
+    'echo "STEP:done"',
     `echo "FINAL_SHA:$(git -C ${qTarget} rev-parse HEAD 2>/dev/null || echo '')"`,
     `echo "FINAL_MSG:$(git -C ${qTarget} log -1 --format=%s 2>/dev/null || echo '')"`,
   ];
 
+  const onInitChunk = createProgressParser(depId, 'init', secretList);
   try {
-    const res = await sshPool.exec(dep.deviceId, scriptLines.join('\n'), 180000);
-    const output = redactSecrets(`${res.stdout}\n${res.stderr}`.trim(), secretList);
+    const res = await sshPool.exec(dep.deviceId, scriptLines.join('\n'), DEPLOY_SSH_TIMEOUT_MS, onInitChunk);
+    const output = normalizeGitOutput(redactSecrets(`${res.stdout}\n${res.stderr}`, secretList));
     const durationMs = Date.now() - startMs;
 
     if (res.code !== 0) {
@@ -300,6 +493,7 @@ export async function initDeployment(
     deployStore.patchRuntime(depId, { status: 'failed', lastError: msg.slice(0, 500) }, entry);
     return entry;
   } finally {
+    activeProgress.delete(depId);
     activeLocks.delete(depId);
   }
 }
@@ -319,9 +513,18 @@ export async function runDeployment(
   const token = deployStore.getToken(dep);
   const { prefix, secretList } = buildGitPrefix(dep, token);
 
+  setProgress(depId, {
+    action: 'deploy',
+    phase: 'prepare',
+    message: 'Menghubungi STB & memeriksa status repo...',
+    percent: 6,
+    startedAt: new Date(startMs).toISOString(),
+    lastLine: '',
+  });
   deployStore.patchRuntime(depId, { status: 'deploying', lastError: undefined });
 
   const qTarget = shellQuote(dep.targetPath);
+  const qRepo = shellQuote(resolveEffectiveRepoUrl(dep));
   const qBranch = shellQuote(dep.branch);
   const stamp = new Date().toISOString().replace(/[-:TZ.]/g, '').slice(0, 14);
   const tmpKeepDir = `/tmp/stbpanel-keep-${dep.id.slice(0, 8)}-${stamp}`;
@@ -330,7 +533,10 @@ export async function runDeployment(
   const backupPreserve = (dep.preservePaths || []).map((rel) => {
     const qRel = shellQuote(rel);
     return [
-      `if [ -e ${qTarget}/${qRel} ]; then`,
+      `if [ -d ${qTarget}/${qRel} ]; then`,
+      `  mkdir -p ${qKeep}/${qRel}`,
+      `  cp -a ${qTarget}/${qRel}/. ${qKeep}/${qRel}/`,
+      `elif [ -e ${qTarget}/${qRel} ]; then`,
       `  mkdir -p "$(dirname ${qKeep}/${qRel})"`,
       `  cp -a ${qTarget}/${qRel} ${qKeep}/${qRel}`,
       'fi',
@@ -340,7 +546,11 @@ export async function runDeployment(
   const restorePreserve = (dep.preservePaths || []).map((rel) => {
     const qRel = shellQuote(rel);
     return [
-      `if [ -e ${qKeep}/${qRel} ]; then`,
+      `if [ -d ${qKeep}/${qRel} ]; then`,
+      `  mkdir -p ${qTarget}/${qRel}`,
+      `  cp -a ${qKeep}/${qRel}/. ${qTarget}/${qRel}/`,
+      `  echo "PRESERVED:${rel}"`,
+      `elif [ -e ${qKeep}/${qRel} ]; then`,
       `  mkdir -p "$(dirname ${qTarget}/${qRel})"`,
       `  cp -a ${qKeep}/${qRel} ${qTarget}/${qRel}`,
       `  echo "PRESERVED:${rel}"`,
@@ -355,30 +565,53 @@ export async function runDeployment(
     ? `chown -R ${shellQuote(dep.chownUser)} ${qTarget} 2>&1 || true`
     : 'true';
 
+  const fetchShallowCmd = wrapGitTimeout(
+    `${prefix} -C ${qTarget} fetch --progress --depth 1 origin ${qBranch}`,
+    DEPLOY_GIT_TIMEOUT_SEC
+  );
+  const fetchFullCmd = wrapGitTimeout(
+    `${prefix} -C ${qTarget} fetch --progress origin ${qBranch}`,
+    DEPLOY_GIT_TIMEOUT_SEC
+  );
+
   const scriptLines = [
     'set -e',
+    'echo "STEP:prepare"',
     `if [ ! -d ${qTarget}/.git ]; then echo "NOT_A_GIT_REPO"; exit 10; fi`,
     `git config --global --add safe.directory ${qTarget} 2>/dev/null || true`,
     `cd ${qTarget}`,
+    dep.authMode === 'ssh_key' ? `git -C ${qTarget} remote set-url origin ${qRepo} 2>/dev/null || true` : 'true',
     'PREV_SHA=$(git rev-parse HEAD 2>/dev/null || echo "")',
     'echo "PREV_SHA:$PREV_SHA"',
+    'echo "STEP:backup"',
     `mkdir -p ${qKeep}`,
     ...backupPreserve,
-    `${prefix} -C ${qTarget} fetch origin ${qBranch} 2>&1`,
-    `git -C ${qTarget} checkout -B ${qBranch} origin/${qBranch} 2>&1`,
+    'echo "STEP:fetch"',
+    `if [ -f ${qTarget}/.git/shallow ]; then`,
+    `  ${fetchShallowCmd} 2>&1`,
+    'else',
+    `  ${fetchFullCmd} 2>&1`,
+    'fi',
+    'echo "STEP:checkout"',
+    `git -C ${qTarget} checkout -f -B ${qBranch} origin/${qBranch} 2>&1`,
     `git -C ${qTarget} reset --hard origin/${qBranch} 2>&1`,
+    'echo "STEP:restore"',
     ...restorePreserve,
     `rm -rf ${qKeep}`,
     'export COMPOSER_ALLOW_SUPERUSER=1',
+    postCmdLines.length > 0 ? 'echo "STEP:post"' : 'true',
     ...postCmdLines,
+    'echo "STEP:chown"',
     chownLine,
+    'echo "STEP:done"',
     `echo "FINAL_SHA:$(git -C ${qTarget} rev-parse HEAD 2>/dev/null || echo '')"`,
     `echo "FINAL_MSG:$(git -C ${qTarget} log -1 --format=%s 2>/dev/null || echo '')"`,
   ];
 
+  const onDeployChunk = createProgressParser(depId, 'deploy', secretList);
   try {
-    const res = await sshPool.exec(dep.deviceId, scriptLines.join('\n'), 180000);
-    const output = redactSecrets(`${res.stdout}\n${res.stderr}`.trim(), secretList);
+    const res = await sshPool.exec(dep.deviceId, scriptLines.join('\n'), DEPLOY_SSH_TIMEOUT_MS, onDeployChunk);
+    const output = normalizeGitOutput(redactSecrets(`${res.stdout}\n${res.stderr}`, secretList));
     const prevSha = (output.match(/PREV_SHA:([a-fA-F0-9]*)/)?.[1] || dep.lastLocalSha || '').trim();
     const durationMs = Date.now() - startMs;
 
@@ -465,9 +698,20 @@ export async function rollbackDeployment(
 
   activeLocks.add(depId);
   const startMs = Date.now();
+  const token = deployStore.getToken(dep);
+  const { prefix, secretList } = buildGitPrefix(dep, token);
+  setProgress(depId, {
+    action: 'rollback',
+    phase: 'prepare',
+    message: `Menyiapkan rollback ke ${targetSha.slice(0, 7)}...`,
+    percent: 10,
+    startedAt: new Date(startMs).toISOString(),
+    lastLine: '',
+  });
   deployStore.patchRuntime(depId, { status: 'deploying', lastError: undefined });
 
   const qTarget = shellQuote(dep.targetPath);
+  const qRepo = shellQuote(resolveEffectiveRepoUrl(dep));
   const qSha = shellQuote(targetSha);
   const postCmdLines = (dep.postDeployCommands || []).map(
     (c) => `echo ">>> ${c.replace(/"/g, '\\"')}"\n${c}`
@@ -475,24 +719,39 @@ export async function rollbackDeployment(
   const chownLine = dep.chownUser
     ? `chown -R ${shellQuote(dep.chownUser)} ${qTarget} 2>&1 || true`
     : 'true';
+  const fetchShaCmd = wrapGitTimeout(
+    `${prefix} -C ${qTarget} fetch --progress --depth 1 origin ${qSha}`,
+    ROLLBACK_GIT_TIMEOUT_SEC
+  );
 
   const scriptLines = [
     'set -e',
+    'echo "STEP:prepare"',
     `if [ ! -d ${qTarget}/.git ]; then echo "NOT_A_GIT_REPO"; exit 10; fi`,
     `cd ${qTarget}`,
+    dep.authMode === 'ssh_key' ? `git -C ${qTarget} remote set-url origin ${qRepo} 2>/dev/null || true` : 'true',
     'PREV_SHA=$(git rev-parse HEAD 2>/dev/null || echo "")',
     'echo "PREV_SHA:$PREV_SHA"',
+    `if ! git -C ${qTarget} cat-file -e ${qSha}^{commit} 2>/dev/null; then`,
+    '  echo "STEP:fetch"',
+    `  ${fetchShaCmd} 2>&1`,
+    'fi',
+    'echo "STEP:checkout"',
     `git -C ${qTarget} reset --hard ${qSha} 2>&1`,
     'export COMPOSER_ALLOW_SUPERUSER=1',
+    postCmdLines.length > 0 ? 'echo "STEP:post"' : 'true',
     ...postCmdLines,
+    'echo "STEP:chown"',
     chownLine,
+    'echo "STEP:done"',
     `echo "FINAL_SHA:$(git -C ${qTarget} rev-parse HEAD 2>/dev/null || echo '')"`,
     `echo "FINAL_MSG:$(git -C ${qTarget} log -1 --format=%s 2>/dev/null || echo '')"`,
   ];
 
+  const onRollbackChunk = createProgressParser(depId, 'rollback', secretList);
   try {
-    const res = await sshPool.exec(dep.deviceId, scriptLines.join('\n'), 180000);
-    const output = `${res.stdout}\n${res.stderr}`.trim();
+    const res = await sshPool.exec(dep.deviceId, scriptLines.join('\n'), ROLLBACK_SSH_TIMEOUT_MS, onRollbackChunk);
+    const output = normalizeGitOutput(redactSecrets(`${res.stdout}\n${res.stderr}`, secretList));
     const prevSha = (output.match(/PREV_SHA:([a-fA-F0-9]*)/)?.[1] || '').trim();
     const durationMs = Date.now() - startMs;
 
@@ -535,6 +794,7 @@ export async function rollbackDeployment(
     );
     return entry;
   } finally {
+    activeProgress.delete(depId);
     activeLocks.delete(depId);
   }
 }
