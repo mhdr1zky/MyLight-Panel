@@ -204,8 +204,7 @@ http.createServer((req, res) => {
   if (reqPath === '/.well-known/matrix/client') {
     const proto = String(req.headers['x-forwarded-proto'] || 'https').split(',')[0].trim() || 'https';
     const host = String(req.headers['x-forwarded-host'] || req.headers.host || '127.0.0.1:' + PORT).split(',')[0].trim();
-    const baseHref = resolveBaseHref(req).replace(/\\/+$/, '');
-    const body = JSON.stringify({ 'm.homeserver': { base_url: proto + '://' + host + baseHref } });
+    const body = JSON.stringify({ 'm.homeserver': { base_url: proto + '://' + host } });
     res.writeHead(200, {
       'Content-Type': 'application/json; charset=utf-8',
       'Access-Control-Allow-Origin': '*',
@@ -1040,10 +1039,20 @@ router.post('/:id/plugins/fluffychat/test-homeserver', async (req, res) => {
   };
 
   try {
-    let resolvedUrl = baseUrl;
+    let discoveryBase = baseUrl;
+    try {
+      const parsed = new URL(baseUrl);
+      if (parsed.pathname && parsed.pathname !== '/') {
+        discoveryBase = parsed.origin;
+      }
+    } catch {
+      // keep baseUrl
+    }
+
+    let resolvedUrl = discoveryBase;
     let wellKnownUsed = false;
 
-    const wk = await tryFetchJson(`${baseUrl}/.well-known/matrix/client`);
+    const wk = await tryFetchJson(`${discoveryBase}/.well-known/matrix/client`);
     const wkBase = (wk?.['m.homeserver'] as { base_url?: string } | undefined)?.base_url;
     if (typeof wkBase === 'string' && /^https?:\/\//i.test(wkBase)) {
       resolvedUrl = wkBase.replace(/\/+$/, '');
@@ -1360,18 +1369,22 @@ router.post('/:id/plugins/fluffychat/matrix/install', async (req, res) => {
       20000
     );
 
+    let tsDetail = '';
     if (pointFluffy) {
+      const normalizedHsUrl = normalizeMatrixHomeserverUrl(homeserverUrl);
       const py = [
         'import json, os',
         `p = ${JSON.stringify(`${installDir}/config.json`)}`,
         'd = json.load(open(p)) if os.path.exists(p) else {}',
-        `d["defaultHomeserver"] = ${JSON.stringify(homeserverUrl)}`,
+        `d["defaultHomeserver"] = ${JSON.stringify(normalizedHsUrl)}`,
         'open(p, "w").write(json.dumps(d, indent=2) + "\\n")',
       ].join('\n');
       const pyB64 = Buffer.from(py, 'utf8').toString('base64');
       await sshPool
         .exec(deviceId, `echo ${shellQuote(pyB64)} | base64 -d | python3 -`, 10000)
         .catch(() => null);
+      const tsRes = await syncTailscaleMatrixFunnel(deviceId, fcPort, port, normalizedHsUrl);
+      tsDetail = tsRes.detail;
     }
 
     res.json({
@@ -1380,8 +1393,8 @@ router.post('/:id/plugins/fluffychat/matrix/install', async (req, res) => {
       serverName,
       port,
       registrationToken,
-      homeserverUrl,
-      output: `Server Matrix ringan (Continuwuity ${tag}) aktif di 127.0.0.1:${port} & otomatis di-proxy lewat FluffyChat (:${fcPort}/_matrix/*).`,
+      homeserverUrl: normalizeMatrixHomeserverUrl(homeserverUrl),
+      output: `Server Matrix ringan (Continuwuity ${tag}) aktif di 127.0.0.1:${port} & otomatis di-proxy lewat FluffyChat (:${fcPort}/_matrix/*).${tsDetail}`,
     });
   } catch (err) {
     res.status(400).json({
@@ -1464,16 +1477,110 @@ router.put('/:id/plugins/fluffychat/matrix/config', async (req, res) => {
   }
 });
 
+function normalizeMatrixHomeserverUrl(rawUrl: string): string {
+  const trimmed = rawUrl.trim().replace(/\/+$/, '');
+  try {
+    const parsed = new URL(trimmed.includes('://') ? trimmed : `https://${trimmed}`);
+    // FluffyChat (matrix-dart-sdk) strips subpaths like /chat during /.well-known & /_matrix discovery.
+    // On Tailscale Funnel (*.ts.net), always store the origin root URL.
+    if (parsed.hostname.toLowerCase().endsWith('.ts.net') && parsed.pathname && parsed.pathname !== '/') {
+      return parsed.origin;
+    }
+    return trimmed;
+  } catch {
+    return trimmed;
+  }
+}
+
+async function syncTailscaleMatrixFunnel(
+  deviceId: string,
+  fcPort: number,
+  matrixPort: number,
+  homeserverUrl: string
+): Promise<{ applied: boolean; detail: string }> {
+  let isTailscaleHost = false;
+  try {
+    const parsed = new URL(homeserverUrl.includes('://') ? homeserverUrl : `https://${homeserverUrl}`);
+    isTailscaleHost = parsed.hostname.toLowerCase().endsWith('.ts.net');
+  } catch {
+    isTailscaleHost = /\.ts\.net\b/i.test(homeserverUrl);
+  }
+  if (!isTailscaleHost) {
+    return { applied: false, detail: '' };
+  }
+
+  const cmd = [
+    'TS_BIN=$(command -v tailscale || true)',
+    'if [ -z "$TS_BIN" ]; then echo "TS_MISSING"; exit 0; fi',
+    'TS_PREFIX=""',
+    'if [ "$(id -u)" != "0" ] && sudo -n true 2>/dev/null; then TS_PREFIX="sudo -n"; fi',
+    'ERR=0',
+    `OUT1=$($TS_PREFIX "$TS_BIN" funnel --bg --https=443 --set-path=/_matrix http://127.0.0.1:${matrixPort}/_matrix 2>&1) || ERR=1`,
+    `OUT2=$($TS_PREFIX "$TS_BIN" funnel --bg --https=443 --set-path=/.well-known/matrix/client http://127.0.0.1:${fcPort}/.well-known/matrix/client 2>&1) || ERR=1`,
+    'if [ "$ERR" = "0" ]; then',
+    '  echo "TS_OK"',
+    'else',
+    '  echo "TS_FAIL:$OUT1 | $OUT2"',
+    'fi',
+  ].join('\n');
+  const out = await sshPool.exec(deviceId, cmd, 25000).catch(() => null);
+  const text = out?.stdout || '';
+  if (text.includes('TS_OK')) {
+    return {
+      applied: true,
+      detail: ` Tailscale Funnel /_matrix (:${matrixPort}) & /.well-known/matrix/client (:${fcPort}) otomatis aktif.`,
+    };
+  }
+  if (text.includes('TS_FAIL:')) {
+    const reason = text.split('TS_FAIL:')[1]?.trim() || 'izin ditolak atau tailscale belum aktif';
+    return {
+      applied: false,
+      detail: ` Gagal mengatur Tailscale Funnel otomatis (${reason}).`,
+    };
+  }
+  return { applied: false, detail: '' };
+}
+
 router.post('/:id/plugins/fluffychat/matrix/point-fluffy', async (req, res) => {
   const deviceId = req.params.id;
   try {
     const installDir = getInstallDir(deviceId);
-    const homeserverUrl = String(req.body?.homeserverUrl || '').trim();
+    const rawHomeserverUrl = String(req.body?.homeserverUrl || '').trim();
     const lockPreset = Boolean(req.body?.lockPreset);
-    if (!homeserverUrl) {
+    if (!rawHomeserverUrl) {
       res.status(400).json({ error: 'URL homeserver wajib diisi.' });
       return;
     }
+    const homeserverUrl = normalizeMatrixHomeserverUrl(rawHomeserverUrl);
+    const saved = pluginStore.get(deviceId, 'fluffychat');
+    const savedCfg = (saved?.config || {}) as StoredFluffyConfig;
+    const fcPort = savedCfg.port || DEFAULT_PORT;
+
+    // Read current matrix port if conduwuit.toml exists
+    const mxPortOut = await sshPool
+      .exec(deviceId, `cat ${shellQuote(MATRIX_CONFIG)} 2>/dev/null || true`, 8000)
+      .catch(() => null);
+    const mxCfg = mxPortOut?.stdout ? parseConduwuitToml(mxPortOut.stdout) : null;
+    const matrixPort = mxCfg?.port || DEFAULT_MATRIX_PORT;
+
+    // Upgrade standalone FluffyChat server so /.well-known/matrix/client returns origin root (no /chat)
+    const proxyScriptB64 = Buffer.from(
+      buildStandaloneServerJs(installDir, '/chat/', matrixPort),
+      'utf8'
+    ).toString('base64');
+    await sshPool
+      .exec(
+        deviceId,
+        [
+          `if [ -f ${shellQuote(STANDALONE_UNIT)} ]; then`,
+          `  echo ${shellQuote(proxyScriptB64)} | base64 -d > ${shellQuote(STANDALONE_SCRIPT)}`,
+          `  systemctl restart ${STANDALONE_SERVICE} 2>/dev/null || true`,
+          'fi',
+        ].join('\n'),
+        20000
+      )
+      .catch(() => null);
+
     const py = [
       'import json, os',
       `p = ${JSON.stringify(`${installDir}/config.json`)}`,
@@ -1489,9 +1596,12 @@ router.post('/:id/plugins/fluffychat/matrix/point-fluffy', async (req, res) => {
     if (out.code !== 0 || !out.stdout.includes('POINTED_OK')) {
       throw new Error(out.stderr.trim() || out.stdout.trim() || 'Gagal mengarahkan config.json FluffyChat.');
     }
+
+    const tsResult = await syncTailscaleMatrixFunnel(deviceId, fcPort, matrixPort, homeserverUrl);
     res.json({
       ok: true,
-      output: `FluffyChat diarahkan ke ${homeserverUrl}${lockPreset ? ' (dikunci)' : ''}. Refresh browser untuk melihat perubahan.`,
+      homeserverUrl,
+      output: `FluffyChat diarahkan ke ${homeserverUrl}${lockPreset ? ' (dikunci)' : ''}.${tsResult.detail} Refresh browser untuk melihat perubahan.`,
     });
   } catch (err) {
     res.status(400).json({ error: err instanceof Error ? err.message : 'Gagal mengarahkan FluffyChat' });

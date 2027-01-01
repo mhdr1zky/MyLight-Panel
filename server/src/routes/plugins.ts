@@ -1842,7 +1842,12 @@ router.post('/:id/plugins/tunnel-helper/tailscale', async (req, res) => {
       cmd = `tailscale ${modeHint} --https=${httpsPort} --set-path=${shellQuote(routePath)} off 2>&1 || tailscale serve --https=${httpsPort} --set-path=${shellQuote(routePath)} off 2>&1 || true; echo "OFF_DONE"`;
     } else {
       const setPathArg = routePath === '/' ? '' : ` --set-path=${shellQuote(routePath)}`;
-      cmd = `tailscale ${action} --bg --https=${httpsPort}${setPathArg} http://127.0.0.1:${port} 2>&1`;
+      const preservePath =
+        req.body?.preservePath === true ||
+        routePath === '/_matrix' ||
+        routePath.startsWith('/.well-known/');
+      const targetSuffix = preservePath && routePath !== '/' ? routePath : '';
+      cmd = `tailscale ${action} --bg --https=${httpsPort}${setPathArg} http://127.0.0.1:${port}${targetSuffix} 2>&1`;
     }
 
     const out = await sshPool.exec(deviceId, cmd, 25000);
