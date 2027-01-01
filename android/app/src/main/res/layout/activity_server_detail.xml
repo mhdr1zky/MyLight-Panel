@@ -8,6 +8,7 @@
 
     <!-- MAIN CONTENT -->
     <LinearLayout
+        android:id="@+id/mainContentRoot"
         android:layout_width="match_parent"
         android:layout_height="match_parent"
         android:background="@color/bg_primary"
@@ -731,6 +732,7 @@
 
     <!-- SIDE NAVIGATION DRAWER (all 15 menus matching MyLight Panel Web) -->
     <LinearLayout
+        android:id="@+id/drawerContentRoot"
         android:layout_width="270dp"
         android:layout_height="match_parent"
         android:layout_gravity="start"
@@ -757,7 +759,7 @@
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="2dp"
-                android:text="OFFLINE SSH · v2.3.2"
+                android:text="OFFLINE SSH · v2.3.3"
                 android:textColor="@color/cyan_400"
                 android:textSize="10sp"
                 android:textStyle="bold" />
