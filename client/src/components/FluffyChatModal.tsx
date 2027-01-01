@@ -163,10 +163,11 @@ export function FluffyChatModal({
         setMxServerName(m.config.serverName || '');
         setMxPort(m.config.port || 6167);
         const allow = Boolean(m.config.allowRegistration);
+        const pubOpen = Boolean(m.config.publicOpen);
         const tok = m.config.registrationToken || '';
         setMxAllowReg(allow);
         setMxRegToken(tok);
-        setMxRegMode(!allow ? 'off' : tok ? 'token' : 'open');
+        setMxRegMode(!allow ? 'off' : pubOpen ? 'open' : tok ? 'token' : 'open');
         setMxAllowFed(Boolean(m.config.allowFederation));
         setMxHomeserverUrl((prev) => prev || `https://${m.config!.serverName}`);
       }
@@ -320,6 +321,7 @@ export function FluffyChatModal({
     try {
       const res = await api.saveFluffyChatMatrixConfig(deviceId, {
         allowRegistration,
+        publicOpen: mxRegMode === 'open',
         registrationToken: tokenToSave,
         allowFederation: mxAllowFed,
       });
@@ -361,8 +363,12 @@ export function FluffyChatModal({
       setMxUserOutput(res.output);
       setNewUsername('');
       setNewPassword('');
+      setMxUsersData((prev) => ({
+        serverName: matrixStatus?.config?.serverName || prev?.serverName || '',
+        users: res.users,
+        raw: res.output,
+      }));
       onNotify('success', `Akun ${res.userId} dibuat.`);
-      await handleLoadMatrixUsers();
     } catch (err) {
       onNotify('error', err instanceof Error ? err.message : 'Gagal membuat akun Matrix');
     } finally {
@@ -403,8 +409,12 @@ export function FluffyChatModal({
     try {
       const res = await api.deactivateFluffyChatMatrixUser(deviceId, username);
       setMxUserOutput(res.output);
+      setMxUsersData((prev) => ({
+        serverName: matrixStatus?.config?.serverName || prev?.serverName || '',
+        users: res.users,
+        raw: res.output,
+      }));
       onNotify('success', `Akun ${userId} dinonaktifkan.`);
-      await handleLoadMatrixUsers();
     } catch (err) {
       onNotify('error', err instanceof Error ? err.message : 'Gagal menonaktifkan akun');
     } finally {

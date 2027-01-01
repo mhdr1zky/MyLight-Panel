@@ -17,6 +17,7 @@ const STANDALONE_SERVICE = 'fluffychat-web.service';
 const MATRIX_BIN = '/usr/local/bin/conduwuit';
 const MATRIX_ETC_DIR = '/etc/conduwuit';
 const MATRIX_CONFIG = '/etc/conduwuit/conduwuit.toml';
+const MATRIX_SIGNUP_META = '/etc/conduwuit/mylight-signup.json';
 const MATRIX_DATA_DIR = '/var/lib/conduwuit';
 const MATRIX_UNIT = '/etc/systemd/system/conduwuit.service';
 const MATRIX_SERVICE = 'conduwuit.service';
@@ -185,8 +186,10 @@ function proxyToMatrix(req, res, targetPath) {
   req.pipe(pReq);
 }
 
-function renderRegisterHtml(baseHref, serverName) {
+function renderRegisterHtml(baseHref, serverName, publicOpen, allowReg) {
   const safeBase = JSON.stringify(baseHref);
+  const safeOpen = JSON.stringify(Boolean(publicOpen));
+  const safeAllow = JSON.stringify(Boolean(allowReg));
   const safeServer = serverName ? '@' + '<span id="pv-u">user</span>:' + serverName.replace(/[<>&"']/g, '') : '<span id="pv-u">user</span>';
   return '<!doctype html><html lang="id"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">' +
     '<title>Daftar Akun — FluffyChat</title>' +
@@ -224,7 +227,8 @@ function renderRegisterHtml(baseHref, serverName) {
     '<a id="login-btn" class="btn" style="display:none;background:#059669" href="' + baseHref + '">Masuk ke FluffyChat</a>' +
     '<a class="link" href="' + baseHref + '">← Kembali ke halaman login</a>' +
     '</div><script>' +
-    'const BASE=' + safeBase + ';const API=BASE+"_matrix/client/v3/register";' +
+    'const BASE=' + safeBase + ';const API=BASE+"_matrix/client/v3/register";const OPEN_API=BASE+"api/register";' +
+    'const PUBLIC_OPEN=' + safeOpen + ';const ALLOW_REG=' + safeAllow + ';' +
     'const f=document.getElementById("f"),desc=document.getElementById("status-desc"),msg=document.getElementById("msg"),' +
     'tokWrap=document.getElementById("tok-wrap"),tok=document.getElementById("t"),btn=document.getElementById("submit"),' +
     'loginBtn=document.getElementById("login-btn"),uIn=document.getElementById("u"),pvU=document.getElementById("pv-u");' +
@@ -232,6 +236,8 @@ function renderRegisterHtml(baseHref, serverName) {
     'uIn.addEventListener("input",()=>{uIn.value=uIn.value.toLowerCase().replace(/[^a-z0-9._=-]/g,"");if(pvU)pvU.textContent=uIn.value||"user";});' +
     'function show(kind,text){msg.className="msg "+kind;msg.textContent=text;}' +
     'async function probe(){' +
+    '  if(!ALLOW_REG){desc.textContent="Pendaftaran akun baru sedang ditutup oleh admin.";show("err","Registrasi publik dinonaktifkan.");return;}' +
+    '  if(PUBLIC_OPEN){needToken=false;tokWrap.style.display="none";tok.required=false;desc.textContent="Pendaftaran publik terbuka. Buat username dan password untuk langsung masuk ke FluffyChat.";f.style.display="block";return;}' +
     '  try{' +
     '    const r=await fetch(API,{method:"POST",headers:{"Content-Type":"application/json"},body:"{}"});' +
     '    const d=await r.json().catch(()=>({}));' +
@@ -251,8 +257,9 @@ function renderRegisterHtml(baseHref, serverName) {
     '  if(!/^[a-z0-9._=-]+$/.test(username)){show("err","Username hanya boleh huruf kecil, angka, titik, _, -, =.");return;}' +
     '  btn.disabled=true;btn.textContent="Mendaftarkan...";' +
     '  try{' +
-    '    const auth=needToken?{type:"m.login.registration_token",token:tok.value.trim(),session}:{type:"m.login.dummy",session};' +
-    '    const r=await fetch(API,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({username,password,auth})});' +
+    '    const r=PUBLIC_OPEN' +
+    '      ? await fetch(OPEN_API,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({username,password})})' +
+    '      : await fetch(API,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({username,password,auth:(needToken?{type:"m.login.registration_token",token:tok.value.trim(),session}:{type:"m.login.dummy",session})})});' +
     '    const d=await r.json().catch(()=>({}));' +
     '    if(!r.ok){' +
     '      if(d.session)session=d.session;' +
@@ -288,6 +295,75 @@ function readMatrixAllowReg() {
   } catch {
     return false;
   }
+}
+
+function readMatrixRegToken() {
+  try {
+    const raw = fs.readFileSync('/etc/conduwuit/conduwuit.toml', 'utf8');
+    const m = raw.match(/^\\s*registration_token\\s*=\\s*"([^"]*)"/m);
+    return m ? m[1] : '';
+  } catch {
+    return '';
+  }
+}
+
+function readMatrixPublicOpen() {
+  try {
+    const d = JSON.parse(fs.readFileSync('/etc/conduwuit/mylight-signup.json', 'utf8'));
+    return Boolean(d && d.publicOpen);
+  } catch {
+    return false;
+  }
+}
+
+const regRateMap = new Map();
+function checkRegRateLimit(ip) {
+  const now = Date.now();
+  const windowMs = 10 * 60 * 1000;
+  if (regRateMap.size > 500) {
+    for (const [k, arr] of regRateMap.entries()) {
+      const kept = arr.filter((t) => now - t < windowMs);
+      if (kept.length) regRateMap.set(k, kept);
+      else regRateMap.delete(k);
+    }
+  }
+  const prev = (regRateMap.get(ip) || []).filter((t) => now - t < windowMs);
+  if (prev.length >= 8) return false;
+  prev.push(now);
+  regRateMap.set(ip, prev);
+  return true;
+}
+
+function localMatrixPost(pathName, payload) {
+  return new Promise((resolve, reject) => {
+    const data = JSON.stringify(payload);
+    const req = http.request(
+      {
+        hostname: '127.0.0.1',
+        port: MATRIX_PORT,
+        path: pathName,
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Content-Length': Buffer.byteLength(data),
+        },
+        timeout: 15000,
+      },
+      (res) => {
+        let body = '';
+        res.on('data', (chunk) => { body += chunk; });
+        res.on('end', () => {
+          let json = {};
+          try { json = JSON.parse(body); } catch { json = { error: body }; }
+          resolve({ status: res.statusCode || 500, json });
+        });
+      }
+    );
+    req.on('error', reject);
+    req.on('timeout', () => { req.destroy(new Error('Timeout menghubungi server Matrix')); });
+    req.write(data);
+    req.end();
+  });
 }
 
 http.createServer((req, res) => {
@@ -334,9 +410,53 @@ http.createServer((req, res) => {
     return;
   }
 
+  if (reqPath === '/api/register' && req.method === 'POST') {
+    const jsonReply = (code, obj) => {
+      res.writeHead(code, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+      res.end(JSON.stringify(obj));
+    };
+    if (!readMatrixAllowReg() || !readMatrixPublicOpen()) {
+      jsonReply(403, { errcode: 'M_FORBIDDEN', error: 'Pendaftaran publik tanpa token sedang tidak aktif.' });
+      return;
+    }
+    const clientIp = String(req.headers['x-forwarded-for'] || req.socket.remoteAddress || 'local').split(',')[0].trim();
+    if (!checkRegRateLimit(clientIp)) {
+      jsonReply(429, { errcode: 'M_LIMIT_EXCEEDED', error: 'Terlalu banyak pendaftaran dari IP ini. Coba lagi beberapa menit lagi.' });
+      return;
+    }
+    let raw = '';
+    req.on('data', (c) => { raw += c; if (raw.length > 8192) req.destroy(); });
+    req.on('end', async () => {
+      try {
+        const body = JSON.parse(raw || '{}');
+        const username = String(body.username || '').trim().toLowerCase();
+        const password = String(body.password || '');
+        if (!/^[a-z0-9._=-]{1,64}$/.test(username)) {
+          jsonReply(400, { errcode: 'M_INVALID_USERNAME', error: 'Username tidak valid.' });
+          return;
+        }
+        if (password.length < 6 || password.length > 128) {
+          jsonReply(400, { errcode: 'M_UNKNOWN', error: 'Password minimal 6 karakter.' });
+          return;
+        }
+        const token = readMatrixRegToken();
+        const step1 = await localMatrixPost('/_matrix/client/v3/register', {});
+        const session = step1.json && step1.json.session ? step1.json.session : '';
+        const auth = token
+          ? { type: 'm.login.registration_token', token, session }
+          : { type: 'm.login.dummy', session };
+        const step2 = await localMatrixPost('/_matrix/client/v3/register', { username, password, auth });
+        jsonReply(step2.status, step2.json);
+      } catch (err) {
+        jsonReply(502, { errcode: 'M_UNKNOWN', error: err && err.message ? err.message : 'Gagal mendaftar.' });
+      }
+    });
+    return;
+  }
+
   if (reqPath === '/register' || reqPath === '/register/') {
     const baseHref = resolveBaseHref(req);
-    const html = renderRegisterHtml(baseHref, readMatrixServerName());
+    const html = renderRegisterHtml(baseHref, readMatrixServerName(), readMatrixPublicOpen(), readMatrixAllowReg());
     const buf = Buffer.from(html, 'utf8');
     res.writeHead(200, {
       'Content-Type': 'text/html; charset=utf-8',
@@ -1301,7 +1421,6 @@ function buildConduwuitToml(opts: {
     '[global]',
     `server_name = ${JSON.stringify(opts.serverName)}`,
     `database_path = ${JSON.stringify(MATRIX_DATA_DIR)}`,
-    'database_backend = "rocksdb"',
     'db_cache_capacity_mb = 32.0',
     `port = ${opts.port}`,
     'address = ["127.0.0.1"]',
@@ -1314,7 +1433,6 @@ function buildConduwuitToml(opts: {
       : []),
     `allow_federation = ${opts.allowFederation ? 'true' : 'false'}`,
     'allow_encryption = true',
-    'allow_check_for_updates = false',
     'trusted_servers = ["matrix.org"]',
     '',
   ];
@@ -1332,6 +1450,7 @@ function buildConduwuitUnit(): string {
     `ExecStart=${MATRIX_BIN} -c ${MATRIX_CONFIG}`,
     'Restart=always',
     'RestartSec=5',
+    'TimeoutStopSec=10',
     'MemoryMax=160M',
     'LimitNOFILE=65536',
     '',
@@ -1413,11 +1532,27 @@ router.get('/:id/plugins/fluffychat/matrix/status', async (req, res) => {
       'echo "memoryBytes=$MEM"',
       'echo "===CONFIG==="',
       `if [ -f ${shellQuote(MATRIX_CONFIG)} ]; then cat ${shellQuote(MATRIX_CONFIG)}; fi`,
+      'echo "===SIGNUP==="',
+      `if [ -f ${shellQuote(MATRIX_SIGNUP_META)} ]; then cat ${shellQuote(MATRIX_SIGNUP_META)}; fi`,
     ].join('\n');
     const out = await sshPool.exec(deviceId, cmd, 15000);
     const info = parseKeyValues(extractSection(out.stdout, 'INFO'));
     const toml = extractSection(out.stdout, 'CONFIG');
-    const cfg = toml ? parseConduwuitToml(toml) : null;
+    let publicOpen = false;
+    try {
+      const meta = JSON.parse(extractSection(out.stdout, 'SIGNUP') || '{}');
+      publicOpen = Boolean(meta?.publicOpen);
+    } catch {
+      publicOpen = false;
+    }
+    const parsed = toml ? parseConduwuitToml(toml) : null;
+    const cfg = parsed
+      ? {
+          ...parsed,
+          publicOpen,
+          registrationToken: publicOpen ? '' : parsed.registrationToken,
+        }
+      : null;
     res.json({
       arch: info.arch || 'unknown',
       installed: parseBool(info.installed),
@@ -1590,10 +1725,18 @@ router.put('/:id/plugins/fluffychat/matrix/config', async (req, res) => {
     const port = assertValidListenPort(req.body?.port ?? existing.port);
     const allowRegistration =
       req.body?.allowRegistration !== undefined ? Boolean(req.body.allowRegistration) : existing.allowRegistration;
-    const registrationToken =
+    const publicOpen = allowRegistration && Boolean(req.body?.publicOpen);
+    const rawToken =
       req.body?.registrationToken !== undefined
         ? String(req.body.registrationToken).trim()
         : existing.registrationToken;
+    // Public open registration uses a server-side secret registration_token proxied via /api/register
+    // so it works reliably on official Continuwuity static binaries without hitting 403.
+    const registrationToken = !allowRegistration
+      ? ''
+      : publicOpen
+      ? existing.registrationToken || crypto.randomBytes(16).toString('hex')
+      : rawToken;
     const allowFederation =
       req.body?.allowFederation !== undefined ? Boolean(req.body.allowFederation) : existing.allowFederation;
     const maxRequestSizeMb = Number(req.body?.maxRequestSizeMb ?? existing.maxRequestSizeMb) || 20;
@@ -1603,18 +1746,24 @@ router.put('/:id/plugins/fluffychat/matrix/config', async (req, res) => {
         serverName,
         port,
         allowRegistration,
-        registrationToken: allowRegistration ? registrationToken : '',
+        registrationToken,
         allowFederation,
         maxRequestSizeMb,
       }),
       'utf8'
     ).toString('base64');
+    const signupB64 = Buffer.from(JSON.stringify({ publicOpen }), 'utf8').toString('base64');
+    const unitB64 = Buffer.from(buildConduwuitUnit(), 'utf8').toString('base64');
 
     const cmd = [
       'set -e',
       `cp ${shellQuote(MATRIX_CONFIG)} ${shellQuote(MATRIX_CONFIG)}.bak`,
       `echo ${shellQuote(tomlB64)} | base64 -d > ${shellQuote(MATRIX_CONFIG)}`,
       `chmod 600 ${shellQuote(MATRIX_CONFIG)}`,
+      `echo ${shellQuote(signupB64)} | base64 -d > ${shellQuote(MATRIX_SIGNUP_META)}`,
+      `chmod 600 ${shellQuote(MATRIX_SIGNUP_META)}`,
+      `echo ${shellQuote(unitB64)} | base64 -d > ${shellQuote(MATRIX_UNIT)}`,
+      'systemctl daemon-reload 2>/dev/null || true',
       `systemctl restart ${MATRIX_SERVICE} 2>&1`,
       'echo "SAVED_OK"',
     ].join('\n');
@@ -1817,49 +1966,70 @@ async function readMatrixServerConfig(deviceId: string) {
   return parseConduwuitToml(out.stdout);
 }
 
-async function runConduwuitAdmin(deviceId: string, adminCmd: string): Promise<string> {
+function parseMatrixUsers(raw: string, serverName: string): string[] {
+  const seen = new Set<string>();
+  const users: string[] = [];
+  const re = new RegExp(`@[a-z0-9._=-]+:${serverName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`, 'gi');
+  for (const m of raw.matchAll(re)) {
+    const id = m[0];
+    if (!seen.has(id)) {
+      seen.add(id);
+      users.push(id);
+    }
+  }
+  return users;
+}
+
+async function runConduwuitAdmin(deviceId: string, adminCmds: string[]): Promise<string[]> {
+  const execLines = adminCmds.map((c, idx) =>
+    [
+      `echo "===ADMIN_OUT_${idx}==="`,
+      `timeout 15 ${shellQuote(MATRIX_BIN)} -c ${shellQuote(MATRIX_CONFIG)} --maintenance --execute ${shellQuote(c)} </dev/null 2>&1 || true`,
+      `echo "===ADMIN_END_${idx}==="`,
+    ].join('\n')
+  );
   const cmd = [
     'set -e',
     `if [ ! -x ${shellQuote(MATRIX_BIN)} ]; then echo "ERROR:NO_BIN"; exit 1; fi`,
+    'exec 9>/var/lock/mylight-conduwuit-admin.lock',
+    'flock -w 30 9 || { echo "ERROR:LOCK_BUSY"; exit 1; }',
     'WAS_ACTIVE=0',
-    `if systemctl is-active --quiet ${MATRIX_SERVICE} 2>/dev/null; then WAS_ACTIVE=1; fi`,
+    `if systemctl is-active --quiet ${MATRIX_SERVICE} 2>/dev/null || pgrep -x conduwuit >/dev/null 2>&1; then WAS_ACTIVE=1; fi`,
     `cleanup() { if [ "$WAS_ACTIVE" = "1" ]; then systemctl start ${MATRIX_SERVICE} 2>/dev/null || true; fi; }`,
     'trap cleanup EXIT',
-    `if [ "$WAS_ACTIVE" = "1" ]; then systemctl stop ${MATRIX_SERVICE} 2>/dev/null || true; sleep 1; fi`,
-    `echo "===ADMIN_OUT==="`,
-    `timeout 12 ${shellQuote(MATRIX_BIN)} -c ${shellQuote(MATRIX_CONFIG)} --maintenance --execute ${shellQuote(adminCmd)} 2>&1 || true`,
-    'echo "===ADMIN_END==="',
+    'if [ "$WAS_ACTIVE" = "1" ]; then',
+    `  timeout 12 systemctl stop ${MATRIX_SERVICE} 2>/dev/null || true`,
+    '  for i in $(seq 1 10); do pgrep -x conduwuit >/dev/null 2>&1 || break; sleep 1; done',
+    '  if pgrep -x conduwuit >/dev/null 2>&1; then pkill -9 -x conduwuit 2>/dev/null || true; sleep 1; fi',
+    'fi',
+    ...execLines,
     'cleanup',
     'WAS_ACTIVE=0',
   ].join('\n');
-  const out = await sshPool.exec(deviceId, cmd, 35000);
+  const out = await sshPool.exec(deviceId, cmd, 55000);
   if (out.stdout.includes('ERROR:NO_BIN')) {
     throw new Error('Binary /usr/local/bin/conduwuit tidak ditemukan.');
   }
-  const m = out.stdout.match(/===ADMIN_OUT===\r?\n([\s\S]*?)===ADMIN_END===/);
-  return (m ? m[1] : out.stdout)
-    .replace(/\u001b\[[0-9;]*m/g, '')
-    .trim();
+  if (out.stdout.includes('ERROR:LOCK_BUSY')) {
+    throw new Error('Operasi admin Matrix lain sedang berjalan. Coba beberapa detik lagi.');
+  }
+  return adminCmds.map((_, idx) => {
+    const re = new RegExp(`===ADMIN_OUT_${idx}===\\r?\\n([\\s\\S]*?)===ADMIN_END_${idx}===`);
+    const m = out.stdout.match(re);
+    return (m ? m[1] : '')
+      .replace(/\u001b\[[0-9;]*m/g, '')
+      .trim();
+  });
 }
 
 router.get('/:id/plugins/fluffychat/matrix/users', async (req, res) => {
   const deviceId = req.params.id;
   try {
     const cfg = await readMatrixServerConfig(deviceId);
-    const raw = await runConduwuitAdmin(deviceId, 'users list');
-    const seen = new Set<string>();
-    const users: string[] = [];
-    const re = new RegExp(`@[a-z0-9._=-]+:${cfg.serverName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`, 'gi');
-    for (const m of raw.matchAll(re)) {
-      const id = m[0];
-      if (!seen.has(id)) {
-        seen.add(id);
-        users.push(id);
-      }
-    }
+    const [raw] = await runConduwuitAdmin(deviceId, ['users list']);
     res.json({
       serverName: cfg.serverName,
-      users,
+      users: parseMatrixUsers(raw, cfg.serverName),
       raw,
     });
   } catch (err) {
@@ -1873,14 +2043,18 @@ router.post('/:id/plugins/fluffychat/matrix/users', async (req, res) => {
     const cfg = await readMatrixServerConfig(deviceId);
     const username = assertValidMatrixLocalpart(req.body?.username);
     const password = assertValidMatrixPassword(req.body?.password);
-    const raw = await runConduwuitAdmin(deviceId, `users create-user ${username} ${password}`);
-    if (/error|failed|already|invalid/i.test(raw) && !/created|success/i.test(raw)) {
-      throw new Error(raw || 'Gagal membuat akun Matrix.');
+    const [createRaw, listRaw] = await runConduwuitAdmin(deviceId, [
+      `users create-user ${username} ${password}`,
+      'users list',
+    ]);
+    if (/error|failed|already|invalid/i.test(createRaw) && !/created|success/i.test(createRaw)) {
+      throw new Error(createRaw || 'Gagal membuat akun Matrix.');
     }
     res.json({
       ok: true,
       userId: `@${username}:${cfg.serverName}`,
-      output: raw || `Akun @${username}:${cfg.serverName} berhasil dibuat.`,
+      users: parseMatrixUsers(listRaw, cfg.serverName),
+      output: createRaw || `Akun @${username}:${cfg.serverName} berhasil dibuat.`,
     });
   } catch (err) {
     res.status(400).json({ error: err instanceof Error ? err.message : 'Gagal membuat akun Matrix' });
@@ -1896,7 +2070,7 @@ router.post('/:id/plugins/fluffychat/matrix/users/reset-password', async (req, r
     const adminCmd = password
       ? `users reset-password ${username} ${password}`
       : `users reset-password ${username}`;
-    const raw = await runConduwuitAdmin(deviceId, adminCmd);
+    const [raw] = await runConduwuitAdmin(deviceId, [adminCmd]);
     res.json({
       ok: true,
       userId: `@${username}:${cfg.serverName}`,
@@ -1912,11 +2086,15 @@ router.post('/:id/plugins/fluffychat/matrix/users/deactivate', async (req, res) 
   try {
     const cfg = await readMatrixServerConfig(deviceId);
     const username = assertValidMatrixLocalpart(req.body?.username);
-    const raw = await runConduwuitAdmin(deviceId, `users deactivate @${username}:${cfg.serverName}`);
+    const [deactRaw, listRaw] = await runConduwuitAdmin(deviceId, [
+      `users deactivate @${username}:${cfg.serverName}`,
+      'users list',
+    ]);
     res.json({
       ok: true,
       userId: `@${username}:${cfg.serverName}`,
-      output: raw || `Akun @${username}:${cfg.serverName} dinonaktifkan.`,
+      users: parseMatrixUsers(listRaw, cfg.serverName),
+      output: deactRaw || `Akun @${username}:${cfg.serverName} dinonaktifkan.`,
     });
   } catch (err) {
     res.status(400).json({ error: err instanceof Error ? err.message : 'Gagal menonaktifkan pengguna' });

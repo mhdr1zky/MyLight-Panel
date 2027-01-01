@@ -1031,6 +1031,7 @@ export interface FluffyChatMatrixStatus {
     serverName: string;
     port: number;
     allowRegistration: boolean;
+    publicOpen?: boolean;
     registrationToken: string;
     allowFederation: boolean;
     maxRequestSizeMb: number;

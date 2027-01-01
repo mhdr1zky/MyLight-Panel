@@ -1403,6 +1403,7 @@ export const api = {
       serverName: string;
       port?: number;
       allowRegistration?: boolean;
+      publicOpen?: boolean;
       registrationToken?: string;
       allowFederation?: boolean;
       maxRequestSizeMb?: number;
@@ -1431,6 +1432,7 @@ export const api = {
     id: string,
     payload: {
       allowRegistration?: boolean;
+      publicOpen?: boolean;
       registrationToken?: string;
       allowFederation?: boolean;
       maxRequestSizeMb?: number;
@@ -1455,7 +1457,7 @@ export const api = {
       `/api/devices/${encodeURIComponent(id)}/plugins/fluffychat/matrix/users`
     ),
   createFluffyChatMatrixUser: (id: string, payload: { username: string; password: string }) =>
-    request<{ ok: true; userId: string; output: string }>(
+    request<{ ok: true; userId: string; users: string[]; output: string }>(
       `/api/devices/${encodeURIComponent(id)}/plugins/fluffychat/matrix/users`,
       { method: 'POST', body: JSON.stringify(payload) }
     ),
@@ -1465,7 +1467,7 @@ export const api = {
       { method: 'POST', body: JSON.stringify(payload) }
     ),
   deactivateFluffyChatMatrixUser: (id: string, username: string) =>
-    request<{ ok: true; userId: string; output: string }>(
+    request<{ ok: true; userId: string; users: string[]; output: string }>(
       `/api/devices/${encodeURIComponent(id)}/plugins/fluffychat/matrix/users/deactivate`,
       { method: 'POST', body: JSON.stringify({ username }) }
     ),
