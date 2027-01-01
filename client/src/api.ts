@@ -35,6 +35,7 @@ import type {
   CloudflareStatusResponse,
   CloudflareTunnelDnsRecord,
   DockerConfig,
+  FluffyChatBackupList,
   FluffyChatMatrixStatus,
   FluffyChatReleaseInfo,
   FluffyChatStatusResponse,
@@ -1447,6 +1448,33 @@ export const api = {
     request<{ ok: true; output: string }>(
       `/api/devices/${encodeURIComponent(id)}/plugins/fluffychat/matrix/uninstall`,
       { method: 'DELETE', body: JSON.stringify({ removeData }) }
+    ),
+  listFluffyChatBackups: (id: string) =>
+    request<FluffyChatBackupList>(
+      `/api/devices/${encodeURIComponent(id)}/plugins/fluffychat/backups`
+    ),
+  saveFluffyChatBackupSchedule: (
+    id: string,
+    payload: { schedule: 'off' | 'daily' | 'weekly'; hour: number; keepCount: number }
+  ) =>
+    request<{ ok: true; output: string }>(
+      `/api/devices/${encodeURIComponent(id)}/plugins/fluffychat/backups/schedule`,
+      { method: 'PUT', body: JSON.stringify(payload) }
+    ),
+  runFluffyChatBackupNow: (id: string, keepCount = 7) =>
+    request<{ ok: true; output: string }>(
+      `/api/devices/${encodeURIComponent(id)}/plugins/fluffychat/backups/run`,
+      { method: 'POST', body: JSON.stringify({ keepCount }) }
+    ),
+  deleteFluffyChatBackup: (id: string, filename: string) =>
+    request<{ ok: true; output: string }>(
+      `/api/devices/${encodeURIComponent(id)}/plugins/fluffychat/backups/${encodeURIComponent(filename)}`,
+      { method: 'DELETE' }
+    ),
+  restoreFluffyChatBackup: (id: string, filename: string) =>
+    request<{ ok: true; output: string }>(
+      `/api/devices/${encodeURIComponent(id)}/plugins/fluffychat/backups/${encodeURIComponent(filename)}/restore`,
+      { method: 'POST' }
     ),
 };
 

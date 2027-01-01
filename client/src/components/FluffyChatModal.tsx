@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import {
+  Archive,
   CheckCircle2,
   Cloud,
   Copy,
@@ -9,6 +10,7 @@ import {
   Power,
   PowerOff,
   RefreshCw,
+  RotateCcw,
   Route,
   Save,
   Server,
@@ -18,6 +20,7 @@ import {
 } from 'lucide-react';
 import { api, formatBytes } from '../api';
 import type {
+  FluffyChatBackupList,
   FluffyChatMatrixStatus,
   FluffyChatReleaseInfo,
   FluffyChatStatusResponse,
@@ -32,7 +35,7 @@ interface FluffyChatModalProps {
   onOpenCloudflare?: () => void;
 }
 
-type ModalTab = 'setup' | 'matrix' | 'routing' | 'config';
+type ModalTab = 'setup' | 'matrix' | 'backup' | 'routing' | 'config';
 
 export function FluffyChatModal({
   deviceId,
@@ -96,6 +99,13 @@ export function FluffyChatModal({
   const [mxLockPreset, setMxLockPreset] = useState(false);
   const [mxRemoveData, setMxRemoveData] = useState(false);
 
+  // Backup & restore
+  const [backups, setBackups] = useState<FluffyChatBackupList | null>(null);
+  const [backupsLoading, setBackupsLoading] = useState(false);
+  const [backupSchedule, setBackupSchedule] = useState<'off' | 'daily' | 'weekly'>('off');
+  const [backupHour, setBackupHour] = useState(3);
+  const [backupKeepCount, setBackupKeepCount] = useState(7);
+
   const applyStatus = (res: FluffyChatStatusResponse) => {
     setStatus(res);
     setInstallDir(res.installDir || '/var/www/fluffychat');
@@ -151,10 +161,96 @@ export function FluffyChatModal({
     }
   }, [deviceId, onNotify]);
 
+  const loadBackups = useCallback(async () => {
+    setBackupsLoading(true);
+    try {
+      const res = await api.listFluffyChatBackups(deviceId);
+      setBackups(res);
+      setBackupSchedule(res.schedule);
+      setBackupHour(res.hour);
+      setBackupKeepCount(res.keepCount);
+    } catch (err) {
+      onNotify('error', err instanceof Error ? err.message : 'Gagal memuat daftar backup');
+    } finally {
+      setBackupsLoading(false);
+    }
+  }, [deviceId, onNotify]);
+
   useEffect(() => {
     void loadStatus();
     void loadMatrixStatus();
   }, [loadStatus, loadMatrixStatus]);
+
+  useEffect(() => {
+    if (tab === 'backup') {
+      void loadBackups();
+    }
+  }, [tab, loadBackups]);
+
+  const handleSaveBackupSchedule = async () => {
+    setBusy(true);
+    try {
+      const res = await api.saveFluffyChatBackupSchedule(deviceId, {
+        schedule: backupSchedule,
+        hour: backupHour,
+        keepCount: backupKeepCount,
+      });
+      onNotify('success', res.output);
+      await loadBackups();
+    } catch (err) {
+      onNotify('error', err instanceof Error ? err.message : 'Gagal menyimpan jadwal backup');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleRunBackupNow = async () => {
+    setBusy(true);
+    try {
+      const res = await api.runFluffyChatBackupNow(deviceId, backupKeepCount);
+      onNotify('success', res.output);
+      await loadBackups();
+    } catch (err) {
+      onNotify('error', err instanceof Error ? err.message : 'Gagal membuat backup');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleDeleteBackup = async (filename: string) => {
+    if (!window.confirm(`Hapus file backup ${filename}?`)) return;
+    setBusy(true);
+    try {
+      const res = await api.deleteFluffyChatBackup(deviceId, filename);
+      onNotify('success', res.output);
+      await loadBackups();
+    } catch (err) {
+      onNotify('error', err instanceof Error ? err.message : 'Gagal menghapus backup');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleRestoreBackup = async (filename: string) => {
+    if (
+      !window.confirm(
+        `Pulihkan backup ${filename}?\nDatabase Matrix (/var/lib/conduwuit), konfigurasi conduwuit.toml, dan config.json FluffyChat akan ditimpa. Service Matrix akan berhenti sebentar selama proses restore.`
+      )
+    ) {
+      return;
+    }
+    setBusy(true);
+    try {
+      const res = await api.restoreFluffyChatBackup(deviceId, filename);
+      onNotify('success', res.output);
+      await Promise.all([loadMatrixStatus(), loadStatus(), loadBackups()]);
+      onChanged?.();
+    } catch (err) {
+      onNotify('error', err instanceof Error ? err.message : 'Gagal memulihkan backup');
+    } finally {
+      setBusy(false);
+    }
+  };
 
   const handleInstallMatrix = async () => {
     if (!mxServerName.trim()) {
@@ -538,6 +634,7 @@ export function FluffyChatModal({
             [
               { id: 'setup', label: 'Install & Aktivasi', icon: Download },
               { id: 'matrix', label: 'Server Matrix (Ringan)', icon: Server },
+              { id: 'backup', label: 'Backup', icon: Archive },
               { id: 'routing', label: 'Arahkan (Port & Tunnel)', icon: Route },
               { id: 'config', label: 'Atur (Homeserver & JSON)', icon: Settings },
             ] as const
@@ -987,6 +1084,179 @@ export function FluffyChatModal({
                   </div>
                 </>
               )}
+            </div>
+          ) : tab === 'backup' ? (
+            <div className="space-y-4">
+              <div className="space-y-3 rounded-2xl border border-slate-800 bg-slate-950/60 p-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h4 className="font-bold text-slate-100">Jadwal Backup Rutin</h4>
+                    <p className="mt-0.5 text-[11px] text-slate-400">
+                      Mencadangkan database Matrix (<code>/var/lib/conduwuit</code>),{' '}
+                      <code>conduwuit.toml</code>, dan <code>config.json</code> FluffyChat ke{' '}
+                      <code>{backups?.backupDir || '/var/backups/fluffychat'}</code>.
+                    </p>
+                  </div>
+                  <span
+                    className={`rounded-full border px-2 py-0.5 text-[10px] font-semibold ${
+                      backups?.schedule && backups.schedule !== 'off'
+                        ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-300'
+                        : 'border-slate-700 bg-slate-900 text-slate-400'
+                    }`}
+                  >
+                    {backups?.schedule === 'daily'
+                      ? `Harian ${String(backups.hour).padStart(2, '0')}:00`
+                      : backups?.schedule === 'weekly'
+                      ? `Mingguan (Minggu ${String(backups.hour).padStart(2, '0')}:00)`
+                      : 'Jadwal Mati'}
+                  </span>
+                </div>
+
+                <div className="grid gap-3 sm:grid-cols-3">
+                  <div>
+                    <label className="mb-1 block text-[10px] font-semibold text-slate-400">
+                      Frekuensi
+                    </label>
+                    <select
+                      value={backupSchedule}
+                      onChange={(e) =>
+                        setBackupSchedule(e.target.value as 'off' | 'daily' | 'weekly')
+                      }
+                      className="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs text-slate-100"
+                    >
+                      <option value="off">Mati</option>
+                      <option value="daily">Harian</option>
+                      <option value="weekly">Mingguan (Minggu)</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-[10px] font-semibold text-slate-400">
+                      Jam (0–23)
+                    </label>
+                    <input
+                      type="number"
+                      min={0}
+                      max={23}
+                      value={backupHour}
+                      onChange={(e) => setBackupHour(Math.max(0, Math.min(23, Number(e.target.value) || 0)))}
+                      className="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs text-slate-100"
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-[10px] font-semibold text-slate-400">
+                      Simpan Terbaru (1–60)
+                    </label>
+                    <input
+                      type="number"
+                      min={1}
+                      max={60}
+                      value={backupKeepCount}
+                      onChange={(e) =>
+                        setBackupKeepCount(Math.max(1, Math.min(60, Number(e.target.value) || 1)))
+                      }
+                      className="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs text-slate-100"
+                    />
+                  </div>
+                </div>
+
+                <div className="rounded-xl border border-amber-500/25 bg-amber-500/10 p-2.5 text-[11px] text-amber-200">
+                  Saat backup/restore berjalan, <code>conduwuit.service</code> akan{' '}
+                  <strong>dijeda sebentar (~1–3 detik)</strong> agar snapshot database RocksDB konsisten
+                  dan tidak korup, lalu otomatis dijalankan kembali.
+                </div>
+
+                <div className="flex flex-wrap items-center justify-end gap-2">
+                  <button
+                    onClick={() => void handleRunBackupNow()}
+                    disabled={busy}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-cyan-500/40 bg-cyan-500/10 px-3 py-1.5 text-xs font-semibold text-cyan-200 hover:bg-cyan-500/20 disabled:opacity-50"
+                  >
+                    {busy ? (
+                      <RefreshCw className="h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      <Archive className="h-3.5 w-3.5" />
+                    )}
+                    Backup Sekarang
+                  </button>
+                  <button
+                    onClick={() => void handleSaveBackupSchedule()}
+                    disabled={busy}
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-violet-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-violet-500 disabled:opacity-50"
+                  >
+                    <Save className="h-3.5 w-3.5" />
+                    Simpan Jadwal
+                  </button>
+                </div>
+              </div>
+
+              <div className="space-y-2.5 rounded-2xl border border-slate-800 bg-slate-950/60 p-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <h4 className="font-bold text-slate-100">
+                    Daftar Arsip Backup
+                    {backups && (
+                      <span className="ml-2 text-[11px] font-normal text-slate-400">
+                        ({backups.items.length} file · total {formatBytes(backups.totalBytes)})
+                      </span>
+                    )}
+                  </h4>
+                  <button
+                    onClick={() => void loadBackups()}
+                    disabled={backupsLoading || busy}
+                    className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1 text-[10px] font-medium text-slate-200 hover:bg-slate-800 disabled:opacity-50"
+                  >
+                    <RefreshCw className={`h-3 w-3 ${backupsLoading ? 'animate-spin' : ''}`} />
+                    Refresh
+                  </button>
+                </div>
+
+                {backupsLoading && !backups ? (
+                  <div className="flex items-center justify-center gap-2 py-8 text-slate-400">
+                    <RefreshCw className="h-4 w-4 animate-spin text-violet-400" />
+                    Memuat daftar backup...
+                  </div>
+                ) : !backups || backups.items.length === 0 ? (
+                  <div className="rounded-xl border border-dashed border-slate-800 py-8 text-center text-[11px] text-slate-500">
+                    Belum ada file backup. Klik <strong>Backup Sekarang</strong> atau aktifkan jadwal rutin di atas.
+                  </div>
+                ) : (
+                  <div className="divide-y divide-slate-800/80 overflow-hidden rounded-xl border border-slate-800">
+                    {backups.items.map((item) => (
+                      <div
+                        key={item.filename}
+                        className="flex flex-wrap items-center justify-between gap-2 bg-slate-900/40 px-3 py-2.5 text-[11px]"
+                      >
+                        <div className="min-w-0">
+                          <div className="truncate font-mono font-semibold text-slate-200">
+                            {item.filename}
+                          </div>
+                          <div className="text-[10px] text-slate-400">
+                            {formatBytes(item.sizeBytes)}
+                            {item.createdAt ? ` · ${item.createdAt.replace('T', ' ')}` : ''}
+                          </div>
+                        </div>
+                        <div className="flex items-center gap-1.5">
+                          <button
+                            onClick={() => void handleRestoreBackup(item.filename)}
+                            disabled={busy}
+                            className="inline-flex items-center gap-1 rounded-lg border border-emerald-500/40 bg-emerald-500/10 px-2.5 py-1 text-[10px] font-semibold text-emerald-200 hover:bg-emerald-500/20 disabled:opacity-50"
+                          >
+                            <RotateCcw className="h-3 w-3" />
+                            Restore
+                          </button>
+                          <button
+                            onClick={() => void handleDeleteBackup(item.filename)}
+                            disabled={busy}
+                            className="inline-flex items-center gap-1 rounded-lg border border-rose-500/40 bg-rose-500/10 px-2.5 py-1 text-[10px] font-semibold text-rose-200 hover:bg-rose-500/20 disabled:opacity-50"
+                          >
+                            <Trash2 className="h-3 w-3" />
+                            Hapus
+                          </button>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
             </div>
           ) : tab === 'routing' ? (
             <div className="space-y-4">

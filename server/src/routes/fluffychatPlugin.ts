@@ -21,6 +21,9 @@ const MATRIX_DATA_DIR = '/var/lib/conduwuit';
 const MATRIX_UNIT = '/etc/systemd/system/conduwuit.service';
 const MATRIX_SERVICE = 'conduwuit.service';
 const DEFAULT_MATRIX_PORT = 6167;
+const BACKUP_DIR = '/var/backups/fluffychat';
+const BACKUP_SCRIPT = '/usr/local/bin/mylight-fluffychat-backup.sh';
+const BACKUP_CRON = '/etc/cron.d/mylight-fluffychat-backup';
 const CONTINUWUITY_API = 'https://forgejo.ellis.link/api/v1/repos/continuwuation/continuwuity/releases/latest';
 const CONTINUWUITY_FALLBACK_TAG = 'v26.11.1';
 const GH_LATEST_URL = 'https://api.github.com/repos/krille-chan/fluffychat/releases/latest';
@@ -1516,6 +1519,219 @@ router.delete('/:id/plugins/fluffychat/matrix/uninstall', async (req, res) => {
     });
   } catch (err) {
     res.status(400).json({ error: err instanceof Error ? err.message : 'Gagal menghapus server Matrix' });
+  }
+});
+
+// =========================================================================
+// 10) Scheduled & Manual Backup / Restore (RocksDB-safe snapshot + retention)
+// =========================================================================
+function buildBackupScript(installDir: string, keepCount: number): string {
+  const safeKeep = Math.max(1, Math.min(60, Math.floor(keepCount) || 7));
+  return [
+    '#!/usr/bin/env bash',
+    'set -euo pipefail',
+    `BACKUP_DIR=${shellQuote(BACKUP_DIR)}`,
+    `KEEP=${safeKeep}`,
+    `FC_DIR=${shellQuote(installDir)}`,
+    'mkdir -p "$BACKUP_DIR"',
+    'TS=$(date +%Y%m%d-%H%M%S)',
+    'OUT="$BACKUP_DIR/fluffychat-${TS}.tar.gz"',
+    'WAS_ACTIVE=0',
+    'if systemctl is-active --quiet conduwuit.service 2>/dev/null; then WAS_ACTIVE=1; fi',
+    'cleanup() { if [ "$WAS_ACTIVE" = "1" ]; then systemctl start conduwuit.service 2>/dev/null || true; fi; }',
+    'trap cleanup EXIT',
+    'if [ "$WAS_ACTIVE" = "1" ]; then systemctl stop conduwuit.service 2>/dev/null || true; sleep 1; fi',
+    'TARGETS=()',
+    'if [ -d /var/lib/conduwuit ]; then TARGETS+=("var/lib/conduwuit"); fi',
+    'if [ -f /etc/conduwuit/conduwuit.toml ]; then TARGETS+=("etc/conduwuit/conduwuit.toml"); fi',
+    'FC_REL="${FC_DIR#/}/config.json"',
+    'if [ -f "$FC_DIR/config.json" ]; then TARGETS+=("$FC_REL"); fi',
+    'if [ ${#TARGETS[@]} -eq 0 ]; then echo "ERROR:NOTHING_TO_BACKUP"; exit 1; fi',
+    'tar -czf "$OUT" -C / "${TARGETS[@]}"',
+    'chmod 600 "$OUT"',
+    'cleanup',
+    'WAS_ACTIVE=0',
+    '# Prune old backups beyond KEEP',
+    'ls -1t "$BACKUP_DIR"/fluffychat-*.tar.gz 2>/dev/null | tail -n +$((KEEP + 1)) | xargs -r rm -f',
+    'echo "BACKUP_OK:$OUT"',
+    '',
+  ].join('\n');
+}
+
+function assertValidBackupFilename(name: string): string {
+  const clean = name.trim();
+  if (!/^fluffychat-[0-9]{8}-[0-9]{6}\.tar\.gz$/.test(clean)) {
+    throw new Error('Nama file backup tidak valid.');
+  }
+  return clean;
+}
+
+router.get('/:id/plugins/fluffychat/backups', async (req, res) => {
+  const deviceId = req.params.id;
+  try {
+    const cmd = [
+      'echo "===CRON==="',
+      `if [ -f ${shellQuote(BACKUP_CRON)} ]; then cat ${shellQuote(BACKUP_CRON)}; fi`,
+      'echo "===KEEP==="',
+      `if [ -f ${shellQuote(BACKUP_SCRIPT)} ]; then grep -E "^KEEP=" ${shellQuote(BACKUP_SCRIPT)} | cut -d= -f2 || echo 7; else echo 7; fi`,
+      'echo "===FILES==="',
+      `if [ -d ${shellQuote(BACKUP_DIR)} ]; then ls -1t --full-time ${shellQuote(BACKUP_DIR)}/fluffychat-*.tar.gz 2>/dev/null | awk '{print $9"|"$5"|"$6"T"$7}' || true; fi`,
+    ].join('\n');
+    const out = await sshPool.exec(deviceId, cmd, 15000);
+    const cronText = extractSection(out.stdout, 'CRON');
+    let schedule: 'off' | 'daily' | 'weekly' = 'off';
+    let hour = 3;
+    const cronLine = cronText.split(/\r?\n/).find((l) => l.includes('mylight-fluffychat-backup.sh'));
+    if (cronLine) {
+      const parts = cronLine.trim().split(/\s+/);
+      const hr = Number(parts[1]);
+      if (Number.isInteger(hr) && hr >= 0 && hr <= 23) hour = hr;
+      schedule = parts[4] === '0' ? 'weekly' : 'daily';
+    }
+    const keepCount = Number(extractSection(out.stdout, 'KEEP')) || 7;
+    const items = extractSection(out.stdout, 'FILES')
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter(Boolean)
+      .map((line) => {
+        const [fullPath, size, ts] = line.split('|');
+        const filename = (fullPath || '').split('/').pop() || '';
+        return {
+          filename,
+          sizeBytes: Number(size) || 0,
+          createdAt: ts ? ts.replace(/\.\d+/, '') : '',
+        };
+      })
+      .filter((x) => x.filename);
+    const totalBytes = items.reduce((acc, i) => acc + i.sizeBytes, 0);
+    res.json({
+      backupDir: BACKUP_DIR,
+      schedule,
+      hour,
+      keepCount,
+      totalBytes,
+      items,
+    });
+  } catch (err) {
+    res.status(502).json({
+      error: err instanceof Error ? err.message : 'Gagal membaca daftar backup FluffyChat',
+    });
+  }
+});
+
+router.put('/:id/plugins/fluffychat/backups/schedule', async (req, res) => {
+  const deviceId = req.params.id;
+  try {
+    const installDir = getInstallDir(deviceId);
+    const schedule = String(req.body?.schedule || 'off').trim();
+    const hour = Math.max(0, Math.min(23, Math.floor(Number(req.body?.hour ?? 3))));
+    const keepCount = Math.max(1, Math.min(60, Math.floor(Number(req.body?.keepCount ?? 7))));
+    if (!['off', 'daily', 'weekly'].includes(schedule)) {
+      res.status(400).json({ error: 'Jadwal harus off, daily, atau weekly.' });
+      return;
+    }
+
+    const scriptB64 = Buffer.from(buildBackupScript(installDir, keepCount), 'utf8').toString('base64');
+    const cronContent =
+      schedule === 'off'
+        ? ''
+        : `# Managed by MyLight Panel — FluffyChat Backup\n0 ${hour} * * ${
+            schedule === 'weekly' ? '0' : '*'
+          } root ${BACKUP_SCRIPT} >> /var/log/mylight-fluffychat-backup.log 2>&1\n`;
+    const cronB64 = Buffer.from(cronContent, 'utf8').toString('base64');
+
+    const cmd = [
+      'set -e',
+      `mkdir -p ${shellQuote(BACKUP_DIR)}`,
+      `echo ${shellQuote(scriptB64)} | base64 -d > ${shellQuote(BACKUP_SCRIPT)}`,
+      `chmod 750 ${shellQuote(BACKUP_SCRIPT)}`,
+      schedule === 'off'
+        ? `rm -f ${shellQuote(BACKUP_CRON)}`
+        : `echo ${shellQuote(cronB64)} | base64 -d > ${shellQuote(BACKUP_CRON)}; chmod 644 ${shellQuote(BACKUP_CRON)}`,
+      'echo "SCHEDULE_OK"',
+    ].join('\n');
+
+    const out = await sshPool.exec(deviceId, cmd, 15000);
+    if (out.code !== 0 || !out.stdout.includes('SCHEDULE_OK')) {
+      throw new Error(out.stderr.trim() || out.stdout.trim() || 'Gagal menyimpan jadwal backup.');
+    }
+
+    res.json({
+      ok: true,
+      output:
+        schedule === 'off'
+          ? 'Jadwal backup rutin FluffyChat dimatikan.'
+          : `Jadwal backup ${schedule === 'weekly' ? 'mingguan (Minggu)' : 'harian'} jam ${String(hour).padStart(2, '0')}:00 aktif (simpan ${keepCount} terbaru).`,
+    });
+  } catch (err) {
+    res.status(400).json({ error: err instanceof Error ? err.message : 'Gagal menyimpan jadwal backup' });
+  }
+});
+
+router.post('/:id/plugins/fluffychat/backups/run', async (req, res) => {
+  const deviceId = req.params.id;
+  try {
+    const installDir = getInstallDir(deviceId);
+    const keepCount = Math.max(1, Math.min(60, Math.floor(Number(req.body?.keepCount ?? 7))));
+    const scriptB64 = Buffer.from(buildBackupScript(installDir, keepCount), 'utf8').toString('base64');
+    const cmd = [
+      'set -e',
+      `if [ ! -f ${shellQuote(BACKUP_SCRIPT)} ]; then`,
+      `  echo ${shellQuote(scriptB64)} | base64 -d > ${shellQuote(BACKUP_SCRIPT)}`,
+      `  chmod 750 ${shellQuote(BACKUP_SCRIPT)}`,
+      'fi',
+      `bash ${shellQuote(BACKUP_SCRIPT)} 2>&1`,
+    ].join('\n');
+    const out = await sshPool.exec(deviceId, cmd, 120000);
+    if (out.code !== 0 || !out.stdout.includes('BACKUP_OK:')) {
+      throw new Error(out.stderr.trim() || out.stdout.trim() || 'Gagal menjalankan backup FluffyChat.');
+    }
+    const fileMatch = out.stdout.match(/BACKUP_OK:(.+)/);
+    res.json({
+      ok: true,
+      output: `Backup berhasil dibuat: ${fileMatch?.[1]?.trim() || BACKUP_DIR}`,
+    });
+  } catch (err) {
+    res.status(400).json({ error: err instanceof Error ? err.message : 'Gagal membuat backup FluffyChat' });
+  }
+});
+
+router.delete('/:id/plugins/fluffychat/backups/:filename', async (req, res) => {
+  const deviceId = req.params.id;
+  try {
+    const filename = assertValidBackupFilename(req.params.filename);
+    await sshPool.exec(deviceId, `rm -f ${shellQuote(`${BACKUP_DIR}/${filename}`)}`, 10000);
+    res.json({ ok: true, output: `Backup ${filename} dihapus.` });
+  } catch (err) {
+    res.status(400).json({ error: err instanceof Error ? err.message : 'Gagal menghapus file backup' });
+  }
+});
+
+router.post('/:id/plugins/fluffychat/backups/:filename/restore', async (req, res) => {
+  const deviceId = req.params.id;
+  try {
+    const filename = assertValidBackupFilename(req.params.filename);
+    const fullPath = `${BACKUP_DIR}/${filename}`;
+    const cmd = [
+      'set -e',
+      `if [ ! -f ${shellQuote(fullPath)} ]; then echo "ERROR:NOT_FOUND"; exit 1; fi`,
+      'WAS_ACTIVE=0',
+      'if systemctl is-active --quiet conduwuit.service 2>/dev/null; then WAS_ACTIVE=1; fi',
+      'cleanup() { if [ "$WAS_ACTIVE" = "1" ]; then systemctl start conduwuit.service 2>/dev/null || true; fi; }',
+      'trap cleanup EXIT',
+      'if [ "$WAS_ACTIVE" = "1" ]; then systemctl stop conduwuit.service 2>/dev/null || true; sleep 1; fi',
+      `tar -xzf ${shellQuote(fullPath)} -C /`,
+      'cleanup',
+      'WAS_ACTIVE=0',
+      'echo "RESTORE_OK"',
+    ].join('\n');
+    const out = await sshPool.exec(deviceId, cmd, 120000);
+    if (out.code !== 0 || !out.stdout.includes('RESTORE_OK')) {
+      throw new Error(out.stderr.trim() || out.stdout.trim() || 'Gagal memulihkan backup.');
+    }
+    res.json({ ok: true, output: `Backup ${filename} berhasil dipulihkan.` });
+  } catch (err) {
+    res.status(400).json({ error: err instanceof Error ? err.message : 'Gagal memulihkan backup' });
   }
 });
 

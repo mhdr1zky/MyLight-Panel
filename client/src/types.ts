@@ -1037,6 +1037,19 @@ export interface FluffyChatMatrixStatus {
   } | null;
 }
 
+export interface FluffyChatBackupList {
+  backupDir: string;
+  schedule: 'off' | 'daily' | 'weekly';
+  hour: number;
+  keepCount: number;
+  totalBytes: number;
+  items: Array<{
+    filename: string;
+    sizeBytes: number;
+    createdAt: string;
+  }>;
+}
+
 export interface SambaLiveProbe {
   sambaInstalled: boolean;
   running: boolean;
