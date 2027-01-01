@@ -25,6 +25,8 @@ import com.mylightpanel.app.ssh.SshManager
 import com.mylightpanel.app.tailscale.TailscaleBridge
 import com.mylightpanel.app.tailscale.TunnelService
 import com.mylightpanel.app.tailscale.TunnelSnapshot
+import com.mylightpanel.app.updater.AppUpdater
+import com.mylightpanel.app.updater.UpdateInfo
 import kotlinx.coroutines.launch
 import java.util.UUID
 
@@ -85,6 +87,8 @@ class MainActivity : AppCompatActivity() {
         }
 
         b.tvBridgeBadge.text = if (TailscaleBridge.isAvailable()) "tsnet siap" else "Direct SSH"
+
+        checkAutoUpdateOnce()
 
         lifecycleScope.launch {
             TunnelService.state.collect { snap ->
@@ -389,5 +393,56 @@ class MainActivity : AppCompatActivity() {
             }
         }
         dialog.show()
+    }
+
+    private fun checkAutoUpdateOnce() {
+        if (hasAutoCheckedUpdate) return
+        hasAutoCheckedUpdate = true
+        lifecycleScope.launch {
+            val res = AppUpdater.checkForUpdate()
+            if (res.hasUpdate && res.latest != null && !isFinishing) {
+                promptAutoUpdate(res.latest)
+            }
+        }
+    }
+
+    private fun promptAutoUpdate(info: UpdateInfo) {
+        AlertDialog.Builder(this)
+            .setTitle("Update MyLight Panel v${info.version}")
+            .setMessage(info.notes.ifBlank { "Versi terbaru (android-v${info.version}) tersedia di GitHub Releases." })
+            .setPositiveButton("Unduh & Pasang") { _, _ ->
+                val pb = android.widget.ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
+                    max = 100
+                    setPadding(48, 32, 48, 16)
+                }
+                val dlg = AlertDialog.Builder(this)
+                    .setTitle("Mengunduh v${info.version}...")
+                    .setView(pb)
+                    .setCancelable(false)
+                    .create()
+                dlg.show()
+                lifecycleScope.launch {
+                    try {
+                        val file = AppUpdater.downloadApk(this@MainActivity, info) { pb.progress = it }
+                        dlg.dismiss()
+                        if (!AppUpdater.launchInstaller(this@MainActivity, file)) {
+                            Toast.makeText(
+                                this@MainActivity,
+                                "Aktifkan izin install aplikasi lalu coba lagi di menu Diagnostik.",
+                                Toast.LENGTH_LONG
+                            ).show()
+                        }
+                    } catch (e: Exception) {
+                        dlg.dismiss()
+                        Toast.makeText(this@MainActivity, "Gagal update: ${e.message}", Toast.LENGTH_LONG).show()
+                    }
+                }
+            }
+            .setNegativeButton("Nanti", null)
+            .show()
+    }
+
+    companion object {
+        private var hasAutoCheckedUpdate = false
     }
 }
