@@ -81,6 +81,7 @@ class ServerDetailActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
         b = ActivityServerDetailBinding.inflate(layoutInflater)
         setContentView(b.root)
+        b.root.applySystemBarInsets(includeIme = true)
 
         val repo = ProfileRepository(this)
         val profileId = intent.getStringExtra(EXTRA_PROFILE_ID).orEmpty()
