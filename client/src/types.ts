@@ -861,6 +861,9 @@ export interface CloudflareTunnelLiveProbe {
   cloudflaredInstalled: boolean;
   cloudflaredCertExists: boolean;
   cloudflaredServiceInstalled: boolean;
+  cloudflaredMode?: string;
+  cloudflaredUnit?: string | null;
+  cloudflaredDocker?: string | null;
   apiConnected: boolean;
   accountName: string | null;
   selectedTunnelName: string | null;
@@ -911,9 +914,16 @@ export interface CloudflareStatusResponse {
   cloudflaredPath: string | null;
   cloudflaredVersion: string | null;
   serviceInstalled: boolean;
+  serviceUnit?: string | null;
   serviceActive: string;
   serviceEnabled: string;
-  serviceMode: 'token' | 'config' | 'unknown';
+  serviceMode: 'token' | 'config' | 'docker' | 'process' | 'unknown';
+  runtimeMode?: 'systemd' | 'docker' | 'process' | 'none';
+  processRunning?: boolean;
+  processSummary?: string | null;
+  dockerContainer?: string | null;
+  dockerImage?: string | null;
+  dockerState?: string | null;
   oauthCertExists: boolean;
   oauthCertPath: string | null;
   oauthCertModifiedAt: string | null;

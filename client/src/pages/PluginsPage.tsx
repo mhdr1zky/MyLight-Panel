@@ -1199,6 +1199,21 @@ export function PluginsPage({
                         cloudflared belum terpasang
                       </span>
                     )}
+                    {cfLive.cloudflaredDocker && (
+                      <span className="rounded-lg border border-sky-500/30 bg-sky-500/10 px-2 py-0.5 text-[10px] font-medium text-sky-300">
+                        Docker: {cfLive.cloudflaredDocker}
+                      </span>
+                    )}
+                    {cfLive.cloudflaredUnit && (
+                      <span className="rounded-lg border border-slate-700/80 bg-slate-900/80 px-2 py-0.5 font-mono text-[10px] text-slate-300">
+                        {cfLive.cloudflaredUnit}
+                      </span>
+                    )}
+                    {cfLive.cloudflaredMode === 'process' && !cfLive.cloudflaredUnit && !cfLive.cloudflaredDocker && (
+                      <span className="rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-2 py-0.5 text-[10px] text-emerald-300">
+                        Proses aktif (non-systemd)
+                      </span>
+                    )}
                     {cfLive.cloudflaredCertExists && (
                       <span className="rounded-lg border border-cyan-500/30 bg-cyan-500/10 px-2 py-0.5 text-[10px] font-medium text-cyan-300">
                         OAuth cert.pem

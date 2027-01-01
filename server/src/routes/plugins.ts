@@ -75,11 +75,30 @@ async function probeHost(deviceId: string) {
     'echo "devmonInstalled=$( ( [ -f /lib/systemd/system/devmon@.service ] || [ -f /etc/systemd/system/devmon@.service ] ) && echo 1 || echo 0 )"',
     'echo "devmonActive=$(svc_state devmon@devmon.service)"',
     'echo "tailscaleInstalled=$( command -v tailscale >/dev/null 2>&1 && echo 1 || echo 0 )"',
-    'echo "cloudflaredInstalled=$( (command -v cloudflared >/dev/null 2>&1 || [ -x /usr/local/bin/cloudflared ]) && echo 1 || echo 0 )"',
     'echo "tailscaleActive=$(svc_state tailscaled)"',
-    'echo "cloudflaredActive=$(svc_state cloudflared)"',
-    'echo "cloudflaredCertExists=$( ( [ -f /root/.cloudflared/cert.pem ] || [ -f "$HOME/.cloudflared/cert.pem" ] ) && echo 1 || echo 0 )"',
-    'echo "cloudflaredServiceInstalled=$( ( [ -f /etc/systemd/system/cloudflared.service ] || [ -f /lib/systemd/system/cloudflared.service ] ) && echo 1 || echo 0 )"',
+    'CF_BIN=$(command -v cloudflared 2>/dev/null || ls /usr/local/bin/cloudflared /usr/bin/cloudflared /usr/sbin/cloudflared /bin/cloudflared /snap/bin/cloudflared /opt/cloudflared/cloudflared "$HOME/.local/bin/cloudflared" 2>/dev/null | head -n 1 || true)',
+    'CF_PROC=$(pgrep -x cloudflared >/dev/null 2>&1 && echo 1 || echo 0)',
+    'CF_UNIT=$(systemctl list-unit-files "cloudflared*.service" --no-legend 2>/dev/null | awk \'{print $1; exit}\' || true)',
+    'if [ -z "$CF_UNIT" ]; then CF_UNIT=$(ls /etc/systemd/system/cloudflared*.service /lib/systemd/system/cloudflared*.service /usr/lib/systemd/system/cloudflared*.service 2>/dev/null | head -n 1 | xargs -r basename || true); fi',
+    'CF_DOCKER_RUN=$(if command -v docker >/dev/null 2>&1; then timeout 3 docker ps --format "{{.Names}}|{{.Image}}" 2>/dev/null | grep -i "cloudflared" | head -n 1 || true; fi)',
+    'CF_DOCKER_ANY=$(if [ -n "$CF_DOCKER_RUN" ]; then echo "$CF_DOCKER_RUN"; elif command -v docker >/dev/null 2>&1; then timeout 3 docker ps -a --format "{{.Names}}|{{.Image}}" 2>/dev/null | grep -i "cloudflared" | head -n 1 || true; fi)',
+    'CF_CFG=$(ls /etc/cloudflared/config.yml /etc/cloudflared/config.yaml /root/.cloudflared/config.yml /root/.cloudflared/config.yaml "$HOME/.cloudflared/config.yml" "$HOME/.cloudflared/config.yaml" /home/*/.cloudflared/config.yml /home/*/.cloudflared/config.yaml 2>/dev/null | head -n 1 || true)',
+    'CF_CERT=$(ls /root/.cloudflared/cert.pem "$HOME/.cloudflared/cert.pem" /home/*/.cloudflared/cert.pem 2>/dev/null | head -n 1 || true)',
+    'CF_JSON=$(ls /etc/cloudflared/*.json /root/.cloudflared/*.json "$HOME/.cloudflared"/*.json /home/*/.cloudflared/*.json 2>/dev/null | head -n 1 || true)',
+    'CF_ACTIVE="inactive"',
+    'if [ -n "$CF_UNIT" ]; then CF_ACTIVE=$(svc_state "$CF_UNIT"); fi',
+    'if [ "$CF_ACTIVE" != "active" ] && { [ "$CF_PROC" = "1" ] || [ -n "$CF_DOCKER_RUN" ]; }; then CF_ACTIVE="active"; fi',
+    'CF_INSTALLED=0',
+    'if [ -n "$CF_BIN" ] || [ -n "$CF_UNIT" ] || [ -n "$CF_DOCKER_ANY" ] || [ -n "$CF_CFG" ] || [ -n "$CF_CERT" ] || [ -n "$CF_JSON" ] || [ "$CF_PROC" = "1" ]; then CF_INSTALLED=1; fi',
+    'CF_MODE="none"',
+    'if [ -n "$CF_DOCKER_RUN" ]; then CF_MODE="docker"; elif [ -n "$CF_UNIT" ] && [ "$(svc_state "$CF_UNIT")" = "active" ]; then CF_MODE="systemd"; elif [ "$CF_PROC" = "1" ]; then CF_MODE="process"; elif [ -n "$CF_DOCKER_ANY" ]; then CF_MODE="docker"; elif [ -n "$CF_UNIT" ]; then CF_MODE="systemd"; fi',
+    'echo "cloudflaredInstalled=$CF_INSTALLED"',
+    'echo "cloudflaredActive=$CF_ACTIVE"',
+    'echo "cloudflaredCertExists=$([ -n "$CF_CERT" ] && echo 1 || echo 0)"',
+    'echo "cloudflaredServiceInstalled=$([ -n "$CF_UNIT" ] && echo 1 || echo 0)"',
+    'echo "cloudflaredMode=$CF_MODE"',
+    'echo "cloudflaredUnit=$CF_UNIT"',
+    'echo "cloudflaredDocker=$(echo "$CF_DOCKER_ANY" | cut -d"|" -f1)"',
     'echo "fluffychatInstalled=$( ( [ -f /var/www/fluffychat/index.html ] ) && echo 1 || echo 0 )"',
     'echo "fluffychatSiteEnabled=$( [ -L /etc/nginx/sites-enabled/fluffychat ] || [ -f /etc/nginx/sites-enabled/fluffychat ] || [ -f /etc/nginx/conf.d/fluffychat.conf ] && echo 1 || echo 0 )"',
     'echo "fluffychatPort=$( grep -hE "^[[:space:]]*listen[[:space:]]+" /etc/nginx/sites-available/fluffychat /etc/nginx/conf.d/fluffychat.conf 2>/dev/null | head -n 1 | grep -oE "[0-9]+" | head -n 1 || true )"',
@@ -195,6 +214,9 @@ async function probeHost(deviceId: string) {
   const cloudflaredInstalled = parseBool(host.cloudflaredInstalled);
   const cloudflaredCertExists = parseBool(host.cloudflaredCertExists);
   const cloudflaredServiceInstalled = parseBool(host.cloudflaredServiceInstalled);
+  const cloudflaredMode = (host.cloudflaredMode || 'none').trim() || 'none';
+  const cloudflaredUnit = (host.cloudflaredUnit || '').trim() || null;
+  const cloudflaredDocker = (host.cloudflaredDocker || '').trim() || null;
   const fluffychatInstalled = parseBool(host.fluffychatInstalled);
   const fluffychatSiteEnabled = parseBool(host.fluffychatSiteEnabled);
   const fluffychatPort = Number(host.fluffychatPort) || 8088;
@@ -251,6 +273,9 @@ async function probeHost(deviceId: string) {
     cloudflaredInstalled,
     cloudflaredCertExists,
     cloudflaredServiceInstalled,
+    cloudflaredMode,
+    cloudflaredUnit,
+    cloudflaredDocker,
     fluffychatInstalled,
     fluffychatSiteEnabled,
     fluffychatPort,
@@ -650,6 +675,9 @@ router.get('/:id/plugins', async (req, res) => {
               cloudflaredInstalled: hostProbe.cloudflaredInstalled,
               cloudflaredCertExists: hostProbe.cloudflaredCertExists,
               cloudflaredServiceInstalled: hostProbe.cloudflaredServiceInstalled,
+              cloudflaredMode: hostProbe.cloudflaredMode,
+              cloudflaredUnit: hostProbe.cloudflaredUnit,
+              cloudflaredDocker: hostProbe.cloudflaredDocker,
               apiConnected: cfAuth.connected,
               accountName: cfAuth.accountName,
               selectedTunnelName: cfAuth.selectedTunnelName,
