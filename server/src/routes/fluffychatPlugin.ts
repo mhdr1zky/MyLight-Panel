@@ -1358,12 +1358,17 @@ router.post('/:id/plugins/fluffychat/matrix/install', async (req, res) => {
     );
 
     if (pointFluffy) {
-      const cfgPatch = [
-        `if [ -f ${shellQuote(installDir)}/config.json ]; then`,
-        `  python3 -c "import json; p=${JSON.stringify(`${installDir}/config.json`)}; d=json.load(open(p)); d['defaultHomeserver']=${JSON.stringify(homeserverUrl)}; open(p,'w').write(json.dumps(d,indent=2)+'\\n')" 2>/dev/null || true`,
-        'fi',
+      const py = [
+        'import json, os',
+        `p = ${JSON.stringify(`${installDir}/config.json`)}`,
+        'd = json.load(open(p)) if os.path.exists(p) else {}',
+        `d["defaultHomeserver"] = ${JSON.stringify(homeserverUrl)}`,
+        'open(p, "w").write(json.dumps(d, indent=2) + "\\n")',
       ].join('\n');
-      await sshPool.exec(deviceId, cfgPatch, 10000).catch(() => null);
+      const pyB64 = Buffer.from(py, 'utf8').toString('base64');
+      await sshPool
+        .exec(deviceId, `echo ${shellQuote(pyB64)} | base64 -d | python3 -`, 10000)
+        .catch(() => null);
     }
 
     res.json({
@@ -1466,12 +1471,19 @@ router.post('/:id/plugins/fluffychat/matrix/point-fluffy', async (req, res) => {
       res.status(400).json({ error: 'URL homeserver wajib diisi.' });
       return;
     }
-    const cmd = [
-      `python3 -c "import json; p=${JSON.stringify(`${installDir}/config.json`)}; d=json.load(open(p)); d['defaultHomeserver']=${JSON.stringify(homeserverUrl)}; d['presetHomeserver']=${JSON.stringify(lockPreset ? homeserverUrl : '')}; open(p,'w').write(json.dumps(d,indent=2)+'\\n')"`,
-      'echo "POINTED_OK"',
+    const py = [
+      'import json, os',
+      `p = ${JSON.stringify(`${installDir}/config.json`)}`,
+      'd = json.load(open(p)) if os.path.exists(p) else {}',
+      `d["defaultHomeserver"] = ${JSON.stringify(homeserverUrl)}`,
+      `d["presetHomeserver"] = ${JSON.stringify(lockPreset ? homeserverUrl : '')}`,
+      'open(p, "w").write(json.dumps(d, indent=2) + "\\n")',
+      'print("POINTED_OK")',
     ].join('\n');
+    const pyB64 = Buffer.from(py, 'utf8').toString('base64');
+    const cmd = `echo ${shellQuote(pyB64)} | base64 -d | python3 -`;
     const out = await sshPool.exec(deviceId, cmd, 12000);
-    if (out.code !== 0) {
+    if (out.code !== 0 || !out.stdout.includes('POINTED_OK')) {
       throw new Error(out.stderr.trim() || out.stdout.trim() || 'Gagal mengarahkan config.json FluffyChat.');
     }
     res.json({
