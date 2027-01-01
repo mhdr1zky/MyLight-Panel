@@ -992,17 +992,57 @@ router.post('/:id/plugins/cloudflare-tunnel/local/tunnels/:tunnelId/deploy', asy
     const tunnelId = assertValidTunnelId(req.params.tunnelId);
     const tunnelName = req.body?.name ? String(req.body.name).trim() : undefined;
     const rawRules = req.body?.ingress;
-    const rules = Array.isArray(rawRules) && rawRules.length > 0 ? sanitizeIngressRules(rawRules) : null;
+    const rules =
+      Array.isArray(rawRules) && rawRules.some((r) => r && typeof r === 'object' && (r as Record<string, unknown>).hostname)
+        ? sanitizeIngressRules(rawRules)
+        : null;
 
     const steps: string[] = [
       'set -e',
-      'CF_BIN=$(command -v cloudflared 2>/dev/null || ([ -x /usr/local/bin/cloudflared ] && echo /usr/local/bin/cloudflared) || true)',
+      'CF_BIN=$(command -v cloudflared 2>/dev/null || ls /usr/local/bin/cloudflared /usr/bin/cloudflared /usr/sbin/cloudflared /bin/cloudflared /snap/bin/cloudflared /opt/cloudflared/cloudflared "$HOME/.local/bin/cloudflared" 2>/dev/null | head -n 1 || true)',
       'if [ -z "$CF_BIN" ]; then echo "ERROR:NO_CLOUDFLARED"; exit 1; fi',
-      `CRED=""`,
-      `if [ -f "/root/.cloudflared/${tunnelId}.json" ]; then CRED="/root/.cloudflared/${tunnelId}.json"; elif [ -f "$HOME/.cloudflared/${tunnelId}.json" ]; then CRED="$HOME/.cloudflared/${tunnelId}.json"; fi`,
-      'if [ -z "$CRED" ]; then echo "ERROR:NO_CRED_FILE"; exit 1; fi',
-      'mkdir -p /etc/cloudflared',
+      `CRED=$(ls "/root/.cloudflared/${tunnelId}.json" "/etc/cloudflared/${tunnelId}.json" "$HOME/.cloudflared/${tunnelId}.json" /home/*/.cloudflared/${tunnelId}.json 2>/dev/null | head -n 1 || true)`,
+      'systemctl stop cloudflared 2>/dev/null || true',
+      'if [ -f /etc/systemd/system/cloudflared.service ]; then "$CF_BIN" service uninstall >/dev/null 2>&1 || rm -f /etc/systemd/system/cloudflared.service; fi',
     ];
+
+    if (!rules) {
+      // If local credential file does not exist (e.g. tunnel created in Cloudflare Dashboard or another server),
+      // automatically fetch connector token using cert.pem so remote Public Hostnames remain intact!
+      steps.push(
+        'if [ -z "$CRED" ]; then',
+        `  CF_TOKEN=$("$CF_BIN" tunnel token ${shellQuote(tunnelId)} 2>/tmp/mylight-cf-token.err || true)`,
+        '  if [ -z "$CF_TOKEN" ]; then',
+        '    cat /tmp/mylight-cf-token.err >&2 || true',
+        '    rm -f /tmp/mylight-cf-token.err',
+        '    echo "ERROR:NO_CRED_FILE"; exit 1',
+        '  fi',
+        '  rm -f /tmp/mylight-cf-token.err',
+        '  "$CF_BIN" service install "$CF_TOKEN" >/dev/null 2>&1',
+        '  unset CF_TOKEN',
+        '  systemctl daemon-reload',
+        '  systemctl enable --now cloudflared 2>&1',
+        '  echo "MODE=token"',
+        '  echo "DEPLOY_OK"',
+        '  exit 0',
+        'fi'
+      );
+    } else {
+      // User provided custom ingress rules: fetch credential JSON automatically if missing
+      steps.push(
+        'if [ -z "$CRED" ]; then',
+        '  mkdir -p /root/.cloudflared',
+        `  if "$CF_BIN" tunnel token --cred-file "/root/.cloudflared/${tunnelId}.json" ${shellQuote(tunnelId)} >/dev/null 2>&1; then`,
+        `    chmod 600 "/root/.cloudflared/${tunnelId}.json"`,
+        `    CRED="/root/.cloudflared/${tunnelId}.json"`,
+        '  else',
+        '    echo "ERROR:NO_CRED_FILE"; exit 1',
+        '  fi',
+        'fi'
+      );
+    }
+
+    steps.push('mkdir -p /etc/cloudflared');
 
     if (rules) {
       const yaml = buildLocalConfigYaml(tunnelId, `/root/.cloudflared/${tunnelId}.json`, rules);
@@ -1016,33 +1056,46 @@ router.post('/:id/plugins/cloudflare-tunnel/local/tunnels/:tunnelId/deploy', asy
     }
 
     steps.push(
-      'systemctl stop cloudflared 2>/dev/null || true',
-      'if [ -f /etc/systemd/system/cloudflared.service ]; then "$CF_BIN" service uninstall >/dev/null 2>&1 || rm -f /etc/systemd/system/cloudflared.service; fi',
       `"$CF_BIN" --config ${LOCAL_CONFIG_PATH} service install 2>&1`,
       'systemctl daemon-reload',
       'systemctl enable --now cloudflared 2>&1',
+      'echo "MODE=config"',
       'echo "DEPLOY_OK"'
     );
 
     const out = await sshPool.exec(deviceId, steps.join('\n'), 45000);
     if (out.stdout.includes('ERROR:NO_CRED_FILE')) {
-      res.status(400).json({ error: `File kredensial ${tunnelId}.json tidak ditemukan di server.` });
+      res.status(400).json({
+        error: `File kredensial ${tunnelId}.json tidak ditemukan dan gagal mengambil token tunnel otomatis via cert.pem. Pastikan Anda sudah login OAuth dengan benar atau gunakan tab "Tunnel API (Zero Trust)".`,
+      });
       return;
     }
     if (out.code !== 0 || !out.stdout.includes('DEPLOY_OK')) {
-      res.status(400).json({ error: out.stderr.trim() || out.stdout.trim() || 'Gagal memasang service cloudflared.' });
+      res.status(400).json({
+        error:
+          redactCloudflareTokens(out.stderr.trim() || out.stdout.trim()) ||
+          'Gagal memasang service cloudflared.',
+      });
       return;
     }
 
+    const usedTokenMode = out.stdout.includes('MODE=token');
     cloudflareStore.saveApiAuth(deviceId, {
       selectedTunnelId: tunnelId,
       selectedTunnelName: tunnelName,
     });
     markPluginInstalledIfMissing(deviceId, true);
-    res.json({ ok: true, output: `Service cloudflared dipasang & dijalankan untuk tunnel ${tunnelName || tunnelId}.` });
+    res.json({
+      ok: true,
+      output: usedTokenMode
+        ? `Service cloudflared dipasang & dijalankan untuk tunnel "${tunnelName || tunnelId}" (token diambil otomatis via cert.pem — Public Hostnames di Dashboard Cloudflare tetap utuh).`
+        : `Service cloudflared dipasang & dijalankan untuk tunnel "${tunnelName || tunnelId}" (mode config.yml).`,
+    });
   } catch (err) {
     res.status(400).json({
-      error: err instanceof Error ? err.message : 'Gagal menjalankan tunnel lokal sebagai service',
+      error: redactCloudflareTokens(
+        err instanceof Error ? err.message : 'Gagal menjalankan tunnel lokal sebagai service'
+      ),
     });
   }
 });
