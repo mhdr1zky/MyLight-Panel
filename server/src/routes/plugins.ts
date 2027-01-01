@@ -1,6 +1,7 @@
 import { Router } from 'express';
 import { getPluginDefinition, PLUGIN_REGISTRY } from '../plugins/registry';
 import { sshPool } from '../ssh/sshPool';
+import { cloudflareStore } from '../store/cloudflareStore';
 import {
   pluginStore,
   sanitizeCasaOsConfig,
@@ -74,9 +75,15 @@ async function probeHost(deviceId: string) {
     'echo "devmonInstalled=$( ( [ -f /lib/systemd/system/devmon@.service ] || [ -f /etc/systemd/system/devmon@.service ] ) && echo 1 || echo 0 )"',
     'echo "devmonActive=$(svc_state devmon@devmon.service)"',
     'echo "tailscaleInstalled=$( command -v tailscale >/dev/null 2>&1 && echo 1 || echo 0 )"',
-    'echo "cloudflaredInstalled=$( command -v cloudflared >/dev/null 2>&1 && echo 1 || echo 0 )"',
+    'echo "cloudflaredInstalled=$( (command -v cloudflared >/dev/null 2>&1 || [ -x /usr/local/bin/cloudflared ]) && echo 1 || echo 0 )"',
     'echo "tailscaleActive=$(svc_state tailscaled)"',
     'echo "cloudflaredActive=$(svc_state cloudflared)"',
+    'echo "cloudflaredCertExists=$( ( [ -f /root/.cloudflared/cert.pem ] || [ -f "$HOME/.cloudflared/cert.pem" ] ) && echo 1 || echo 0 )"',
+    'echo "cloudflaredServiceInstalled=$( ( [ -f /etc/systemd/system/cloudflared.service ] || [ -f /lib/systemd/system/cloudflared.service ] ) && echo 1 || echo 0 )"',
+    'echo "fluffychatInstalled=$( ( [ -f /var/www/fluffychat/index.html ] ) && echo 1 || echo 0 )"',
+    'echo "fluffychatSiteEnabled=$( [ -L /etc/nginx/sites-enabled/fluffychat ] || [ -f /etc/nginx/sites-enabled/fluffychat ] || [ -f /etc/nginx/conf.d/fluffychat.conf ] && echo 1 || echo 0 )"',
+    'echo "fluffychatPort=$( grep -hE "^[[:space:]]*listen[[:space:]]+" /etc/nginx/sites-available/fluffychat /etc/nginx/conf.d/fluffychat.conf 2>/dev/null | head -n 1 | grep -oE "[0-9]+" | head -n 1 || true )"',
+    'echo "fluffychatHomeserver=$( if [ -f /var/www/fluffychat/config.json ]; then python3 -c "import json; d=json.load(open(\x27/var/www/fluffychat/config.json\x27)); print(d.get(\x27defaultHomeserver\x27) or d.get(\x27presetHomeserver\x27) or \x27\x27)" 2>/dev/null || true; fi )"',
     'echo "tailscaleIp=$( command -v tailscale >/dev/null 2>&1 && timeout 3 tailscale ip -4 2>/dev/null | head -n 1 || true )"',
     'echo "sambaInstalled=$( (command -v smbd >/dev/null 2>&1 || [ -f /etc/samba/smb.conf ]) && echo 1 || echo 0 )"',
     'echo "smbdActive=$(svc_state smbd)"',
@@ -186,6 +193,12 @@ async function probeHost(deviceId: string) {
   const casaosInstalled = parseBool(host.casaosInstalled);
   const tailscaleInstalled = parseBool(host.tailscaleInstalled);
   const cloudflaredInstalled = parseBool(host.cloudflaredInstalled);
+  const cloudflaredCertExists = parseBool(host.cloudflaredCertExists);
+  const cloudflaredServiceInstalled = parseBool(host.cloudflaredServiceInstalled);
+  const fluffychatInstalled = parseBool(host.fluffychatInstalled);
+  const fluffychatSiteEnabled = parseBool(host.fluffychatSiteEnabled);
+  const fluffychatPort = Number(host.fluffychatPort) || 8088;
+  const fluffychatHomeserver = (host.fluffychatHomeserver || '').trim() || null;
   const tailscaleIp = (host.tailscaleIp || '').trim() || null;
   const sambaInstalled = parseBool(host.sambaInstalled);
   const nmcliInstalled = parseBool(host.nmcliInstalled);
@@ -236,6 +249,12 @@ async function probeHost(deviceId: string) {
     casaosInstalled,
     tailscaleInstalled,
     cloudflaredInstalled,
+    cloudflaredCertExists,
+    cloudflaredServiceInstalled,
+    fluffychatInstalled,
+    fluffychatSiteEnabled,
+    fluffychatPort,
+    fluffychatHomeserver,
     tailscaleIp,
     sambaInstalled,
     nmcliInstalled,
@@ -596,6 +615,79 @@ router.get('/:id/plugins', async (req, res) => {
               services: {
                 tailscaled: hostProbe.services.tailscaled,
                 cloudflared: hostProbe.services.cloudflared,
+              },
+              warnings: [],
+            }
+          : null,
+        probeError,
+      };
+    }
+
+    if (def.id === 'cloudflare-tunnel') {
+      const cfAuth = cloudflareStore.getPublic(deviceId);
+      const detectedInstalled = Boolean(
+        hostProbe &&
+          (hostProbe.cloudflaredInstalled ||
+            hostProbe.cloudflaredCertExists ||
+            hostProbe.cloudflaredServiceInstalled)
+      );
+      const installed = Boolean(saved?.installed) || detectedInstalled || cfAuth.connected;
+      const enabled = installed
+        ? hostProbe
+          ? hostProbe.services.cloudflared === 'active'
+          : Boolean(saved?.enabled)
+        : false;
+      return {
+        ...def,
+        installed,
+        enabled,
+        status: !installed ? 'not_installed' : enabled ? 'active' : 'disabled',
+        installedAt: saved?.installedAt || null,
+        updatedAt: saved?.updatedAt || null,
+        config: {},
+        live: hostProbe
+          ? {
+              cloudflaredInstalled: hostProbe.cloudflaredInstalled,
+              cloudflaredCertExists: hostProbe.cloudflaredCertExists,
+              cloudflaredServiceInstalled: hostProbe.cloudflaredServiceInstalled,
+              apiConnected: cfAuth.connected,
+              accountName: cfAuth.accountName,
+              selectedTunnelName: cfAuth.selectedTunnelName,
+              running: hostProbe.services.cloudflared === 'active',
+              services: {
+                cloudflared: hostProbe.services.cloudflared,
+              },
+              warnings: [],
+            }
+          : null,
+        probeError,
+      };
+    }
+
+    if (def.id === 'fluffychat') {
+      const detectedInstalled = Boolean(hostProbe && hostProbe.fluffychatInstalled);
+      const installed = Boolean(saved?.installed) || detectedInstalled;
+      const nginxRunning = hostProbe?.services.nginx === 'active';
+      const siteEnabled = Boolean(hostProbe?.fluffychatSiteEnabled);
+      const enabled = installed ? (hostProbe ? siteEnabled && nginxRunning : Boolean(saved?.enabled)) : false;
+      return {
+        ...def,
+        installed,
+        enabled,
+        status: !installed ? 'not_installed' : enabled ? 'active' : 'disabled',
+        installedAt: saved?.installedAt || null,
+        updatedAt: saved?.updatedAt || null,
+        config: saved?.config || {},
+        live: hostProbe
+          ? {
+              fluffychatInstalled: hostProbe.fluffychatInstalled,
+              fluffychatSiteEnabled: hostProbe.fluffychatSiteEnabled,
+              fluffychatPort: hostProbe.fluffychatPort,
+              fluffychatHomeserver: hostProbe.fluffychatHomeserver,
+              nginxInstalled: hostProbe.nginxInstalled,
+              running: siteEnabled && nginxRunning,
+              services: {
+                nginx: hostProbe.services.nginx,
               },
               warnings: [],
             }
@@ -2150,6 +2242,52 @@ router.post('/:id/plugins/:pluginId/install', async (req, res) => {
       return;
     }
 
+    if (pluginId === 'cloudflare-tunnel') {
+      if (startNow && probe.cloudflaredServiceInstalled) {
+        const sRes = await sshPool.exec(deviceId, buildServiceCommand('start', ['cloudflared']), 30000);
+        if (sRes.stdout.trim()) logs.push(sRes.stdout.trim());
+        logs.push('Service cloudflared dijalankan.');
+      }
+      const stored = pluginStore.upsert({
+        deviceId,
+        pluginId,
+        installed: true,
+        enabled: startNow && probe.cloudflaredServiceInstalled && probe.services.cloudflared === 'active',
+        version: def.version,
+        config: {},
+      });
+      res.json({
+        ok: true,
+        plugin: stored,
+        output:
+          logs.join('\n') ||
+          'Plugin Cloudflare Tunnel Controller aktif. Buka "Kelola Cloudflare" untuk login OAuth atau API Token.',
+      });
+      return;
+    }
+
+    if (pluginId === 'fluffychat') {
+      const stored = pluginStore.upsert({
+        deviceId,
+        pluginId,
+        installed: true,
+        enabled: Boolean(probe.fluffychatSiteEnabled && probe.services.nginx === 'active'),
+        version: def.version,
+        config: {
+          installDir: '/var/www/fluffychat',
+          port: probe.fluffychatPort || 8088,
+        },
+      });
+      res.json({
+        ok: true,
+        plugin: stored,
+        output: probe.fluffychatInstalled
+          ? 'FluffyChat Web terdeteksi! Klik "Kelola FluffyChat" untuk mengatur homeserver, port/domain Nginx, dan update.'
+          : 'Plugin FluffyChat didaftarkan. Klik "Kelola FluffyChat" untuk mengunduh & menginstall FluffyChat Web.',
+      });
+      return;
+    }
+
     if (pluginId === 'aapanel-legacy') {
       const isRunning =
         probe.aapanelWebServer === 'apache'
@@ -2261,6 +2399,24 @@ async function ensureSavedPlugin(deviceId: string, pluginId: string, defaultEnab
       version: def.version,
       config: { tunnelServices: svcs },
     });
+  } else if (pluginId === 'cloudflare-tunnel') {
+    saved = pluginStore.upsert({
+      deviceId,
+      pluginId,
+      installed: true,
+      enabled: defaultEnabled,
+      version: def.version,
+      config: {},
+    });
+  } else if (pluginId === 'fluffychat') {
+    saved = pluginStore.upsert({
+      deviceId,
+      pluginId,
+      installed: true,
+      enabled: defaultEnabled,
+      version: def.version,
+      config: { installDir: '/var/www/fluffychat', port: 8088 },
+    });
   } else if (pluginId === 'aapanel-legacy' && probe.aapanelDetected) {
     saved = pluginStore.upsert({
       deviceId,
@@ -2360,6 +2516,19 @@ router.post('/:id/plugins/:pluginId/enable', async (req, res) => {
       const sRes = await sshPool.exec(deviceId, buildServiceCommand('start', svcs), 30000);
       if (sRes.stdout.trim()) logs.push(sRes.stdout.trim());
       logs.push('Tunnel & HTTPS Helper diaktifkan.');
+    } else if (pluginId === 'cloudflare-tunnel') {
+      const sRes = await sshPool.exec(deviceId, buildServiceCommand('start', ['cloudflared']), 30000);
+      if (sRes.stdout.trim()) logs.push(sRes.stdout.trim());
+      logs.push('Cloudflare Tunnel (cloudflared) diaktifkan.');
+    } else if (pluginId === 'fluffychat') {
+      const enableCmd = [
+        'if [ -f /etc/nginx/sites-available/fluffychat ]; then ln -sf /etc/nginx/sites-available/fluffychat /etc/nginx/sites-enabled/fluffychat; fi',
+        'if command -v nginx >/dev/null 2>&1; then nginx -t 2>&1 && (systemctl is-active --quiet nginx && systemctl reload nginx || systemctl start nginx); fi',
+        'echo "FC_ENABLED"',
+      ].join('\n');
+      const sRes = await sshPool.exec(deviceId, enableCmd, 30000);
+      if (sRes.stdout.trim()) logs.push(sRes.stdout.trim());
+      logs.push('FluffyChat Web diaktifkan.');
     } else if (pluginId === 'aapanel-legacy') {
       const sRes = await sshPool.exec(
         deviceId,
@@ -2487,6 +2656,19 @@ router.post('/:id/plugins/:pluginId/disable', async (req, res) => {
       const sRes = await sshPool.exec(deviceId, buildServiceCommand('stop', svcs), 30000);
       if (sRes.stdout.trim()) logs.push(sRes.stdout.trim());
       logs.push('Tunnel & HTTPS Helper dinonaktifkan.');
+    } else if (pluginId === 'cloudflare-tunnel') {
+      const sRes = await sshPool.exec(deviceId, buildServiceCommand('stop', ['cloudflared']), 30000);
+      if (sRes.stdout.trim()) logs.push(sRes.stdout.trim());
+      logs.push('Cloudflare Tunnel (cloudflared) dinonaktifkan.');
+    } else if (pluginId === 'fluffychat') {
+      const disableCmd = [
+        'rm -f /etc/nginx/sites-enabled/fluffychat',
+        'if command -v nginx >/dev/null 2>&1 && systemctl is-active --quiet nginx; then nginx -t 2>&1 && systemctl reload nginx; fi',
+        'echo "FC_DISABLED"',
+      ].join('\n');
+      const sRes = await sshPool.exec(deviceId, disableCmd, 30000);
+      if (sRes.stdout.trim()) logs.push(sRes.stdout.trim());
+      logs.push('FluffyChat Web dinonaktifkan (Nginx vhost dilepas, file tetap aman).');
     } else if (pluginId === 'aapanel-legacy') {
       const sRes = await sshPool.exec(
         deviceId,
@@ -2545,6 +2727,11 @@ router.delete('/:id/plugins/:pluginId', async (req, res) => {
       ].join('\n');
       const pRes = await sshPool.exec(deviceId, purgeCmd, 120000);
       if (pRes.stdout.trim()) logs.push(pRes.stdout.trim());
+    }
+
+    if (pluginId === 'cloudflare-tunnel' && req.body?.purgeApps) {
+      cloudflareStore.clearApiAuth(deviceId);
+      logs.push('Kredensial Cloudflare API Token yang tersimpan telah dihapus.');
     }
 
     pluginStore.remove(deviceId, pluginId);

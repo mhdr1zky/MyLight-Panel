@@ -857,6 +857,139 @@ export interface TunnelLiveProbe {
   warnings: string[];
 }
 
+export interface CloudflareTunnelLiveProbe {
+  cloudflaredInstalled: boolean;
+  cloudflaredCertExists: boolean;
+  cloudflaredServiceInstalled: boolean;
+  apiConnected: boolean;
+  accountName: string | null;
+  selectedTunnelName: string | null;
+  running: boolean;
+  services: {
+    cloudflared: string;
+  };
+  warnings: string[];
+}
+
+export interface FluffyChatLiveProbe {
+  fluffychatInstalled: boolean;
+  fluffychatSiteEnabled: boolean;
+  fluffychatPort: number;
+  fluffychatHomeserver: string | null;
+  nginxInstalled: boolean;
+  running: boolean;
+  services: {
+    nginx: string;
+  };
+  warnings: string[];
+}
+
+export interface CloudflarePublicAuth {
+  connected: boolean;
+  tokenLabel: string | null;
+  accountId: string | null;
+  accountName: string | null;
+  tokenStatus: 'valid' | 'invalid' | 'unknown';
+  selectedTunnelId: string | null;
+  selectedTunnelName: string | null;
+  updatedAt: string | null;
+}
+
+export interface CloudflareOauthState {
+  status: 'idle' | 'starting' | 'waiting' | 'success' | 'error';
+  url: string | null;
+  running: boolean;
+  certExists: boolean;
+  certPath: string | null;
+  certModifiedAt: string | null;
+  output: string;
+}
+
+export interface CloudflareStatusResponse {
+  arch: string;
+  cloudflaredInstalled: boolean;
+  cloudflaredPath: string | null;
+  cloudflaredVersion: string | null;
+  serviceInstalled: boolean;
+  serviceActive: string;
+  serviceEnabled: string;
+  serviceMode: 'token' | 'config' | 'unknown';
+  oauthCertExists: boolean;
+  oauthCertPath: string | null;
+  oauthCertModifiedAt: string | null;
+  localConfigPath: string | null;
+  localConfigExists: boolean;
+  apiAuth: CloudflarePublicAuth;
+  oauthSession: CloudflareOauthState | null;
+}
+
+export interface CloudflareIngressRule {
+  hostname?: string;
+  path?: string;
+  service: string;
+  originRequest?: {
+    noTLSVerify?: boolean;
+    httpHostHeader?: string;
+  };
+}
+
+export interface CloudflareApiTunnelItem {
+  id: string;
+  name: string;
+  status: string;
+  createdAt: string | null;
+  configSrc: string;
+  connectionsCount: number;
+  colos: string[];
+  connections?: Array<{
+    coloName: string;
+    originIp: string;
+    clientVersion: string;
+    openedAt: string | null;
+  }>;
+  hostnames?: string[];
+  rulesCount?: number;
+}
+
+export interface CloudflareTunnelDnsRecord {
+  id: string;
+  zoneId: string;
+  zoneName: string;
+  name: string;
+  content: string;
+  proxied: boolean;
+}
+
+export interface CloudflareLocalTunnelItem {
+  id: string;
+  name: string;
+  created_at?: string;
+  connections?: Array<{ colo_name?: string; origin_ip?: string }>;
+}
+
+export interface FluffyChatStatusResponse {
+  installDir: string;
+  installed: boolean;
+  installedVersion: string | null;
+  diskUsage: string;
+  nginxInstalled: boolean;
+  nginxActive: string;
+  nginxConfigPath: string | null;
+  siteEnabled: boolean;
+  port: number;
+  serverName: string;
+  configJson: Record<string, unknown>;
+  rawConfigJson: string;
+}
+
+export interface FluffyChatReleaseInfo {
+  latestVersion: string;
+  downloadUrl: string;
+  publishedAt: string | null;
+  htmlUrl: string;
+  releaseNotes: string;
+}
+
 export interface SambaLiveProbe {
   sambaInstalled: boolean;
   running: boolean;
@@ -923,6 +1056,8 @@ export interface PluginItem {
     | CasaOsLiveProbe
     | DockerLiveProbe
     | TunnelLiveProbe
+    | CloudflareTunnelLiveProbe
+    | FluffyChatLiveProbe
     | SambaLiveProbe
     | WifiLiveProbe
     | BluetoothLiveProbe

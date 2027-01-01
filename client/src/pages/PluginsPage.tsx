@@ -3,12 +3,14 @@ import {
   AlertTriangle,
   Bluetooth,
   CheckCircle2,
+  Cloud,
   Container,
   Download,
   ExternalLink,
   Globe,
   HardDrive,
   Lock,
+  MessageCircle,
   Network,
   Power,
   PowerOff,
@@ -25,14 +27,22 @@ import { api, formatBytes } from '../api';
 const AaPanelPluginModal = lazy(() =>
   import('../components/AaPanelPluginModal').then((m) => ({ default: m.AaPanelPluginModal }))
 );
+const CloudflareTunnelModal = lazy(() =>
+  import('../components/CloudflareTunnelModal').then((m) => ({ default: m.CloudflareTunnelModal }))
+);
+const FluffyChatModal = lazy(() =>
+  import('../components/FluffyChatModal').then((m) => ({ default: m.FluffyChatModal }))
+);
 import type {
   AaPanelLiveProbe,
   BluetoothLiveProbe,
   CasaOsConfig,
   CasaOsLiveProbe,
   CasaOsUserItem,
+  CloudflareTunnelLiveProbe,
   DockerConfig,
   DockerLiveProbe,
+  FluffyChatLiveProbe,
   PluginHostPreflight,
   PluginItem,
   SambaLiveProbe,
@@ -134,6 +144,14 @@ function isAaPanelLive(live: PluginItem['live']): live is AaPanelLiveProbe {
   return Boolean(live && 'aapanelDetected' in live);
 }
 
+function isCloudflareTunnelLive(live: PluginItem['live']): live is CloudflareTunnelLiveProbe {
+  return Boolean(live && 'apiConnected' in live);
+}
+
+function isFluffyChatLive(live: PluginItem['live']): live is FluffyChatLiveProbe {
+  return Boolean(live && 'fluffychatInstalled' in live);
+}
+
 export function PluginsPage({
   deviceId,
   deviceHost,
@@ -199,6 +217,10 @@ export function PluginsPage({
   const [sambaBusy, setSambaBusy] = useState(false);
   // aaPanel Legacy modal state
   const [aapanelOpen, setAapanelOpen] = useState(false);
+  // Cloudflare Tunnel modal state
+  const [cloudflareOpen, setCloudflareOpen] = useState(false);
+  // FluffyChat modal state
+  const [fluffychatOpen, setFluffychatOpen] = useState(false);
   const [shareName, setShareName] = useState('');
   const [sharePath, setSharePath] = useState('/mnt/');
   const [shareComment, setShareComment] = useState('');
@@ -281,6 +303,10 @@ export function PluginsPage({
       });
     } else if (target.id === 'aapanel-legacy') {
       setAapanelOpen(true);
+    } else if (target.id === 'cloudflare-tunnel') {
+      setCloudflareOpen(true);
+    } else if (target.id === 'fluffychat') {
+      setFluffychatOpen(true);
     } else if (target.id === 'casaos' || target.id === 'docker') {
       setConfigTarget(target);
       if (target.id === 'casaos') {
@@ -893,6 +919,12 @@ export function PluginsPage({
           const btLive = plugin.id === 'bluetooth' && isBluetoothLive(plugin.live) ? plugin.live : null;
           const aapanelLive =
             plugin.id === 'aapanel-legacy' && isAaPanelLive(plugin.live) ? plugin.live : null;
+          const cfLive =
+            plugin.id === 'cloudflare-tunnel' && isCloudflareTunnelLive(plugin.live)
+              ? plugin.live
+              : null;
+          const fcLive =
+            plugin.id === 'fluffychat' && isFluffyChatLive(plugin.live) ? plugin.live : null;
           const casaCfg = plugin.id === 'casaos' ? (plugin.config as CasaOsConfig) : null;
           const PluginIcon =
             plugin.id === 'web-stack'
@@ -903,6 +935,10 @@ export function PluginsPage({
               ? Container
               : plugin.id === 'tunnel-helper'
               ? Network
+              : plugin.id === 'cloudflare-tunnel'
+              ? Cloud
+              : plugin.id === 'fluffychat'
+              ? MessageCircle
               : plugin.id === 'samba-nas'
               ? HardDrive
               : plugin.id === 'wifi-nmcli'
@@ -1153,6 +1189,55 @@ export function PluginsPage({
                   </div>
                 )}
 
+                {/* Live status pills for Cloudflare Tunnel Controller */}
+                {cfLive && (
+                  <div className="mt-3 flex flex-wrap items-center gap-1.5">
+                    {cfLive.cloudflaredInstalled ? (
+                      servicePill('cloudflared', cfLive.services.cloudflared)
+                    ) : (
+                      <span className="rounded-lg border border-amber-500/30 bg-amber-500/10 px-2 py-0.5 text-[10px] text-amber-300">
+                        cloudflared belum terpasang
+                      </span>
+                    )}
+                    {cfLive.cloudflaredCertExists && (
+                      <span className="rounded-lg border border-cyan-500/30 bg-cyan-500/10 px-2 py-0.5 text-[10px] font-medium text-cyan-300">
+                        OAuth cert.pem
+                      </span>
+                    )}
+                    {cfLive.apiConnected && (
+                      <span className="rounded-lg border border-orange-500/30 bg-orange-500/10 px-2 py-0.5 text-[10px] font-medium text-orange-300">
+                        API: {cfLive.accountName || 'Terhubung'}
+                      </span>
+                    )}
+                    {cfLive.selectedTunnelName && (
+                      <span className="rounded-lg border border-slate-700/80 bg-slate-900/80 px-2 py-0.5 text-[10px] text-slate-300">
+                        Tunnel: {cfLive.selectedTunnelName}
+                      </span>
+                    )}
+                  </div>
+                )}
+
+                {/* Live status pills for FluffyChat Web */}
+                {fcLive && (
+                  <div className="mt-3 flex flex-wrap items-center gap-1.5">
+                    {fcLive.fluffychatInstalled ? (
+                      <>
+                        {servicePill('Nginx', fcLive.services.nginx)}
+                        <span className="rounded-lg border border-violet-500/30 bg-violet-500/10 px-2 py-0.5 text-[10px] font-medium text-violet-300">
+                          Port: :{fcLive.fluffychatPort}
+                        </span>
+                        {fcLive.fluffychatHomeserver && (
+                          <span className="rounded-lg border border-slate-700/80 bg-slate-900/80 px-2 py-0.5 text-[10px] text-slate-300">
+                            {fcLive.fluffychatHomeserver}
+                          </span>
+                        )}
+                      </>
+                    ) : (
+                      <span className="text-[10px] text-slate-500">FluffyChat Web belum diunduh</span>
+                    )}
+                  </div>
+                )}
+
                 {/* Live status pills for aaPanel Legacy */}
                 {aapanelLive && (
                   <div className="mt-3 flex flex-wrap items-center gap-1.5">
@@ -1248,6 +1333,26 @@ export function PluginsPage({
                       >
                         <Globe className="h-3.5 w-3.5" />
                         Kelola aaPanel
+                      </button>
+                    )}
+                    {plugin.id === 'cloudflare-tunnel' && (
+                      <button
+                        onClick={() => setCloudflareOpen(true)}
+                        disabled={busyId !== null}
+                        className="inline-flex items-center gap-1.5 rounded-lg border border-orange-500/40 bg-orange-500/10 px-3 py-1.5 text-xs font-semibold text-orange-200 transition hover:bg-orange-500/20 disabled:opacity-60"
+                      >
+                        <Cloud className="h-3.5 w-3.5" />
+                        Kelola Cloudflare
+                      </button>
+                    )}
+                    {plugin.id === 'fluffychat' && (
+                      <button
+                        onClick={() => setFluffychatOpen(true)}
+                        disabled={busyId !== null}
+                        className="inline-flex items-center gap-1.5 rounded-lg border border-violet-500/40 bg-violet-500/10 px-3 py-1.5 text-xs font-semibold text-violet-200 transition hover:bg-violet-500/20 disabled:opacity-60"
+                      >
+                        <MessageCircle className="h-3.5 w-3.5" />
+                        Kelola FluffyChat
                       </button>
                     )}
                     {plugin.id === 'casaos' && casaLive?.casaosInstalled && (
@@ -2131,6 +2236,16 @@ export function PluginsPage({
                       <div>Nginx: <strong className={preflight.nginxInstalled ? 'text-emerald-300' : 'text-amber-300'}>{preflight.nginxInstalled ? 'Terpasang' : 'Belum ada'}</strong></div>
                       <div>MariaDB: <strong className={preflight.mariadbInstalled ? 'text-emerald-300' : 'text-amber-300'}>{preflight.mariadbInstalled ? 'Terpasang' : 'Belum ada'}</strong></div>
                     </>
+                  ) : installTarget.id === 'cloudflare-tunnel' ? (
+                    <>
+                      <div>Cloudflared: <strong className={preflight.cloudflaredInstalled ? 'text-emerald-300' : 'text-amber-300'}>{preflight.cloudflaredInstalled ? 'Terpasang' : 'Bisa install 1-klik di modal'}</strong></div>
+                      <div>Status Service: <strong className="text-slate-200">{preflight.services.cloudflared}</strong></div>
+                    </>
+                  ) : installTarget.id === 'fluffychat' ? (
+                    <>
+                      <div>Nginx: <strong className={preflight.nginxInstalled ? 'text-emerald-300' : 'text-amber-300'}>{preflight.nginxInstalled ? 'Terpasang' : 'Disarankan aktif'}</strong></div>
+                      <div>Status: <strong className="text-slate-200">{preflight.services.nginx}</strong></div>
+                    </>
                   ) : installTarget.id === 'tunnel-helper' ? (
                     <>
                       <div>Tailscale: <strong className={preflight.tailscaleInstalled ? 'text-emerald-300' : 'text-amber-300'}>{preflight.tailscaleInstalled ? 'Terpasang' : 'Belum ada'}</strong></div>
@@ -2608,6 +2723,35 @@ export function PluginsPage({
             onClose={() => setAapanelOpen(false)}
             onNotify={onNotify}
             onChanged={() => void loadPlugins()}
+          />
+        </Suspense>
+      )}
+
+      {/* Cloudflare Tunnel Controller Modal */}
+      {cloudflareOpen && (
+        <Suspense fallback={null}>
+          <CloudflareTunnelModal
+            deviceId={deviceId}
+            onClose={() => setCloudflareOpen(false)}
+            onNotify={onNotify}
+            onChanged={() => void loadPlugins()}
+          />
+        </Suspense>
+      )}
+
+      {/* FluffyChat Web Controller Modal */}
+      {fluffychatOpen && (
+        <Suspense fallback={null}>
+          <FluffyChatModal
+            deviceId={deviceId}
+            deviceHost={effectiveHost}
+            onClose={() => setFluffychatOpen(false)}
+            onNotify={onNotify}
+            onChanged={() => void loadPlugins()}
+            onOpenCloudflare={() => {
+              setFluffychatOpen(false);
+              setCloudflareOpen(true);
+            }}
           />
         </Suspense>
       )}

@@ -27,7 +27,16 @@ import type {
   PanelSettingsResponse,
   CasaOsConfig,
   CasaOsUserItem,
+  CloudflareApiTunnelItem,
+  CloudflareIngressRule,
+  CloudflareLocalTunnelItem,
+  CloudflareOauthState,
+  CloudflarePublicAuth,
+  CloudflareStatusResponse,
+  CloudflareTunnelDnsRecord,
   DockerConfig,
+  FluffyChatReleaseInfo,
+  FluffyChatStatusResponse,
   PluginHostPreflight,
   PluginItem,
   PowerAction,
@@ -1101,6 +1110,254 @@ export const api = {
       `/api/devices/${encodeURIComponent(id)}/plugins/aapanel-legacy/logs?${qs.toString()}`
     );
   },
+  // Cloudflare Tunnel Controller Plugin
+  getCloudflareStatus: (id: string) =>
+    request<CloudflareStatusResponse>(
+      `/api/devices/${encodeURIComponent(id)}/plugins/cloudflare-tunnel/status`
+    ),
+  installCloudflaredBinary: (id: string) =>
+    request<{ ok: true; output: string }>(
+      `/api/devices/${encodeURIComponent(id)}/plugins/cloudflare-tunnel/install-binary`,
+      { method: 'POST' }
+    ),
+  cloudflareServiceAction: (
+    id: string,
+    action: 'start' | 'stop' | 'restart' | 'enable' | 'disable' | 'uninstall'
+  ) =>
+    request<{ ok: true; output: string }>(
+      `/api/devices/${encodeURIComponent(id)}/plugins/cloudflare-tunnel/service`,
+      { method: 'POST', body: JSON.stringify({ action }) }
+    ),
+  getCloudflareLogs: (id: string, lines = 120) =>
+    request<{ logs: string }>(
+      `/api/devices/${encodeURIComponent(id)}/plugins/cloudflare-tunnel/logs?lines=${lines}`
+    ),
+  startCloudflareOauth: (id: string) =>
+    request<{ ok: true } & CloudflareOauthState>(
+      `/api/devices/${encodeURIComponent(id)}/plugins/cloudflare-tunnel/oauth/start`,
+      { method: 'POST' }
+    ),
+  pollCloudflareOauth: (id: string) =>
+    request<CloudflareOauthState>(
+      `/api/devices/${encodeURIComponent(id)}/plugins/cloudflare-tunnel/oauth/poll`
+    ),
+  cancelCloudflareOauth: (id: string) =>
+    request<{ ok: true }>(
+      `/api/devices/${encodeURIComponent(id)}/plugins/cloudflare-tunnel/oauth/cancel`,
+      { method: 'POST' }
+    ),
+  logoutCloudflareOauth: (id: string) =>
+    request<{ ok: true; output: string }>(
+      `/api/devices/${encodeURIComponent(id)}/plugins/cloudflare-tunnel/oauth/logout`,
+      { method: 'POST' }
+    ),
+  listCloudflareLocalTunnels: (id: string) =>
+    request<{ tunnels: CloudflareLocalTunnelItem[] }>(
+      `/api/devices/${encodeURIComponent(id)}/plugins/cloudflare-tunnel/local/tunnels`
+    ),
+  createCloudflareLocalTunnel: (id: string, name: string) =>
+    request<{ ok: true; output: string }>(
+      `/api/devices/${encodeURIComponent(id)}/plugins/cloudflare-tunnel/local/tunnels`,
+      { method: 'POST', body: JSON.stringify({ name }) }
+    ),
+  deleteCloudflareLocalTunnel: (id: string, tunnelRef: string) =>
+    request<{ ok: true; output: string }>(
+      `/api/devices/${encodeURIComponent(id)}/plugins/cloudflare-tunnel/local/tunnels/${encodeURIComponent(tunnelRef)}`,
+      { method: 'DELETE' }
+    ),
+  routeCloudflareLocalDns: (id: string, tunnelRef: string, hostname: string) =>
+    request<{ ok: true; output: string }>(
+      `/api/devices/${encodeURIComponent(id)}/plugins/cloudflare-tunnel/local/tunnels/${encodeURIComponent(tunnelRef)}/route-dns`,
+      { method: 'POST', body: JSON.stringify({ hostname }) }
+    ),
+  getCloudflareLocalConfig: (id: string) =>
+    request<{
+      exists: boolean;
+      path: string;
+      content: string;
+      parsed: { tunnelId: string | null; credentialsFile: string | null; ingress: CloudflareIngressRule[] };
+    }>(`/api/devices/${encodeURIComponent(id)}/plugins/cloudflare-tunnel/local/config`),
+  saveCloudflareLocalConfig: (
+    id: string,
+    payload: {
+      content?: string;
+      tunnelId?: string;
+      credentialsFile?: string;
+      ingress?: CloudflareIngressRule[];
+      restartService?: boolean;
+    }
+  ) =>
+    request<{ ok: true; path: string; content: string; output: string }>(
+      `/api/devices/${encodeURIComponent(id)}/plugins/cloudflare-tunnel/local/config`,
+      { method: 'PUT', body: JSON.stringify(payload) }
+    ),
+  deployCloudflareLocalTunnel: (
+    id: string,
+    tunnelId: string,
+    payload?: { name?: string; ingress?: CloudflareIngressRule[] }
+  ) =>
+    request<{ ok: true; output: string }>(
+      `/api/devices/${encodeURIComponent(id)}/plugins/cloudflare-tunnel/local/tunnels/${encodeURIComponent(tunnelId)}/deploy`,
+      { method: 'POST', body: JSON.stringify(payload || {}) }
+    ),
+  loginCloudflareApi: (id: string, payload: { apiToken: string; accountId?: string }) =>
+    request<{
+      ok: true;
+      accounts: Array<{ id: string; name: string }>;
+      auth: CloudflarePublicAuth;
+      updatedAt: string;
+    }>(`/api/devices/${encodeURIComponent(id)}/plugins/cloudflare-tunnel/api-auth`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  switchCloudflareAccount: (id: string, payload: { accountId: string; accountName?: string }) =>
+    request<{ ok: true; auth: CloudflarePublicAuth }>(
+      `/api/devices/${encodeURIComponent(id)}/plugins/cloudflare-tunnel/api-auth/account`,
+      { method: 'PUT', body: JSON.stringify(payload) }
+    ),
+  logoutCloudflareApi: (id: string) =>
+    request<{ ok: true; auth: CloudflarePublicAuth }>(
+      `/api/devices/${encodeURIComponent(id)}/plugins/cloudflare-tunnel/api-auth`,
+      { method: 'DELETE' }
+    ),
+  listCloudflareApiAccounts: (id: string) =>
+    request<{ accounts: Array<{ id: string; name: string }> }>(
+      `/api/devices/${encodeURIComponent(id)}/plugins/cloudflare-tunnel/api/accounts`
+    ),
+  listCloudflareApiZones: (id: string) =>
+    request<{ zones: Array<{ id: string; name: string; status: string }> }>(
+      `/api/devices/${encodeURIComponent(id)}/plugins/cloudflare-tunnel/api/zones`
+    ),
+  listCloudflareApiTunnels: (id: string) =>
+    request<{ tunnels: CloudflareApiTunnelItem[] }>(
+      `/api/devices/${encodeURIComponent(id)}/plugins/cloudflare-tunnel/api/tunnels`
+    ),
+  createCloudflareApiTunnel: (id: string, name: string) =>
+    request<{ ok: true; tunnel: { id: string; name: string; status?: string } }>(
+      `/api/devices/${encodeURIComponent(id)}/plugins/cloudflare-tunnel/api/tunnels`,
+      { method: 'POST', body: JSON.stringify({ name }) }
+    ),
+  deleteCloudflareApiTunnel: (id: string, tunnelId: string) =>
+    request<{ ok: true }>(
+      `/api/devices/${encodeURIComponent(id)}/plugins/cloudflare-tunnel/api/tunnels/${encodeURIComponent(tunnelId)}`,
+      { method: 'DELETE' }
+    ),
+  renameCloudflareApiTunnel: (id: string, tunnelId: string, name: string) =>
+    request<{ ok: true; tunnel: { id: string; name: string; status?: string } }>(
+      `/api/devices/${encodeURIComponent(id)}/plugins/cloudflare-tunnel/api/tunnels/${encodeURIComponent(tunnelId)}`,
+      { method: 'PATCH', body: JSON.stringify({ name }) }
+    ),
+  listCloudflareTunnelDns: (id: string, tunnelId: string) =>
+    request<{ records: CloudflareTunnelDnsRecord[]; target: string }>(
+      `/api/devices/${encodeURIComponent(id)}/plugins/cloudflare-tunnel/api/tunnels/${encodeURIComponent(tunnelId)}/dns`
+    ),
+  addCloudflareTunnelDns: (id: string, tunnelId: string, hostname: string) =>
+    request<{ ok: true; result: { hostname: string; status: string; message: string } }>(
+      `/api/devices/${encodeURIComponent(id)}/plugins/cloudflare-tunnel/api/tunnels/${encodeURIComponent(tunnelId)}/dns`,
+      { method: 'POST', body: JSON.stringify({ hostname }) }
+    ),
+  deleteCloudflareTunnelDns: (id: string, tunnelId: string, zoneId: string, recordId: string) =>
+    request<{ ok: true }>(
+      `/api/devices/${encodeURIComponent(id)}/plugins/cloudflare-tunnel/api/tunnels/${encodeURIComponent(tunnelId)}/dns/${encodeURIComponent(zoneId)}/${encodeURIComponent(recordId)}`,
+      { method: 'DELETE' }
+    ),
+  getCloudflareApiTunnelConfig: (id: string, tunnelId: string) =>
+    request<{ tunnelId: string; version: number; ingress: CloudflareIngressRule[] }>(
+      `/api/devices/${encodeURIComponent(id)}/plugins/cloudflare-tunnel/api/tunnels/${encodeURIComponent(tunnelId)}/config`
+    ),
+  saveCloudflareApiTunnelConfig: (
+    id: string,
+    tunnelId: string,
+    payload: { ingress: CloudflareIngressRule[]; syncDns?: boolean }
+  ) =>
+    request<{
+      ok: true;
+      version: number;
+      ingress: CloudflareIngressRule[];
+      dnsResults: Array<{ hostname: string; status: string; message: string }>;
+    }>(
+      `/api/devices/${encodeURIComponent(id)}/plugins/cloudflare-tunnel/api/tunnels/${encodeURIComponent(tunnelId)}/config`,
+      { method: 'PUT', body: JSON.stringify(payload) }
+    ),
+  deployCloudflareApiTunnel: (id: string, tunnelId: string, name?: string) =>
+    request<{ ok: true; output: string }>(
+      `/api/devices/${encodeURIComponent(id)}/plugins/cloudflare-tunnel/api/tunnels/${encodeURIComponent(tunnelId)}/deploy`,
+      { method: 'POST', body: JSON.stringify({ name }) }
+    ),
+  // FluffyChat Web Plugin
+  getFluffyChatStatus: (id: string) =>
+    request<FluffyChatStatusResponse>(
+      `/api/devices/${encodeURIComponent(id)}/plugins/fluffychat/status`
+    ),
+  checkFluffyChatUpdate: (id: string) =>
+    request<FluffyChatReleaseInfo>(
+      `/api/devices/${encodeURIComponent(id)}/plugins/fluffychat/check-update`
+    ),
+  installFluffyChat: (
+    id: string,
+    payload: {
+      installDir?: string;
+      port?: number;
+      serverName?: string;
+      applicationName?: string;
+      defaultHomeserver?: string;
+      presetHomeserver?: string;
+      welcomeText?: string;
+      privacyUrl?: string;
+      startNow?: boolean;
+      isUpdate?: boolean;
+    }
+  ) =>
+    request<{
+      ok: true;
+      version: string;
+      installDir: string;
+      port: number;
+      serverName: string;
+      output: string;
+    }>(`/api/devices/${encodeURIComponent(id)}/plugins/fluffychat/install`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  toggleFluffyChat: (id: string, enable: boolean) =>
+    request<{ ok: true; enabled: boolean; output: string }>(
+      `/api/devices/${encodeURIComponent(id)}/plugins/fluffychat/toggle`,
+      { method: 'POST', body: JSON.stringify({ enable }) }
+    ),
+  updateFluffyChatRouting: (
+    id: string,
+    payload: { installDir?: string; port: number; serverName?: string; enable?: boolean }
+  ) =>
+    request<{ ok: true; port: number; serverName: string; configPath: string; output: string }>(
+      `/api/devices/${encodeURIComponent(id)}/plugins/fluffychat/routing`,
+      { method: 'PUT', body: JSON.stringify(payload) }
+    ),
+  saveFluffyChatConfig: (
+    id: string,
+    payload: { installDir?: string; config?: Record<string, unknown>; rawConfigJson?: string }
+  ) =>
+    request<{ ok: true; configJson: Record<string, unknown>; rawConfigJson: string; output: string }>(
+      `/api/devices/${encodeURIComponent(id)}/plugins/fluffychat/config`,
+      { method: 'PUT', body: JSON.stringify(payload) }
+    ),
+  testFluffyChatHomeserver: (id: string, homeserver: string) =>
+    request<{
+      ok: boolean;
+      homeserver: string;
+      resolvedUrl: string;
+      wellKnownUsed: boolean;
+      latencyMs: number;
+      versions?: string[];
+      error?: string;
+    }>(`/api/devices/${encodeURIComponent(id)}/plugins/fluffychat/test-homeserver`, {
+      method: 'POST',
+      body: JSON.stringify({ homeserver }),
+    }),
+  uninstallFluffyChat: (id: string, removeFiles = false) =>
+    request<{ ok: true; output: string }>(
+      `/api/devices/${encodeURIComponent(id)}/plugins/fluffychat/uninstall`,
+      { method: 'DELETE', body: JSON.stringify({ removeFiles }) }
+    ),
 };
 
 export function buildWsUrl(params: Record<string, string | number>): string {

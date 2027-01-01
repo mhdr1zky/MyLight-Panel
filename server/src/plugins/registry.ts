@@ -81,6 +81,26 @@ export const PLUGIN_REGISTRY: PluginDefinition[] = [
     requirements: ['tailscale atau cloudflared'],
   },
   {
+    id: 'cloudflare-tunnel',
+    name: 'Cloudflare Tunnel Controller',
+    shortName: 'Cloudflare Tunnel',
+    version: '1.0.0',
+    category: 'network',
+    description:
+      'Kontrol penuh Cloudflare Tunnel langsung dari panel dengan Login OAuth browser (cloudflared tunnel login) atau API Token Cloudflare terenkripsi: kelola tunnel, public hostname/ingress, DNS CNAME, service systemd, dan log.',
+    requirements: ['Akun Cloudflare', 'cloudflared (bisa install 1-klik)'],
+  },
+  {
+    id: 'fluffychat',
+    name: 'FluffyChat Web',
+    shortName: 'FluffyChat',
+    version: '1.0.0',
+    category: 'stack',
+    description:
+      'Install, aktifkan, arahkan (homeserver Matrix & port/domain Nginx), dan atur FluffyChat Web (config.json, update otomatis dari GitHub Releases, cek koneksi homeserver) langsung dari dashboard — sangat ringan tanpa Docker.',
+    requirements: ['Nginx (Web Stack)', 'SSH root'],
+  },
+  {
     id: 'aapanel-legacy',
     name: 'aaPanel Legacy / Bekas aaPanel',
     shortName: 'aaPanel Legacy',
