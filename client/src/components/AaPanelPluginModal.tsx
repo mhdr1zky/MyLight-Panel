@@ -77,10 +77,19 @@ export function AaPanelPluginModal({
     void loadStatus();
   }, [loadStatus]);
 
+  const engine: 'apache' | 'nginx' = data?.webServer === 'apache' ? 'apache' : 'nginx';
+  const engineLabel = engine === 'apache' ? 'Apache' : 'Nginx';
+  const engineStatus = data?.webServerStatus || (engine === 'apache' ? data?.apacheStatus : data?.nginxStatus) || 'inactive';
+  const activeVhostDir =
+    data?.vhostDir ||
+    (engine === 'apache' ? '/www/server/panel/vhost/apache' : '/www/server/panel/vhost/nginx');
+
   const defaultPhpHandler =
-    data?.phpIncludes?.[data.phpIncludes.length - 1] ||
-    data?.phpSockets?.[data.phpSockets.length - 1] ||
-    '';
+    engine === 'apache'
+      ? data?.phpSockets?.[data.phpSockets.length - 1] || ''
+      : data?.phpIncludes?.[data.phpIncludes.length - 1] ||
+        data?.phpSockets?.[data.phpSockets.length - 1] ||
+        '';
 
   const openCreate = () => {
     setName('');
@@ -127,9 +136,9 @@ export function AaPanelPluginModal({
     try {
       const res = await api.aaPanelNginxAction(deviceId, action);
       if (action === 'test') {
-        onNotify(res.ok ? 'success' : 'error', res.output || (res.ok ? 'nginx -t OK' : 'nginx -t gagal'));
+        onNotify(res.ok ? 'success' : 'error', res.output || (res.ok ? `${engineLabel} -t OK` : `${engineLabel} -t gagal`));
       } else {
-        onNotify('success', `Nginx aaPanel: ${action} berhasil.`);
+        onNotify('success', `${engineLabel} aaPanel: ${action} berhasil.`);
         await loadStatus();
         onChanged?.();
       }
@@ -155,7 +164,7 @@ export function AaPanelPluginModal({
         replaceStopped,
         createRootDir,
       });
-      onNotify('success', `Vhost aaPanel "${name.trim()}" tersimpan & Nginx di-reload`);
+      onNotify('success', `Vhost aaPanel "${name.trim()}" tersimpan & ${engineLabel} di-reload`);
       setFormOpen(false);
       await loadStatus();
       onChanged?.();
@@ -199,7 +208,7 @@ export function AaPanelPluginModal({
     setSavingConfig(true);
     try {
       await api.updateAaPanelSite(deviceId, editingName, editorContent);
-      onNotify('success', `Config ${editingName} disimpan & Nginx di-reload`);
+      onNotify('success', `Config ${editingName} disimpan & ${engineLabel} di-reload`);
       setEditingName(null);
       await loadStatus();
     } catch (err) {
@@ -242,27 +251,27 @@ export function AaPanelPluginModal({
               <h3 className="text-sm font-bold text-slate-100">aaPanel Legacy / Bekas aaPanel</h3>
               <span
                 className={`rounded-full px-2 py-0.5 text-[10px] font-semibold uppercase ${
-                  data?.nginxStatus === 'active'
+                  engineStatus === 'active'
                     ? 'bg-emerald-500/15 text-emerald-300'
                     : 'bg-rose-500/15 text-rose-300'
                 }`}
               >
-                Nginx: {data?.nginxStatus || '...'}
+                {engineLabel}: {data ? engineStatus : '...'}
               </span>
             </div>
             <p className="mt-0.5 font-mono text-[10px] text-slate-400">
-              Vhost: /www/server/panel/vhost/nginx &bull; Webroot: /www/wwwroot
+              Vhost: {activeVhostDir} &bull; Webroot: /www/wwwroot
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-1.5">
-            {data?.nginxStatus !== 'active' ? (
+            {engineStatus !== 'active' ? (
               <button
                 onClick={() => void handleNginxAction('start')}
                 disabled={busy}
                 className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-2.5 py-1.5 text-[11px] font-semibold text-white hover:bg-emerald-500 disabled:opacity-50"
               >
                 <Power className="h-3.5 w-3.5" />
-                Aktifkan Nginx
+                Aktifkan {engineLabel}
               </button>
             ) : (
               <button
@@ -271,7 +280,7 @@ export function AaPanelPluginModal({
                 className="inline-flex items-center gap-1 rounded-lg border border-rose-500/30 bg-rose-500/10 px-2.5 py-1.5 text-[11px] font-medium text-rose-300 hover:bg-rose-500/20 disabled:opacity-50"
               >
                 <Power className="h-3.5 w-3.5" />
-                Stop Nginx
+                Stop {engineLabel}
               </button>
             )}
             <button
@@ -284,7 +293,7 @@ export function AaPanelPluginModal({
             </button>
             <button
               onClick={() => void handleNginxAction('reload')}
-              disabled={busy || data?.nginxStatus !== 'active'}
+              disabled={busy || engineStatus !== 'active'}
               className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-800 px-2.5 py-1.5 text-[11px] text-slate-200 hover:bg-slate-700 disabled:opacity-50"
             >
               <RotateCw className="h-3.5 w-3.5 text-amber-400" />
@@ -347,7 +356,7 @@ export function AaPanelPluginModal({
                       {data.sites.length === 0 ? (
                         <tr>
                           <td colSpan={6} className="px-3 py-6 text-center text-slate-500">
-                            Tidak ada vhost di <code>/www/server/panel/vhost/nginx</code>.
+                            Tidak ada vhost di <code>{activeVhostDir}</code>.
                           </td>
                         </tr>
                       ) : (
@@ -553,17 +562,18 @@ export function AaPanelPluginModal({
                       className="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 font-mono text-xs text-slate-100 outline-none focus:border-cyan-500"
                     />
                   )}
-                  {mode === 'php' && (data.phpIncludes.length > 0 || data.phpSockets.length > 0) && (
+                  {mode === 'php' && ((engine === 'nginx' && data.phpIncludes.length > 0) || data.phpSockets.length > 0) && (
                     <select
                       value={phpHandler}
                       onChange={(e) => setPhpHandler(e.target.value)}
                       className="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 font-mono text-xs text-slate-100 outline-none focus:border-cyan-500"
                     >
-                      {data.phpIncludes.map((inc) => (
-                        <option key={inc} value={inc}>
-                          include {inc}
-                        </option>
-                      ))}
+                      {engine === 'nginx' &&
+                        data.phpIncludes.map((inc) => (
+                          <option key={inc} value={inc}>
+                            include {inc}
+                          </option>
+                        ))}
                       {data.phpSockets.map((sock) => (
                         <option key={sock} value={sock}>
                           socket {sock}
@@ -683,9 +693,9 @@ export function AaPanelPluginModal({
 
       <ConfirmModal
         open={confirmStopNginx}
-        title="Hentikan service Nginx?"
-        message="Semua website yang dilayani Nginx aaPanel di server ini tidak akan dapat diakses sampai diaktifkan kembali."
-        confirmLabel="Stop Nginx"
+        title={`Hentikan service ${engineLabel}?`}
+        message={`Semua website yang dilayani ${engineLabel} aaPanel di server ini tidak akan dapat diakses sampai diaktifkan kembali.`}
+        confirmLabel={`Stop ${engineLabel}`}
         danger
         onCancel={() => setConfirmStopNginx(false)}
         onConfirm={async () => {
@@ -697,7 +707,7 @@ export function AaPanelPluginModal({
       <ConfirmModal
         open={Boolean(deleteTarget)}
         title={`Hapus vhost "${deleteTarget?.name || ''}"?`}
-        message={`File ${deleteTarget?.configPath || ''} akan dihapus lalu Nginx di-reload.`}
+        message={`File ${deleteTarget?.configPath || ''} akan dihapus lalu ${engineLabel} di-reload.`}
         confirmLabel="Hapus Vhost"
         danger
         onCancel={() => setDeleteTarget(null)}

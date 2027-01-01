@@ -1153,7 +1153,9 @@ export function PluginsPage({
                 {/* Live status pills for aaPanel Legacy */}
                 {aapanelLive && (
                   <div className="mt-3 flex flex-wrap items-center gap-1.5">
-                    {servicePill('Nginx', aapanelLive.services.nginx)}
+                    {aapanelLive.webServer === 'apache'
+                      ? servicePill('Apache', aapanelLive.services.apache || 'inactive')
+                      : servicePill('Nginx', aapanelLive.services.nginx)}
                     <span className="rounded-lg border border-amber-500/30 bg-amber-500/10 px-2 py-0.5 text-[10px] font-medium text-amber-300">
                       {aapanelLive.vhostCount} vhost
                     </span>

@@ -190,10 +190,14 @@ export interface AaPanelWwwrootDir {
 }
 
 export interface AaPanelStatusResponse {
+  webServer?: 'apache' | 'nginx';
   hasAaPanelNginx: boolean;
+  hasAaPanelApache?: boolean;
   hasVhostDir: boolean;
   hasWwwroot: boolean;
   nginxStatus: string;
+  apacheStatus?: string;
+  webServerStatus?: string;
   vhostDir: string;
   wwwrootDir: string;
   phpIncludes: string[];
@@ -888,11 +892,13 @@ export interface BluetoothLiveProbe {
 
 export interface AaPanelLiveProbe {
   aapanelDetected: boolean;
+  webServer?: 'apache' | 'nginx';
   vhostCount: number;
   wwwrootCount: number;
   running: boolean;
   services: {
     nginx: string;
+    apache?: string;
   };
   warnings: string[];
 }

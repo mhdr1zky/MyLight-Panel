@@ -92,8 +92,14 @@ async function probeHost(deviceId: string) {
     'echo "btActive=$(svc_state bluetooth)"',
     'if command -v rfkill >/dev/null 2>&1 && [ -n "$btDev" ]; then echo "btBlocked=$(rfkill list bluetooth 2>/dev/null | grep -qi "Soft blocked: yes" && echo 1 || echo 0)"; else echo "btBlocked=0"; fi',
     'echo "casaosPort=$( grep -E "^port[[:space:]]*=" /etc/casaos/gateway.ini 2>/dev/null | head -n 1 | cut -d= -f2 | tr -d " \\t\\r\\n" )"',
-    'echo "aapanelDetected=$( ( [ -x /www/server/nginx/sbin/nginx ] || [ -d /www/server/panel/vhost/nginx ] || [ -d /www/wwwroot ] ) && echo 1 || echo 0 )"',
-    'echo "aapanelVhostCount=$( ls -1 /www/server/panel/vhost/nginx/*.conf 2>/dev/null | wc -l )"',
+    'echo "aapanelApacheDetected=$( [ -x /www/server/apache/bin/httpd ] && echo 1 || echo 0 )"',
+    'echo "aapanelApacheActive=$( pgrep -x httpd >/dev/null 2>&1 && echo active || echo inactive )"',
+    'echo "aapanelNginxBin=$( { [ -x /www/server/nginx/sbin/nginx ] || command -v nginx >/dev/null 2>&1; } && echo 1 || echo 0 )"',
+    'echo "aapanelDetected=$( { [ -x /www/server/apache/bin/httpd ] || [ -x /www/server/nginx/sbin/nginx ] || [ -d /www/server/panel/vhost/apache ] || [ -d /www/server/panel/vhost/nginx ] || [ -d /www/wwwroot ]; } && echo 1 || echo 0 )"',
+    'aapanelWebServer="nginx"',
+    'if [ -x /www/server/apache/bin/httpd ] && { { [ ! -x /www/server/nginx/sbin/nginx ] && ! command -v nginx >/dev/null 2>&1; } || { pgrep -x httpd >/dev/null 2>&1 && ! pgrep -x nginx >/dev/null 2>&1; }; }; then aapanelWebServer="apache"; fi',
+    'echo "aapanelWebServer=$aapanelWebServer"',
+    'if [ "$aapanelWebServer" = "apache" ]; then echo "aapanelVhostCount=$( grep -l "<VirtualHost" /www/server/panel/vhost/apache/*.conf 2>/dev/null | wc -l )"; else echo "aapanelVhostCount=$( ls -1 /www/server/panel/vhost/nginx/*.conf 2>/dev/null | wc -l )"; fi',
     'echo "aapanelWwwrootCount=$( ls -1d /www/wwwroot/* 2>/dev/null | wc -l )"',
     'echo "dockerDataRoot=$( if [ -f /etc/docker/daemon.json ]; then grep -o \'"data-root"[[:space:]]*:[[:space:]]*"[^"]*"\' /etc/docker/daemon.json 2>/dev/null | cut -d\'"\' -f4; fi )"',
     'echo "===ROOT_DF==="',
@@ -192,6 +198,8 @@ async function probeHost(deviceId: string) {
   const btBlocked = parseBool(host.btBlocked);
   const btRunning = btHardware && !btBlocked && (bluezInstalled ? btActive === 'active' : true);
   const aapanelDetected = parseBool(host.aapanelDetected);
+  const aapanelWebServer: 'apache' | 'nginx' = host.aapanelWebServer === 'apache' ? 'apache' : 'nginx';
+  const aapanelApacheActive = normalizeSvcState(host.aapanelApacheActive);
   const aapanelVhostCount = Number(host.aapanelVhostCount) || 0;
   const aapanelWwwrootCount = Number(host.aapanelWwwrootCount) || 0;
 
@@ -239,6 +247,8 @@ async function probeHost(deviceId: string) {
     btBlocked,
     btRunning,
     aapanelDetected,
+    aapanelWebServer,
+    aapanelApacheActive,
     aapanelVhostCount,
     aapanelWwwrootCount,
     casaosPort: casaosPort || null,
@@ -597,9 +607,14 @@ router.get('/:id/plugins', async (req, res) => {
     if (def.id === 'aapanel-legacy') {
       const detectedInstalled = Boolean(hostProbe && hostProbe.aapanelDetected);
       const installed = Boolean(saved?.installed) || detectedInstalled;
+      const webServer = hostProbe?.aapanelWebServer || 'nginx';
+      const activeState =
+        webServer === 'apache'
+          ? hostProbe?.aapanelApacheActive || 'inactive'
+          : hostProbe?.services.nginx || 'inactive';
       const enabled = installed
         ? hostProbe
-          ? hostProbe.services.nginx === 'active'
+          ? activeState === 'active'
           : Boolean(saved?.enabled)
         : false;
       return {
@@ -613,11 +628,13 @@ router.get('/:id/plugins', async (req, res) => {
         live: hostProbe
           ? {
               aapanelDetected: hostProbe.aapanelDetected,
+              webServer,
               vhostCount: hostProbe.aapanelVhostCount,
               wwwrootCount: hostProbe.aapanelWwwrootCount,
-              running: hostProbe.services.nginx === 'active',
+              running: activeState === 'active',
               services: {
                 nginx: hostProbe.services.nginx,
+                apache: hostProbe.aapanelApacheActive,
               },
               warnings: [],
             }
@@ -2134,11 +2151,15 @@ router.post('/:id/plugins/:pluginId/install', async (req, res) => {
     }
 
     if (pluginId === 'aapanel-legacy') {
+      const isRunning =
+        probe.aapanelWebServer === 'apache'
+          ? probe.aapanelApacheActive === 'active'
+          : probe.services.nginx === 'active';
       const stored = pluginStore.upsert({
         deviceId,
         pluginId,
         installed: true,
-        enabled: probe.services.nginx === 'active',
+        enabled: isRunning,
         version: def.version,
         config: {},
       });
@@ -2146,7 +2167,7 @@ router.post('/:id/plugins/:pluginId/install', async (req, res) => {
         ok: true,
         plugin: stored,
         output: probe.aapanelDetected
-          ? 'Environment bekas aaPanel terdeteksi dan plugin berhasil diaktifkan.'
+          ? `Environment bekas aaPanel (${probe.aapanelWebServer === 'apache' ? 'Apache' : 'Nginx'}) terdeteksi dan plugin berhasil diaktifkan.`
           : 'Plugin aaPanel Legacy didaftarkan (folder /www/server atau /www/wwwroot belum terdeteksi).',
       });
       return;
@@ -2342,11 +2363,15 @@ router.post('/:id/plugins/:pluginId/enable', async (req, res) => {
     } else if (pluginId === 'aapanel-legacy') {
       const sRes = await sshPool.exec(
         deviceId,
-        'if [ -x /etc/init.d/nginx ]; then /etc/init.d/nginx start 2>&1; elif systemctl cat nginx >/dev/null 2>&1; then systemctl start nginx 2>&1; elif [ -x /www/server/nginx/sbin/nginx ]; then /www/server/nginx/sbin/nginx 2>&1; fi',
+        'if [ -x /www/server/apache/bin/httpd ] && [ ! -x /www/server/nginx/sbin/nginx ] && ! command -v nginx >/dev/null 2>&1; then [ -x /etc/init.d/httpd ] && /etc/init.d/httpd start 2>&1 || /www/server/apache/bin/httpd -k start 2>&1; echo "ENGINE=Apache"; elif [ -x /etc/init.d/nginx ]; then /etc/init.d/nginx start 2>&1; echo "ENGINE=Nginx"; elif systemctl cat nginx >/dev/null 2>&1; then systemctl start nginx 2>&1; echo "ENGINE=Nginx"; elif [ -x /www/server/nginx/sbin/nginx ]; then /www/server/nginx/sbin/nginx 2>&1; echo "ENGINE=Nginx"; fi',
         30000
       );
       if (sRes.stdout.trim()) logs.push(sRes.stdout.trim());
-      logs.push('aaPanel Legacy (Nginx) diaktifkan.');
+      logs.push(
+        sRes.stdout.includes('ENGINE=Apache')
+          ? 'aaPanel Legacy (Apache) diaktifkan.'
+          : 'aaPanel Legacy (Nginx) diaktifkan.'
+      );
     }
 
     const updated = pluginStore.upsert({
@@ -2465,11 +2490,15 @@ router.post('/:id/plugins/:pluginId/disable', async (req, res) => {
     } else if (pluginId === 'aapanel-legacy') {
       const sRes = await sshPool.exec(
         deviceId,
-        'if [ -x /etc/init.d/nginx ]; then /etc/init.d/nginx stop 2>&1; elif systemctl cat nginx >/dev/null 2>&1; then systemctl stop nginx 2>&1; elif [ -x /www/server/nginx/sbin/nginx ]; then /www/server/nginx/sbin/nginx -s stop 2>&1; fi',
+        'if [ -x /www/server/apache/bin/httpd ] && [ ! -x /www/server/nginx/sbin/nginx ] && ! command -v nginx >/dev/null 2>&1; then [ -x /etc/init.d/httpd ] && /etc/init.d/httpd stop 2>&1 || /www/server/apache/bin/httpd -k stop 2>&1; echo "ENGINE=Apache"; elif [ -x /etc/init.d/nginx ]; then /etc/init.d/nginx stop 2>&1; echo "ENGINE=Nginx"; elif systemctl cat nginx >/dev/null 2>&1; then systemctl stop nginx 2>&1; echo "ENGINE=Nginx"; elif [ -x /www/server/nginx/sbin/nginx ]; then /www/server/nginx/sbin/nginx -s stop 2>&1; echo "ENGINE=Nginx"; fi',
         30000
       );
       if (sRes.stdout.trim()) logs.push(sRes.stdout.trim());
-      logs.push('aaPanel Legacy (Nginx) dinonaktifkan.');
+      logs.push(
+        sRes.stdout.includes('ENGINE=Apache')
+          ? 'aaPanel Legacy (Apache) dinonaktifkan.'
+          : 'aaPanel Legacy (Nginx) dinonaktifkan.'
+      );
     }
 
     if (dropCache) {

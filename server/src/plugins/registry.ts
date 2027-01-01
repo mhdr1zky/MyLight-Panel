@@ -87,8 +87,8 @@ export const PLUGIN_REGISTRY: PluginDefinition[] = [
     version: '1.0.0',
     category: 'stack',
     description:
-      'Kelola & pulihkan environment bekas aaPanel (/www/server/panel/vhost/nginx, /www/wwwroot, enable-php-*.conf, dan site Stopped) secara terpisah tanpa membebani menu Websites utama.',
-    requirements: ['/www/server/nginx atau /www/wwwroot', 'SSH root'],
+      'Kelola & pulihkan environment bekas aaPanel (Apache & Nginx vhost, /www/wwwroot, PHP-FPM socket, dan site Stopped) secara terpisah tanpa membebani menu Websites utama.',
+    requirements: ['/www/server/apache, /www/server/nginx, atau /www/wwwroot', 'SSH root'],
   },
 ];
 
