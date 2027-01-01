@@ -1009,20 +1009,29 @@ export function FluffyChatModal({
                       </label>
                     </div>
                     {mxAllowReg && (
-                      <div className="flex items-center gap-2">
-                        <input
-                          value={mxRegToken}
-                          onChange={(e) => setMxRegToken(e.target.value)}
-                          placeholder="Registration token"
-                          className="flex-1 rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 font-mono text-[11px] text-emerald-300"
-                        />
-                        <button
-                          type="button"
-                          onClick={() => copyText(mxRegToken, 'Registration token')}
-                          className="rounded-lg border border-slate-700 bg-slate-900 p-2 text-slate-300 hover:bg-slate-800"
-                        >
-                          <Copy className="h-3.5 w-3.5" />
-                        </button>
+                      <div className="space-y-2">
+                        <div className="flex items-center gap-2">
+                          <input
+                            value={mxRegToken}
+                            onChange={(e) => setMxRegToken(e.target.value)}
+                            placeholder="Kosongkan untuk pendaftaran publik tanpa token"
+                            className="flex-1 rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 font-mono text-[11px] text-emerald-300"
+                          />
+                          {mxRegToken && (
+                            <button
+                              type="button"
+                              onClick={() => copyText(mxRegToken, 'Registration token')}
+                              className="rounded-lg border border-slate-700 bg-slate-900 p-2 text-slate-300 hover:bg-slate-800"
+                            >
+                              <Copy className="h-3.5 w-3.5" />
+                            </button>
+                          )}
+                        </div>
+                        <p className="text-[10px] text-slate-400">
+                          {mxRegToken.trim()
+                            ? 'Publik bisa mendaftar lewat halaman /register menggunakan token di atas.'
+                            : 'Mode registrasi publik terbuka (tanpa token). Isi token jika ingin membatasi pendaftar.'}
+                        </p>
                       </div>
                     )}
                     <div className="flex justify-end">

@@ -185,6 +185,101 @@ function proxyToMatrix(req, res, targetPath) {
   req.pipe(pReq);
 }
 
+function renderRegisterHtml(baseHref, serverName) {
+  const safeBase = JSON.stringify(baseHref);
+  const safeServer = serverName ? '@' + '<span id="pv-u">user</span>:' + serverName.replace(/[<>&"']/g, '') : '<span id="pv-u">user</span>';
+  return '<!doctype html><html lang="id"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">' +
+    '<title>Daftar Akun — FluffyChat</title>' +
+    '<style>' +
+    '*{box-sizing:border-box}body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;padding:20px;background:#0f172a;color:#e2e8f0;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif}' +
+    '.card{width:100%;max-width:420px;background:#111827;border:1px solid #334155;border-radius:18px;padding:28px;box-shadow:0 20px 50px rgba(0,0,0,.45)}' +
+    'h1{margin:0 0 6px;font-size:22px;font-weight:700;color:#f8fafc}.sub{margin:0 0 20px;font-size:13px;color:#94a3b8;line-height:1.5}' +
+    'label{display:block;font-size:12px;font-weight:600;color:#cbd5e1;margin:14px 0 6px}' +
+    'input{width:100%;padding:11px 13px;border-radius:10px;border:1px solid #334155;background:#0f172a;color:#f8fafc;font-size:14px;outline:none}' +
+    'input:focus{border-color:#8b5cf6}.pv{margin-top:6px;font-size:12px;color:#a78bfa;font-family:monospace}' +
+    'button,.btn{display:inline-flex;align-items:center;justify-content:center;width:100%;margin-top:20px;padding:12px;border:0;border-radius:10px;background:#7c3aed;color:#fff;font-size:14px;font-weight:700;cursor:pointer;text-decoration:none}' +
+    'button:hover,.btn:hover{background:#6d28d9}button:disabled{opacity:.6;cursor:not-allowed}' +
+    '.msg{margin-top:14px;padding:11px 13px;border-radius:10px;font-size:13px;line-height:1.45;display:none}' +
+    '.msg.err{display:block;background:rgba(244,63,94,.12);border:1px solid rgba(244,63,94,.35);color:#fecdd3}' +
+    '.msg.ok{display:block;background:rgba(16,185,129,.12);border:1px solid rgba(16,185,129,.35);color:#a7f3d0}' +
+    '.link{display:block;text-align:center;margin-top:14px;font-size:13px;color:#94a3b8;text-decoration:none}.link:hover{color:#e2e8f0}' +
+    '.badge{display:inline-block;margin-bottom:10px;padding:3px 10px;border-radius:999px;font-size:11px;font-weight:600;background:rgba(139,92,246,.15);border:1px solid rgba(139,92,246,.35);color:#c4b5fd}' +
+    '</style></head><body><div class="card">' +
+    '<div class="badge">FluffyChat · Pendaftaran Akun</div>' +
+    '<h1>Buat Akun Baru</h1>' +
+    '<p class="sub" id="status-desc">Memeriksa ketersediaan pendaftaran server...</p>' +
+    '<form id="f" style="display:none">' +
+    '<label for="u">Username</label>' +
+    '<input id="u" name="username" required autocomplete="username" pattern="[a-z0-9._=\\-]+" placeholder="huruf kecil, contoh: budi">' +
+    '<div class="pv">ID Matrix: ' + safeServer + '</div>' +
+    '<label for="p">Password</label>' +
+    '<input id="p" type="password" required minlength="6" autocomplete="new-password" placeholder="Minimal 6 karakter">' +
+    '<label for="p2">Ulangi Password</label>' +
+    '<input id="p2" type="password" required minlength="6" autocomplete="new-password" placeholder="Ketik ulang password">' +
+    '<div id="tok-wrap" style="display:none"><label for="t">Token Registrasi</label>' +
+    '<input id="t" autocomplete="off" placeholder="Masukkan token dari admin"></div>' +
+    '<button id="submit" type="submit">Daftar Sekarang</button>' +
+    '</form>' +
+    '<div id="msg" class="msg"></div>' +
+    '<a id="login-btn" class="btn" style="display:none;background:#059669" href="' + baseHref + '">Masuk ke FluffyChat</a>' +
+    '<a class="link" href="' + baseHref + '">← Kembali ke halaman login</a>' +
+    '</div><script>' +
+    'const BASE=' + safeBase + ';const API=BASE+"_matrix/client/v3/register";' +
+    'const f=document.getElementById("f"),desc=document.getElementById("status-desc"),msg=document.getElementById("msg"),' +
+    'tokWrap=document.getElementById("tok-wrap"),tok=document.getElementById("t"),btn=document.getElementById("submit"),' +
+    'loginBtn=document.getElementById("login-btn"),uIn=document.getElementById("u"),pvU=document.getElementById("pv-u");' +
+    'let session="",needToken=false;' +
+    'uIn.addEventListener("input",()=>{uIn.value=uIn.value.toLowerCase().replace(/[^a-z0-9._=-]/g,"");if(pvU)pvU.textContent=uIn.value||"user";});' +
+    'function show(kind,text){msg.className="msg "+kind;msg.textContent=text;}' +
+    'async function probe(){' +
+    '  try{' +
+    '    const r=await fetch(API,{method:"POST",headers:{"Content-Type":"application/json"},body:"{}"});' +
+    '    const d=await r.json().catch(()=>({}));' +
+    '    if(r.status===403){desc.textContent="Pendaftaran akun baru sedang ditutup oleh admin.";show("err",d.error||"Registrasi tidak diizinkan.");return;}' +
+    '    session=d.session||"";' +
+    '    const flows=Array.isArray(d.flows)?d.flows:[];' +
+    '    needToken=flows.some(fl=>Array.isArray(fl.stages)&&fl.stages.includes("m.login.registration_token"))&&!flows.some(fl=>Array.isArray(fl.stages)&&fl.stages.includes("m.login.dummy"));' +
+    '    if(needToken){tokWrap.style.display="block";tok.required=true;desc.textContent="Server ini membuka pendaftaran dengan token registrasi.";}' +
+    '    else{desc.textContent="Pendaftaran publik terbuka. Buat username dan password untuk langsung masuk ke FluffyChat.";}' +
+    '    f.style.display="block";' +
+    '  }catch(e){desc.textContent="Gagal menghubungi server Matrix.";show("err",String(e));}' +
+    '}' +
+    'f.addEventListener("submit",async(ev)=>{' +
+    '  ev.preventDefault();msg.className="msg";' +
+    '  const username=uIn.value.trim(),password=document.getElementById("p").value,p2=document.getElementById("p2").value;' +
+    '  if(password!==p2){show("err","Konfirmasi password tidak sama.");return;}' +
+    '  if(!/^[a-z0-9._=-]+$/.test(username)){show("err","Username hanya boleh huruf kecil, angka, titik, _, -, =.");return;}' +
+    '  btn.disabled=true;btn.textContent="Mendaftarkan...";' +
+    '  try{' +
+    '    const auth=needToken?{type:"m.login.registration_token",token:tok.value.trim(),session}:{type:"m.login.dummy",session};' +
+    '    const r=await fetch(API,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({username,password,auth})});' +
+    '    const d=await r.json().catch(()=>({}));' +
+    '    if(!r.ok){' +
+    '      if(d.session)session=d.session;' +
+    '      const map={M_USER_IN_USE:"Username sudah dipakai. Pilih nama lain.",M_INVALID_USERNAME:"Format username tidak valid.",M_FORBIDDEN:"Token registrasi salah atau pendaftaran ditutup."};' +
+    '      show("err",map[d.errcode]||d.error||("Gagal mendaftar (HTTP "+r.status+")."));' +
+    '      return;' +
+    '    }' +
+    '    f.style.display="none";desc.textContent="Akun berhasil dibuat! Silakan masuk ke FluffyChat.";' +
+    '    show("ok","Berhasil terdaftar sebagai "+d.user_id+". Gunakan ID atau username tersebut untuk login.");' +
+    '    loginBtn.style.display="inline-flex";' +
+    '  }catch(e){show("err","Gagal terhubung ke server: "+e);}' +
+    '  finally{btn.disabled=false;btn.textContent="Daftar Sekarang";}' +
+    '});' +
+    'probe();' +
+    '</script></body></html>';
+}
+
+function readMatrixServerName() {
+  try {
+    const raw = fs.readFileSync('/etc/conduwuit/conduwuit.toml', 'utf8');
+    const m = raw.match(/^\\s*server_name\\s*=\\s*"([^"]*)"/m);
+    return m ? m[1] : '';
+  } catch {
+    return '';
+  }
+}
+
 http.createServer((req, res) => {
   const rawUrl = req.url || '/';
   let reqPath = '/';
@@ -229,6 +324,20 @@ http.createServer((req, res) => {
     return;
   }
 
+  if (reqPath === '/register' || reqPath === '/register/') {
+    const baseHref = resolveBaseHref(req);
+    const html = renderRegisterHtml(baseHref, readMatrixServerName());
+    const buf = Buffer.from(html, 'utf8');
+    res.writeHead(200, {
+      'Content-Type': 'text/html; charset=utf-8',
+      'Cache-Control': 'no-store, no-cache, must-revalidate',
+      'Content-Length': buf.length,
+    });
+    if (req.method === 'HEAD') { res.end(); return; }
+    res.end(buf);
+    return;
+  }
+
   if (req.method !== 'GET' && req.method !== 'HEAD') {
     res.writeHead(405);
     res.end();
@@ -260,7 +369,18 @@ http.createServer((req, res) => {
 
   if (isIndex) {
     const baseHref = resolveBaseHref(req);
-    const html = fs.readFileSync(filePath, 'utf8').replace(/<base\\s+href="[^"]*">/, '<base href="' + baseHref + '">');
+    let html = fs.readFileSync(filePath, 'utf8').replace(/<base\\s+href="[^"]*">/, '<base href="' + baseHref + '">');
+    const regSnippet =
+      '<a id="ml-reg-pill" href="' + baseHref + 'register" ' +
+      'style="position:fixed;right:20px;bottom:52px;z-index:99999;display:none;align-items:center;gap:6px;' +
+      'padding:10px 16px;border-radius:999px;background:#7c3aed;color:#fff;font:600 13px/1 system-ui,-apple-system,sans-serif;' +
+      'text-decoration:none;box-shadow:0 8px 24px rgba(124,58,237,.45);border:1px solid rgba(255,255,255,.18);">' +
+      '+ Daftar Akun Baru</a>' +
+      '<script>(function(){var el=document.getElementById("ml-reg-pill");if(!el)return;' +
+      'function sync(){var h=location.hash||"";var show=(h===""||h==="#"||h==="#/"||h.indexOf("#/home")===0||h.indexOf("#/login")===0);el.style.display=show?"inline-flex":"none";}' +
+      '["pushState","replaceState"].forEach(function(k){var o=history[k];history[k]=function(){var r=o.apply(this,arguments);sync();return r;};});' +
+      'window.addEventListener("hashchange",sync);window.addEventListener("popstate",sync);setInterval(sync,600);sync();})();</script>';
+    html = html.includes('</body>') ? html.replace('</body>', regSnippet + '</body>') : html + regSnippet;
     const buf = Buffer.from(html, 'utf8');
     res.setHeader('Content-Length', buf.length);
     res.writeHead(200);
@@ -1175,6 +1295,8 @@ function buildConduwuitToml(opts: {
     `allow_registration = ${opts.allowRegistration ? 'true' : 'false'}`,
     ...(opts.allowRegistration && opts.registrationToken
       ? [`registration_token = ${JSON.stringify(opts.registrationToken)}`]
+      : opts.allowRegistration
+      ? ['yes_i_am_very_very_sure_i_want_an_open_registration_server_prone_to_abuse = true']
       : []),
     `allow_federation = ${opts.allowFederation ? 'true' : 'false'}`,
     'allow_encryption = true',
