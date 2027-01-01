@@ -1674,9 +1674,9 @@ router.get('/:id/plugins/tunnel-helper/status', async (req, res) => {
       'echo "cloudflaredActive=$(svc_state cloudflared)"',
       'echo "cloudflaredVersion=$( command -v cloudflared >/dev/null 2>&1 && timeout 3 cloudflared --version 2>/dev/null | head -n 1 || true )"',
       'echo "===TS_SELF==="',
-      'if command -v tailscale >/dev/null 2>&1; then timeout 4 tailscale status --json 2>/dev/null || true; fi',
+      'if command -v tailscale >/dev/null 2>&1; then timeout 4 tailscale status --json 2>/dev/null || true; echo; fi',
       'echo "===SERVE_JSON==="',
-      'if command -v tailscale >/dev/null 2>&1; then timeout 4 tailscale serve status --json 2>/dev/null || true; fi',
+      'if command -v tailscale >/dev/null 2>&1; then timeout 4 tailscale serve status --json 2>/dev/null || true; echo; fi',
       'echo "===SERVE==="',
       'if command -v tailscale >/dev/null 2>&1; then timeout 4 tailscale serve status 2>&1 || true; fi',
       'echo "===FUNNEL==="',
@@ -1759,9 +1759,9 @@ router.post('/:id/plugins/tunnel-helper/tailscale/login', async (req, res) => {
       '  sleep 0.7',
       'done',
       'echo "===LOG==="',
-      'cat /tmp/mylight-ts-login.log 2>/dev/null || true',
+      'cat /tmp/mylight-ts-login.log 2>/dev/null || true; echo',
       'echo "===JSON==="',
-      'timeout 4 tailscale status --json 2>/dev/null || true',
+      'timeout 4 tailscale status --json 2>/dev/null || true; echo',
     ].join('\n');
     const out = await sshPool.exec(deviceId, cmd, 25000);
     if (out.stdout.includes('ERROR:NO_TAILSCALE')) {
@@ -1792,7 +1792,11 @@ router.post('/:id/plugins/tunnel-helper/tailscale/login', async (req, res) => {
 router.post('/:id/plugins/tunnel-helper/tailscale/logout', async (req, res) => {
   const deviceId = req.params.id;
   try {
-    const out = await sshPool.exec(deviceId, 'tailscale logout 2>&1 || true; rm -f /tmp/mylight-ts-login.log; echo "LOGGED_OUT"', 15000);
+    const out = await sshPool.exec(
+      deviceId,
+      'tailscale logout 2>&1 || true; rm -f /tmp/mylight-ts-login.log; pkill -x "tailscale" 2>/dev/null || true; echo "LOGGED_OUT"',
+      15000
+    );
     res.json({ ok: true, output: out.stdout.trim() || 'Logout Tailscale berhasil.' });
   } catch (err) {
     res.status(502).json({

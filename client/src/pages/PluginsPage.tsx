@@ -898,6 +898,9 @@ export function PluginsPage({
       await api.logoutTailscale(deviceId);
       setTsLoginUrl(null);
       setTsWaitingLogin(false);
+      setTunnelStatus((prev) =>
+        prev ? { ...prev, tailscaleBackendState: 'NeedsLogin', tailscaleAuthUrl: null, tailscaleIp: null, tailscaleDnsName: null, routes: [] } : prev
+      );
       onNotify('success', 'Tailscale berhasil logout.');
       await loadTunnelStatus();
       void loadPlugins();
