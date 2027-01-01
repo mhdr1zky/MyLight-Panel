@@ -37,6 +37,7 @@ class MainActivity : AppCompatActivity() {
 
     private var testingProfileId: String = ""
     private var pendingAction: PendingAction? = null
+    private var lastAutoOpenedAuthUrl: String = ""
 
     private enum class PendingMode { OPEN, TEST }
     private data class PendingAction(val profile: ServerProfile, val mode: PendingMode)
@@ -68,8 +69,14 @@ class MainActivity : AppCompatActivity() {
         b.btnSettings.setOnClickListener {
             startActivity(Intent(this, SettingsActivity::class.java))
         }
+        b.btnConnectTailscale.setOnClickListener {
+            if (!ensureBridgeAvailable()) return@setOnClickListener
+            lastAutoOpenedAuthUrl = ""
+            TunnelService.startNode(this)
+        }
         b.btnDisconnect.setOnClickListener {
             pendingAction = null
+            lastAutoOpenedAuthUrl = ""
             TunnelService.stop(this)
         }
         b.btnAuthLogin.setOnClickListener {
@@ -79,35 +86,37 @@ class MainActivity : AppCompatActivity() {
             }
         }
         b.btnOpenActive.setOnClickListener {
-            val snap = TunnelService.state.value
-            val profile = repo.getById(snap.activeProfileId)
-            val endpoint = SshManager.parseEndpoint(snap.localUrl)
-            if (profile != null && endpoint != null) {
-                launchDetail(profile, endpoint.first, endpoint.second)
-            }
+            showPeerPickerDialog()
         }
 
-        b.tvBridgeBadge.text = if (TailscaleBridge.isAvailable()) "tsnet siap" else "Direct SSH"
+        b.tvBridgeBadge.text = if (TailscaleBridge.isAvailable()) "tsnet aktif" else "Direct SSH"
 
         checkAutoUpdateOnce()
 
         lifecycleScope.launch {
             TunnelService.state.collect { snap ->
                 renderStatus(snap)
+                if (snap.authUrl.isNotEmpty() && snap.authUrl != lastAutoOpenedAuthUrl) {
+                    lastAutoOpenedAuthUrl = snap.authUrl
+                    try {
+                        startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(snap.authUrl)))
+                    } catch (_: Exception) { /* user can still tap Login Tailscale */ }
+                }
                 val pending = pendingAction
-                if (
-                    snap.state == "connected" &&
-                    snap.localUrl.isNotEmpty() &&
-                    pending != null &&
-                    pending.profile.id == snap.activeProfileId
-                ) {
-                    val endpoint = SshManager.parseEndpoint(snap.localUrl)
+                if (snap.state == "connected" && pending != null) {
                     pendingAction = null
+                    val endpoint = TunnelService.forwardTcp(pending.profile.host, pending.profile.port)
                     if (endpoint != null) {
                         when (pending.mode) {
                             PendingMode.OPEN -> launchDetail(pending.profile, endpoint.first, endpoint.second)
                             PendingMode.TEST -> runTestOnProfile(pending.profile, endpoint.first, endpoint.second)
                         }
+                    } else {
+                        Toast.makeText(
+                            this@MainActivity,
+                            "Gagal membuat tunnel ke ${pending.profile.host}:${pending.profile.port}",
+                            Toast.LENGTH_LONG
+                        ).show()
                     }
                 }
             }
@@ -156,27 +165,62 @@ class MainActivity : AppCompatActivity() {
             else -> "Mode Offline SSH · Siap"
         }
         b.tvStatusDetail.text = when (snap.state) {
-            "stopped" -> "Tambahkan host, port, user, dan password/key SSH lalu tekan Test atau Buka. Aktifkan Tailscale Internal jika host berupa IP 100.x.x.x."
+            "stopped" -> "Tekan Hubungkan Tailscale untuk langsung masuk ke jaringan 100.x.x.x tanpa aplikasi Tailscale terpisah."
             else -> snap.message
         }
 
-        val showActions = snap.state != "stopped"
-        b.layoutStatusActions.visibility = if (showActions) View.VISIBLE else View.GONE
+        b.btnConnectTailscale.visibility =
+            if (snap.state == "stopped" || snap.state == "error") View.VISIBLE else View.GONE
         b.btnAuthLogin.visibility = if (snap.authUrl.isNotEmpty()) View.VISIBLE else View.GONE
-        b.btnOpenActive.visibility =
-            if (snap.state == "connected" && snap.localUrl.isNotEmpty()) View.VISIBLE else View.GONE
+        b.btnOpenActive.visibility = if (snap.state == "connected") View.VISIBLE else View.GONE
+        b.btnDisconnect.visibility = if (snap.state != "stopped") View.VISIBLE else View.GONE
     }
 
+    private fun showPeerPickerDialog() {
+        val peers = TunnelService.listPeers()
+        if (peers.isEmpty()) {
+            AlertDialog.Builder(this)
+                .setTitle("Perangkat Tailscale")
+                .setMessage("Belum ada peer lain yang terdeteksi di jaringan Tailscale Anda.")
+                .setPositiveButton("OK", null)
+                .show()
+            return
+        }
+        val labels = peers.map { p ->
+            val dot = if (p.online) "●" else "○"
+            "$dot ${p.hostName} (${p.ipv4})${if (p.os.isNotEmpty()) " · ${p.os}" else ""}"
+        }.toTypedArray()
+
+        AlertDialog.Builder(this)
+            .setTitle("Pilih Server dari Tailscale")
+            .setItems(labels) { _, which ->
+                val chosen = peers[which]
+                showProfileDialog(
+                    ServerProfile(
+                        name = chosen.hostName,
+                        host = chosen.ipv4,
+                        port = 22,
+                        username = "root",
+                        useTailscale = true
+                    )
+                )
+            }
+            .setNegativeButton("Tutup", null)
+            .show()
+    }
+
+    private fun shouldUseTailscale(profile: ServerProfile): Boolean =
+        profile.useTailscale || profile.host.trim().startsWith("100.")
+
     private fun handleOpen(profile: ServerProfile) {
-        if (!profile.useTailscale) {
+        if (!shouldUseTailscale(profile)) {
             launchDetail(profile, null, null)
             return
         }
         if (!ensureBridgeAvailable()) return
 
-        val snap = TunnelService.state.value
-        if (snap.state == "connected" && snap.activeProfileId == profile.id && snap.localUrl.isNotEmpty()) {
-            val endpoint = SshManager.parseEndpoint(snap.localUrl)
+        if (TunnelService.isConnected()) {
+            val endpoint = TunnelService.forwardTcp(profile.host, profile.port)
             if (endpoint != null) {
                 launchDetail(profile, endpoint.first, endpoint.second)
                 return
@@ -187,15 +231,14 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun handleTest(profile: ServerProfile) {
-        if (!profile.useTailscale) {
+        if (!shouldUseTailscale(profile)) {
             runTestOnProfile(profile, null, null)
             return
         }
         if (!ensureBridgeAvailable()) return
 
-        val snap = TunnelService.state.value
-        if (snap.state == "connected" && snap.activeProfileId == profile.id && snap.localUrl.isNotEmpty()) {
-            val endpoint = SshManager.parseEndpoint(snap.localUrl)
+        if (TunnelService.isConnected()) {
+            val endpoint = TunnelService.forwardTcp(profile.host, profile.port)
             if (endpoint != null) {
                 runTestOnProfile(profile, endpoint.first, endpoint.second)
                 return

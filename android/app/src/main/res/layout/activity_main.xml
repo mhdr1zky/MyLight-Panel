@@ -128,14 +128,29 @@
                 android:layout_height="wrap_content"
                 android:layout_marginTop="10dp"
                 android:orientation="horizontal"
-                android:visibility="gone">
+                android:visibility="visible">
+
+                <com.google.android.material.button.MaterialButton
+                    android:id="@+id/btnConnectTailscale"
+                    android:layout_width="wrap_content"
+                    android:layout_height="36dp"
+                    android:layout_marginEnd="8dp"
+                    android:backgroundTint="@color/cyan_500"
+                    android:insetTop="0dp"
+                    android:insetBottom="0dp"
+                    android:text="Hubungkan Tailscale"
+                    android:textAllCaps="false"
+                    android:textColor="@color/bg_primary"
+                    android:textSize="12sp"
+                    android:textStyle="bold"
+                    app:cornerRadius="8dp" />
 
                 <com.google.android.material.button.MaterialButton
                     android:id="@+id/btnAuthLogin"
                     android:layout_width="wrap_content"
                     android:layout_height="36dp"
                     android:layout_marginEnd="8dp"
-                    android:backgroundTint="@color/cyan_500"
+                    android:backgroundTint="@color/amber_400"
                     android:insetTop="0dp"
                     android:insetBottom="0dp"
                     android:text="@string/login_tailscale"
@@ -147,18 +162,19 @@
 
                 <com.google.android.material.button.MaterialButton
                     android:id="@+id/btnOpenActive"
+                    style="@style/Widget.Material3.Button.OutlinedButton"
                     android:layout_width="wrap_content"
                     android:layout_height="36dp"
                     android:layout_marginEnd="8dp"
-                    android:backgroundTint="@color/cyan_500"
                     android:insetTop="0dp"
                     android:insetBottom="0dp"
-                    android:text="@string/open_panel"
+                    android:text="Pilih Peer"
                     android:textAllCaps="false"
-                    android:textColor="@color/bg_primary"
+                    android:textColor="@color/cyan_400"
                     android:textSize="12sp"
                     android:visibility="gone"
-                    app:cornerRadius="8dp" />
+                    app:cornerRadius="8dp"
+                    app:strokeColor="@color/border_accent" />
 
                 <com.google.android.material.button.MaterialButton
                     android:id="@+id/btnDisconnect"
@@ -171,6 +187,7 @@
                     android:textAllCaps="false"
                     android:textColor="@color/red_400"
                     android:textSize="12sp"
+                    android:visibility="gone"
                     app:cornerRadius="8dp"
                     app:strokeColor="@color/border_subtle" />
             </LinearLayout>

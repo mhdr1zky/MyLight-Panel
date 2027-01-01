@@ -17,14 +17,23 @@ import com.mylightpanel.app.ui.MainActivity
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import org.json.JSONArray
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
+data class TailscalePeer(
+    val hostName: String,
+    val dnsName: String,
+    val ipv4: String,
+    val online: Boolean,
+    val os: String
+)
+
 data class TunnelSnapshot(
     val state: String = "stopped", // stopped | starting | needs_login | connecting | connected | error
-    val message: String = "Tailscale internal terputus.",
+    val message: String = "Tailscale internal belum aktif.",
     val localUrl: String = "",
     val tailscaleIp: String = "",
     val authUrl: String = "",
@@ -37,6 +46,10 @@ class TunnelService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        activeBridge = bridge
+        if (bridge.lastInitError.isNotEmpty()) {
+            appendLog("[init] ${bridge.lastInitError}")
+        }
         bridge.setListener(object : TailscaleBridge.Listener {
             override fun onStatus(state: String, message: String) {
                 appendLog("[$state] $message")
@@ -46,7 +59,7 @@ class TunnelService : Service() {
             }
 
             override fun onAuthUrl(authUrl: String) {
-                appendLog("[auth] Login URL diterima")
+                appendLog("[auth] Login URL siap dibuka di browser")
                 _state.value = _state.value.copy(
                     state = "needs_login",
                     authUrl = authUrl,
@@ -56,19 +69,19 @@ class TunnelService : Service() {
             }
 
             override fun onReady(localUrl: String, tailscaleIp: String) {
-                appendLog("[ready] IP=$tailscaleIp -> $localUrl")
+                appendLog("[ready] Node Tailscale AKTIF · IP=$tailscaleIp")
                 _state.value = _state.value.copy(
                     state = "connected",
                     localUrl = localUrl,
                     tailscaleIp = tailscaleIp,
                     authUrl = "",
                     message = if (tailscaleIp.isNotEmpty()) {
-                        "Terhubung via Tailscale ($tailscaleIp)"
+                        "Terhubung · IP $tailscaleIp"
                     } else {
-                        "Terhubung via Tailscale"
+                        "Terhubung ke Tailscale"
                     }
                 )
-                updateNotification("Terhubung: ${_state.value.activeProfileName} ($tailscaleIp)")
+                updateNotification("Tailscale aktif ($tailscaleIp)")
             }
 
             override fun onLog(line: String) {
@@ -79,22 +92,19 @@ class TunnelService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
-            ACTION_START -> {
+            ACTION_START_NODE -> {
+                val authKey = intent.getStringExtra(EXTRA_AUTH_KEY).orEmpty()
+                val hostname = intent.getStringExtra(EXTRA_HOSTNAME).orEmpty().ifEmpty { "mylight-android" }
+                val controlUrl = intent.getStringExtra(EXTRA_CONTROL_URL).orEmpty()
                 val profileId = intent.getStringExtra(EXTRA_PROFILE_ID).orEmpty()
                 val profileName = intent.getStringExtra(EXTRA_PROFILE_NAME).orEmpty()
-                val targetUrl = intent.getStringExtra(EXTRA_TARGET_URL).orEmpty()
-                val authKey = intent.getStringExtra(EXTRA_AUTH_KEY).orEmpty()
-                val hostname = intent.getStringExtra(EXTRA_HOSTNAME).orEmpty()
-                val controlUrl = intent.getStringExtra(EXTRA_CONTROL_URL).orEmpty()
 
-                startForegroundSafe("Menghubungkan ke $profileName...")
+                startForegroundSafe("Menghubungkan Tailscale...")
 
                 if (!TailscaleBridge.isAvailable()) {
                     _state.value = TunnelSnapshot(
                         state = "error",
-                        message = getString(R.string.bridge_missing_msg),
-                        activeProfileId = profileId,
-                        activeProfileName = profileName
+                        message = getString(R.string.bridge_missing_msg)
                     )
                     appendLog("[error] tsnetbridge.aar tidak ditemukan di APK.")
                     stopForeground(STOP_FOREGROUND_REMOVE)
@@ -104,23 +114,21 @@ class TunnelService : Service() {
 
                 _state.value = TunnelSnapshot(
                     state = "starting",
-                    message = "Menyalakan Tailscale internal...",
+                    message = "Menyalakan node Tailscale internal...",
                     activeProfileId = profileId,
                     activeProfileName = profileName
                 )
-                appendLog("Memulai koneksi ke $profileName ($targetUrl)")
+                appendLog("Memulai node Tailscale (hostname=$hostname)")
 
                 val stateDir = File(filesDir, "tsnet-state").apply { mkdirs() }.absolutePath
                 try {
-                    bridge.start(authKey, hostname, controlUrl, stateDir, targetUrl)
-                } catch (e: Exception) {
+                    bridge.startNode(authKey, hostname, controlUrl, stateDir)
+                } catch (e: Throwable) {
                     val errMsg = e.cause?.message ?: e.message ?: "Gagal memulai Tailscale"
                     appendLog("[error] $errMsg")
                     _state.value = TunnelSnapshot(
                         state = "error",
-                        message = errMsg,
-                        activeProfileId = profileId,
-                        activeProfileName = profileName
+                        message = errMsg
                     )
                     stopForeground(STOP_FOREGROUND_REMOVE)
                     stopSelf()
@@ -129,7 +137,7 @@ class TunnelService : Service() {
 
             ACTION_STOP -> {
                 bridge.stop()
-                appendLog("Tunnel dihentikan oleh pengguna.")
+                appendLog("Tailscale internal diputus.")
                 _state.value = TunnelSnapshot()
                 stopForeground(STOP_FOREGROUND_REMOVE)
                 stopSelf()
@@ -139,8 +147,8 @@ class TunnelService : Service() {
                 val stateDir = File(filesDir, "tsnet-state").absolutePath
                 try {
                     bridge.resetState(stateDir)
-                    appendLog("Identitas/state Tailscale berhasil direset.")
-                } catch (e: Exception) {
+                    appendLog("Login/state Tailscale berhasil direset.")
+                } catch (e: Throwable) {
                     appendLog("[error] Gagal reset state: ${e.message}")
                 }
                 _state.value = TunnelSnapshot(message = "Login Tailscale direset.")
@@ -152,6 +160,7 @@ class TunnelService : Service() {
     }
 
     override fun onDestroy() {
+        activeBridge = null
         bridge.stop()
         super.onDestroy()
     }
@@ -161,11 +170,7 @@ class TunnelService : Service() {
     private fun startForegroundSafe(contentText: String) {
         val notif = buildNotification(contentText)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            startForeground(
-                NOTIF_ID,
-                notif,
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
-            )
+            startForeground(NOTIF_ID, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
         } else {
             startForeground(NOTIF_ID, notif)
         }
@@ -204,18 +209,20 @@ class TunnelService : Service() {
 
     companion object {
         private const val NOTIF_ID = 4100
-        private const val MAX_LOGS = 120
+        private const val MAX_LOGS = 150
 
-        const val ACTION_START = "com.mylightpanel.app.action.START_TUNNEL"
+        const val ACTION_START_NODE = "com.mylightpanel.app.action.START_NODE"
         const val ACTION_STOP = "com.mylightpanel.app.action.STOP_TUNNEL"
         const val ACTION_RESET = "com.mylightpanel.app.action.RESET_TUNNEL"
 
         const val EXTRA_PROFILE_ID = "profile_id"
         const val EXTRA_PROFILE_NAME = "profile_name"
-        const val EXTRA_TARGET_URL = "target_url"
         const val EXTRA_AUTH_KEY = "auth_key"
         const val EXTRA_HOSTNAME = "hostname"
         const val EXTRA_CONTROL_URL = "control_url"
+
+        @Volatile
+        private var activeBridge: TailscaleBridge? = null
 
         private val _state = MutableStateFlow(TunnelSnapshot())
         val state: StateFlow<TunnelSnapshot> = _state.asStateFlow()
@@ -227,19 +234,82 @@ class TunnelService : Service() {
 
         fun appendLog(line: String) {
             val stamped = "${timeFmt.format(Date())}  $line"
-            val next = (_logs.value + stamped).takeLast(MAX_LOGS)
-            _logs.value = next
+            _logs.value = (_logs.value + stamped).takeLast(MAX_LOGS)
         }
 
-        fun start(context: Context, profile: ServerProfile) {
+        fun isConnected(): Boolean = _state.value.state == "connected" && activeBridge != null
+
+        /**
+         * Opens (or reuses) a local 127.0.0.1:<port> TCP forwarder to `host:port`
+         * through the already-connected embedded Tailscale node.
+         */
+        fun forwardTcp(host: String, port: Int): Pair<String, Int>? {
+            val b = activeBridge ?: return null
+            if (_state.value.state != "connected") return null
+            return try {
+                val local = b.forwardTcp("$host:$port")
+                val colon = local.lastIndexOf(':')
+                if (colon <= 0) return null
+                val h = local.substring(0, colon)
+                val p = local.substring(colon + 1).toIntOrNull() ?: return null
+                h to p
+            } catch (e: Throwable) {
+                appendLog("[forward error] ${e.cause?.message ?: e.message}")
+                null
+            }
+        }
+
+        fun listPeers(): List<TailscalePeer> {
+            val b = activeBridge ?: return emptyList()
+            if (_state.value.state != "connected") return emptyList()
+            return try {
+                val arr = JSONArray(b.getPeersJson())
+                buildList {
+                    for (i in 0 until arr.length()) {
+                        val obj = arr.getJSONObject(i)
+                        val ips = obj.optJSONArray("ips")
+                        var ipv4 = ""
+                        if (ips != null) {
+                            for (j in 0 until ips.length()) {
+                                val ip = ips.optString(j)
+                                if (ip.contains(".")) {
+                                    ipv4 = ip
+                                    break
+                                }
+                            }
+                        }
+                        if (ipv4.isEmpty()) continue
+                        add(
+                            TailscalePeer(
+                                hostName = obj.optString("hostName", ipv4),
+                                dnsName = obj.optString("dnsName", ""),
+                                ipv4 = ipv4,
+                                online = obj.optBoolean("online", false),
+                                os = obj.optString("os", "")
+                            )
+                        )
+                    }
+                }.sortedWith(compareByDescending<TailscalePeer> { it.online }.thenBy { it.hostName.lowercase() })
+            } catch (_: Throwable) {
+                emptyList()
+            }
+        }
+
+        fun startNode(
+            context: Context,
+            authKey: String = "",
+            hostname: String = "mylight-android",
+            controlUrl: String = "",
+            profileId: String = "",
+            profileName: String = ""
+        ) {
             val intent = Intent(context, TunnelService::class.java).apply {
-                action = ACTION_START
-                putExtra(EXTRA_PROFILE_ID, profile.id)
-                putExtra(EXTRA_PROFILE_NAME, profile.name)
-                putExtra(EXTRA_TARGET_URL, profile.tailscaleTcpTarget())
-                putExtra(EXTRA_AUTH_KEY, profile.authKey)
-                putExtra(EXTRA_HOSTNAME, profile.hostname)
-                putExtra(EXTRA_CONTROL_URL, profile.controlUrl)
+                action = ACTION_START_NODE
+                putExtra(EXTRA_AUTH_KEY, authKey)
+                putExtra(EXTRA_HOSTNAME, hostname)
+                putExtra(EXTRA_CONTROL_URL, controlUrl)
+                putExtra(EXTRA_PROFILE_ID, profileId)
+                putExtra(EXTRA_PROFILE_NAME, profileName)
             }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 context.startForegroundService(intent)
@@ -248,16 +318,23 @@ class TunnelService : Service() {
             }
         }
 
+        fun start(context: Context, profile: ServerProfile) {
+            startNode(
+                context = context,
+                authKey = profile.authKey,
+                hostname = profile.hostname,
+                controlUrl = profile.controlUrl,
+                profileId = profile.id,
+                profileName = profile.name
+            )
+        }
+
         fun stop(context: Context) {
-            context.startService(Intent(context, TunnelService::class.java).apply {
-                action = ACTION_STOP
-            })
+            context.startService(Intent(context, TunnelService::class.java).apply { action = ACTION_STOP })
         }
 
         fun reset(context: Context) {
-            context.startService(Intent(context, TunnelService::class.java).apply {
-                action = ACTION_RESET
-            })
+            context.startService(Intent(context, TunnelService::class.java).apply { action = ACTION_RESET })
         }
     }
 }

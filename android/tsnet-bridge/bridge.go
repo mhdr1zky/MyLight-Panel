@@ -150,13 +150,15 @@ func SetInterfaceProvider(p InterfaceProvider) {
 	})
 }
 
-// Client manages a single embedded tsnet node and its local loopback proxy.
+// Client manages a single persistent embedded tsnet node and per-target local
+// loopback TCP forwarders (so one Tailscale login serves every SSH server).
 type Client struct {
 	mu          sync.Mutex
 	listener    EventListener
 	ts          *tsnet.Server
 	proxyLn     net.Listener
 	httpSrv     *http.Server
+	tcpForwards map[string]string // targetHostPort -> "127.0.0.1:<localPort>"
 	cancel      context.CancelFunc
 	state       string
 	authURL     string
@@ -168,7 +170,10 @@ type Client struct {
 
 // NewClient constructs a new stopped Client instance.
 func NewClient() *Client {
-	return &Client{state: "stopped"}
+	return &Client{
+		state:       "stopped",
+		tcpForwards: make(map[string]string),
+	}
 }
 
 // SetListener sets the callback receiver for lifecycle updates.
@@ -282,12 +287,112 @@ func (c *Client) GetPeersJSON() string {
 	return string(b)
 }
 
+// StartNode boots a persistent embedded Tailscale node without requiring a
+// specific target server. Call ForwardTCP(host:port) afterwards to tunnel SSH.
+func (c *Client) StartNode(authKey, hostname, controlURL, stateDir string) error {
+	c.Stop()
+
+	hostname = strings.TrimSpace(hostname)
+	if hostname == "" {
+		hostname = "mylight-android"
+	}
+	stateDir = strings.TrimSpace(stateDir)
+	if stateDir == "" {
+		return errors.New("stateDir wajib diisi")
+	}
+	if err := os.MkdirAll(stateDir, 0o700); err != nil {
+		return fmt.Errorf("gagal membuat direktori state: %w", err)
+	}
+
+	// Ensure Android app sandbox has writable cache/config/tmp directories for Go & tsnet.
+	_ = os.Setenv("HOME", stateDir)
+	_ = os.Setenv("XDG_CACHE_HOME", stateDir)
+	_ = os.Setenv("XDG_CONFIG_HOME", stateDir)
+	_ = os.Setenv("TMPDIR", stateDir)
+
+	ctx, cancel := context.WithCancel(context.Background())
+
+	ts := &tsnet.Server{
+		Hostname:   hostname,
+		Dir:        stateDir,
+		AuthKey:    strings.TrimSpace(authKey),
+		ControlURL: strings.TrimSpace(controlURL),
+		Logf: func(format string, args ...any) {
+			c.emitLog(fmt.Sprintf(format, args...))
+		},
+	}
+
+	c.mu.Lock()
+	c.ts = ts
+	c.cancel = cancel
+	c.targetURL = ""
+	c.localURL = ""
+	c.authURL = ""
+	c.tailscaleIP = ""
+	c.tcpForwards = make(map[string]string)
+	c.running = true
+	c.mu.Unlock()
+
+	c.emitStatus("starting", "Menyalakan node Tailscale internal...")
+
+	go c.run(ctx, ts, nil)
+	return nil
+}
+
+// ForwardTCP opens (or reuses) a local loopback TCP listener forwarding directly
+// to targetHostPort (e.g. "100.120.144.81:22") over the connected tsnet node.
+func (c *Client) ForwardTCP(targetHostPort string) (string, error) {
+	targetHostPort = strings.TrimSpace(targetHostPort)
+	targetHostPort = strings.TrimPrefix(targetHostPort, "tcp://")
+	if targetHostPort == "" {
+		return "", errors.New("targetHostPort wajib diisi")
+	}
+	if _, _, err := net.SplitHostPort(targetHostPort); err != nil {
+		targetHostPort = net.JoinHostPort(targetHostPort, "22")
+	}
+
+	c.mu.Lock()
+	if existing, ok := c.tcpForwards[targetHostPort]; ok {
+		c.mu.Unlock()
+		return existing, nil
+	}
+	ts := c.ts
+	state := c.state
+	c.mu.Unlock()
+
+	if ts == nil || state != "connected" {
+		return "", errors.New("Tailscale internal belum terhubung")
+	}
+
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		return "", err
+	}
+	localAddr := fmt.Sprintf("127.0.0.1:%d", ln.Addr().(*net.TCPAddr).Port)
+
+	c.mu.Lock()
+	c.tcpForwards[targetHostPort] = localAddr
+	c.mu.Unlock()
+
+	c.emitLog("ForwardTCP " + localAddr + " -> " + targetHostPort)
+	go func() {
+		for {
+			clientConn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go c.relayTCP(context.Background(), ts, clientConn, targetHostPort)
+		}
+	}()
+	return localAddr, nil
+}
+
 // Start boots the embedded Tailscale node and establishes a local loopback proxy
 // forwarding to targetURL. It returns immediately and reports progress via EventListener.
 func (c *Client) Start(authKey, hostname, controlURL, stateDir, targetURL string) error {
 	targetURL = strings.TrimSpace(targetURL)
 	if targetURL == "" {
-		return errors.New("Host/port atau URL target wajib diisi")
+		return c.StartNode(authKey, hostname, controlURL, stateDir)
 	}
 	if !strings.HasPrefix(targetURL, "http://") &&
 		!strings.HasPrefix(targetURL, "https://") &&
@@ -313,6 +418,11 @@ func (c *Client) Start(authKey, hostname, controlURL, stateDir, targetURL string
 		return fmt.Errorf("gagal membuat direktori state: %w", err)
 	}
 
+	_ = os.Setenv("HOME", stateDir)
+	_ = os.Setenv("XDG_CACHE_HOME", stateDir)
+	_ = os.Setenv("XDG_CONFIG_HOME", stateDir)
+	_ = os.Setenv("TMPDIR", stateDir)
+
 	ctx, cancel := context.WithCancel(context.Background())
 
 	ts := &tsnet.Server{
@@ -332,6 +442,7 @@ func (c *Client) Start(authKey, hostname, controlURL, stateDir, targetURL string
 	c.localURL = ""
 	c.authURL = ""
 	c.tailscaleIP = ""
+	c.tcpForwards = make(map[string]string)
 	c.running = true
 	c.mu.Unlock()
 
@@ -403,13 +514,17 @@ func (c *Client) run(ctx context.Context, ts *tsnet.Server, parsedTarget *url.UR
 		tsIP = status.TailscaleIPs[0].String()
 	}
 
-	localEntryURL, err := c.startProxy(ctx, ts, parsedTarget)
-	if err != nil {
-		c.emitStatus("error", "Gagal membuka proxy lokal: "+err.Error())
-		return
+	var localEntryURL string
+	if parsedTarget != nil {
+		localEntryURL, err = c.startProxy(ctx, ts, parsedTarget)
+		if err != nil {
+			c.emitStatus("error", "Gagal membuka proxy lokal: "+err.Error())
+			return
+		}
+		c.emitLog("Tunnel aktif! Tailscale IP: " + tsIP + " -> " + localEntryURL)
+	} else {
+		c.emitLog("Node Tailscale aktif! Tailscale IP: " + tsIP)
 	}
-
-	c.emitLog("Tunnel aktif! Tailscale IP: " + tsIP + " -> " + localEntryURL)
 	c.emitReady(localEntryURL, tsIP)
 }
 
@@ -549,6 +664,7 @@ func (c *Client) Stop() {
 	c.localURL = ""
 	c.authURL = ""
 	c.tailscaleIP = ""
+	c.tcpForwards = make(map[string]string)
 	c.state = "stopped"
 	l := c.listener
 	c.mu.Unlock()
