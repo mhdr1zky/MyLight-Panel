@@ -1689,14 +1689,17 @@ router.get('/:id/plugins/tunnel-helper/status', async (req, res) => {
 
     let tailscaleDnsName: string | null = null;
     let tailscaleBackendState: string | null = null;
+    let tailscaleAuthUrl: string | null = null;
     const tsSelfRaw = extractSection(out.stdout, 'TS_SELF');
     if (tsSelfRaw) {
       try {
         const tsJson = JSON.parse(tsSelfRaw) as {
           BackendState?: string;
+          AuthURL?: string;
           Self?: { DNSName?: string };
         };
         tailscaleBackendState = tsJson.BackendState || null;
+        tailscaleAuthUrl = tsJson.AuthURL || null;
         const rawDns = tsJson.Self?.DNSName || '';
         tailscaleDnsName = rawDns.replace(/\.+$/, '') || null;
       } catch {
@@ -1724,6 +1727,7 @@ router.get('/:id/plugins/tunnel-helper/status', async (req, res) => {
       tailscaleIp: (info.tailscaleIp || '').trim() || null,
       tailscaleDnsName,
       tailscaleBackendState,
+      tailscaleAuthUrl,
       tailscaleServeStatus: extractSection(out.stdout, 'SERVE') || '',
       tailscaleFunnelStatus: extractSection(out.stdout, 'FUNNEL') || '',
       routes,
@@ -1735,6 +1739,64 @@ router.get('/:id/plugins/tunnel-helper/status', async (req, res) => {
   } catch (err) {
     res.status(502).json({
       error: err instanceof Error ? err.message : 'Gagal membaca status Tunnel',
+    });
+  }
+});
+
+// 5g-login) Tunnel & HTTPS Helper: start Tailscale web login (tailscale up) and return AuthURL
+router.post('/:id/plugins/tunnel-helper/tailscale/login', async (req, res) => {
+  const deviceId = req.params.id;
+  try {
+    const cmd = [
+      'if ! command -v tailscale >/dev/null 2>&1; then echo "ERROR:NO_TAILSCALE"; exit 1; fi',
+      'systemctl start tailscaled 2>/dev/null || true',
+      'rm -f /tmp/mylight-ts-login.log',
+      'nohup setsid tailscale up > /tmp/mylight-ts-login.log 2>&1 < /dev/null &',
+      'for i in 1 2 3 4 5 6 7 8; do',
+      '  if grep -q "https://login.tailscale.com/" /tmp/mylight-ts-login.log 2>/dev/null; then break; fi',
+      '  ST=$(timeout 3 tailscale status --json 2>/dev/null | grep -o \'"AuthURL": *"[^"]*"\' | head -n 1 || true)',
+      '  if [ -n "$ST" ] && ! echo "$ST" | grep -q \'""\'; then break; fi',
+      '  sleep 0.7',
+      'done',
+      'echo "===LOG==="',
+      'cat /tmp/mylight-ts-login.log 2>/dev/null || true',
+      'echo "===JSON==="',
+      'timeout 4 tailscale status --json 2>/dev/null || true',
+    ].join('\n');
+    const out = await sshPool.exec(deviceId, cmd, 25000);
+    if (out.stdout.includes('ERROR:NO_TAILSCALE')) {
+      res.status(400).json({ error: 'Tailscale belum terpasang di server ini.' });
+      return;
+    }
+    const logText = extractSection(out.stdout, 'LOG');
+    let authUrl = logText.match(/https:\/\/login\.tailscale\.com\/[^\s"'<>]+/i)?.[0] || null;
+    let backendState: string | null = null;
+    const jsonRaw = extractSection(out.stdout, 'JSON');
+    if (jsonRaw) {
+      try {
+        const tsJson = JSON.parse(jsonRaw) as { BackendState?: string; AuthURL?: string };
+        backendState = tsJson.BackendState || null;
+        if (!authUrl && tsJson.AuthURL) authUrl = tsJson.AuthURL;
+      } catch {
+        // ignore
+      }
+    }
+    res.json({ ok: true, backendState, authUrl, output: logText.trim() });
+  } catch (err) {
+    res.status(502).json({
+      error: err instanceof Error ? err.message : 'Gagal memulai login web Tailscale',
+    });
+  }
+});
+
+router.post('/:id/plugins/tunnel-helper/tailscale/logout', async (req, res) => {
+  const deviceId = req.params.id;
+  try {
+    const out = await sshPool.exec(deviceId, 'tailscale logout 2>&1 || true; rm -f /tmp/mylight-ts-login.log; echo "LOGGED_OUT"', 15000);
+    res.json({ ok: true, output: out.stdout.trim() || 'Logout Tailscale berhasil.' });
+  } catch (err) {
+    res.status(502).json({
+      error: err instanceof Error ? err.message : 'Gagal logout Tailscale',
     });
   }
 });
@@ -2402,7 +2464,7 @@ router.post('/:id/plugins/:pluginId/install', async (req, res) => {
       res.json({
         ok: true,
         plugin: stored,
-        output: logs.join('\n') || 'Plugin Tunnel & HTTPS Helper berhasil didaftarkan.',
+        output: logs.join('\n') || 'Plugin Tailscale Tunnel berhasil didaftarkan.',
       });
       return;
     }
@@ -2683,7 +2745,7 @@ router.post('/:id/plugins/:pluginId/enable', async (req, res) => {
       const svcs = Array.isArray(rawSvcs) && rawSvcs.length > 0 ? rawSvcs : ['tailscaled', 'cloudflared'];
       const sRes = await sshPool.exec(deviceId, buildServiceCommand('start', svcs), 30000);
       if (sRes.stdout.trim()) logs.push(sRes.stdout.trim());
-      logs.push('Tunnel & HTTPS Helper diaktifkan.');
+      logs.push('Tailscale Tunnel diaktifkan.');
     } else if (pluginId === 'cloudflare-tunnel') {
       const sRes = await sshPool.exec(deviceId, buildServiceCommand('start', ['cloudflared']), 30000);
       if (sRes.stdout.trim()) logs.push(sRes.stdout.trim());
@@ -2826,7 +2888,7 @@ router.post('/:id/plugins/:pluginId/disable', async (req, res) => {
       const svcs = Array.isArray(rawSvcs) && rawSvcs.length > 0 ? rawSvcs : ['tailscaled', 'cloudflared'];
       const sRes = await sshPool.exec(deviceId, buildServiceCommand('stop', svcs), 30000);
       if (sRes.stdout.trim()) logs.push(sRes.stdout.trim());
-      logs.push('Tunnel & HTTPS Helper dinonaktifkan.');
+      logs.push('Tailscale Tunnel dinonaktifkan.');
     } else if (pluginId === 'cloudflare-tunnel') {
       const sRes = await sshPool.exec(deviceId, buildServiceCommand('stop', ['cloudflared']), 30000);
       if (sRes.stdout.trim()) logs.push(sRes.stdout.trim());

@@ -239,6 +239,8 @@ export function PluginsPage({
   const [tunnelHttpsPort, setTunnelHttpsPort] = useState(443);
   const [tunnelMode, setTunnelMode] = useState<'funnel' | 'serve'>('funnel');
   const [tunnelBusy, setTunnelBusy] = useState(false);
+  const [tsLoginUrl, setTsLoginUrl] = useState<string | null>(null);
+  const [tsWaitingLogin, setTsWaitingLogin] = useState(false);
 
   // CasaOS User Manager modal state
   const [casaUsersOpen, setCasaUsersOpen] = useState(false);
@@ -829,12 +831,82 @@ export function PluginsPage({
     try {
       const st = await api.getTunnelStatus(deviceId);
       setTunnelStatus(st);
+      if (st.tailscaleAuthUrl) setTsLoginUrl(st.tailscaleAuthUrl);
+      if (st.tailscaleBackendState === 'Running') {
+        setTsWaitingLogin(false);
+        setTsLoginUrl(null);
+      }
     } catch (err) {
       onNotify('error', err instanceof Error ? err.message : 'Gagal membaca status Tunnel');
     } finally {
       setTunnelLoading(false);
     }
   }, [deviceId, onNotify]);
+
+  // Auto-poll Tailscale status while waiting for browser login
+  useEffect(() => {
+    if (!tunnelOpen || !tsWaitingLogin) return;
+    const timer = window.setInterval(async () => {
+      try {
+        const st = await api.getTunnelStatus(deviceId);
+        setTunnelStatus(st);
+        if (st.tailscaleAuthUrl) setTsLoginUrl(st.tailscaleAuthUrl);
+        if (st.tailscaleBackendState === 'Running') {
+          window.clearInterval(timer);
+          setTsWaitingLogin(false);
+          setTsLoginUrl(null);
+          onNotify('success', 'Login Tailscale berhasil!');
+          void loadPlugins();
+        }
+      } catch {
+        // ignore transient poll errors
+      }
+    }, 2500);
+    return () => window.clearInterval(timer);
+  }, [tunnelOpen, tsWaitingLogin, deviceId, onNotify, loadPlugins]);
+
+  const handleStartTailscaleLogin = async () => {
+    setTunnelBusy(true);
+    try {
+      const res = await api.startTailscaleLogin(deviceId);
+      if (res.backendState === 'Running') {
+        setTsWaitingLogin(false);
+        setTsLoginUrl(null);
+        onNotify('success', 'Tailscale sudah terhubung!');
+        await loadTunnelStatus();
+        return;
+      }
+      if (res.authUrl) {
+        setTsLoginUrl(res.authUrl);
+        setTsWaitingLogin(true);
+        onNotify('success', 'Link login Tailscale siap! Buka link di browser untuk masuk.');
+      } else {
+        setTsWaitingLogin(true);
+        onNotify('error', 'Link login belum muncul — coba tekan Refresh beberapa detik lagi.');
+      }
+    } catch (err) {
+      onNotify('error', err instanceof Error ? err.message : 'Gagal memulai login web Tailscale');
+    } finally {
+      setTunnelBusy(false);
+    }
+  };
+
+  const handleLogoutTailscale = async () => {
+    if (!window.confirm('Logout Tailscale dari server ini?')) return;
+    setTunnelBusy(true);
+    try {
+      await api.logoutTailscale(deviceId);
+      setTsLoginUrl(null);
+      setTsWaitingLogin(false);
+      onNotify('success', 'Tailscale berhasil logout.');
+      await loadTunnelStatus();
+      void loadPlugins();
+    } catch (err) {
+      onNotify('error', err instanceof Error ? err.message : 'Gagal logout Tailscale');
+    } finally {
+      setTunnelBusy(false);
+    }
+  };
 
   const openTunnelModal = () => {
     setTunnelOpen(true);
@@ -1358,7 +1430,7 @@ export function PluginsPage({
                           className="inline-flex items-center gap-1.5 rounded-lg border border-cyan-500/40 bg-cyan-500/10 px-3 py-1.5 text-xs font-semibold text-cyan-200 transition hover:bg-cyan-500/20 disabled:opacity-60"
                         >
                           <Network className="h-3.5 w-3.5" />
-                          Kelola Tunnel
+                          Kelola Tailscale
                         </button>
                       )}
                     {plugin.id === 'aapanel-legacy' && (
@@ -2123,7 +2195,7 @@ export function PluginsPage({
             <div className="flex items-center justify-between border-b border-slate-800 pb-3">
               <div className="flex items-center gap-2">
                 <Network className="h-4 w-4 text-cyan-400" />
-                <h3 className="text-sm font-bold text-slate-100">Tunnel &amp; HTTPS Helper</h3>
+                <h3 className="text-sm font-bold text-slate-100">Tailscale Tunnel</h3>
               </div>
               <div className="flex items-center gap-1.5">
                 <button
@@ -2165,15 +2237,82 @@ export function PluginsPage({
                   )}
                 </div>
 
-                {tunnelStatus.tailscaleInstalled && (
+                {tunnelStatus.tailscaleInstalled &&
+                tunnelStatus.tailscaleBackendState &&
+                tunnelStatus.tailscaleBackendState !== 'Running' ? (
+                  <div className="space-y-3 rounded-2xl border border-amber-500/30 bg-amber-500/10 p-4 text-xs">
+                    <div className="flex items-center justify-between gap-2">
+                      <h4 className="font-bold text-amber-200">Login Tailscale Diperlukan</h4>
+                      <span className="rounded-full border border-amber-500/40 bg-amber-500/20 px-2 py-0.5 text-[10px] font-semibold text-amber-200">
+                        {tunnelStatus.tailscaleBackendState}
+                      </span>
+                    </div>
+                    <p className="text-[11px] leading-relaxed text-amber-100/90">
+                      Tailscale di server ini belum login. Klik tombol di bawah untuk membuat tautan login web, lalu otorisasi di browser Anda.
+                    </p>
+                    {tsLoginUrl || tunnelStatus.tailscaleAuthUrl ? (
+                      <div className="space-y-2 rounded-xl border border-cyan-500/30 bg-slate-950/80 p-3">
+                        <a
+                          href={tsLoginUrl || tunnelStatus.tailscaleAuthUrl || '#'}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex w-full items-center justify-center gap-1.5 rounded-lg bg-cyan-600 px-3 py-2 text-xs font-semibold text-white hover:bg-cyan-500"
+                        >
+                          <ExternalLink className="h-3.5 w-3.5" />
+                          Buka Halaman Login Tailscale
+                        </a>
+                        <div className="flex items-center gap-1.5">
+                          <input
+                            readOnly
+                            value={tsLoginUrl || tunnelStatus.tailscaleAuthUrl || ''}
+                            className="flex-1 rounded border border-slate-700 bg-slate-900 px-2 py-1 font-mono text-[10px] text-slate-300"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const u = tsLoginUrl || tunnelStatus.tailscaleAuthUrl || '';
+                              void navigator.clipboard.writeText(u);
+                              onNotify('success', 'Link login Tailscale disalin');
+                            }}
+                            className="rounded border border-slate-700 bg-slate-900 px-2 py-1 text-[10px] text-slate-200 hover:bg-slate-800"
+                          >
+                            Salin
+                          </button>
+                        </div>
+                        {tsWaitingLogin && (
+                          <div className="flex items-center gap-1.5 text-[10px] text-cyan-300">
+                            <RefreshCw className="h-3 w-3 animate-spin" />
+                            Menunggu otorisasi di browser... (otomatis berubah setelah login)
+                          </div>
+                        )}
+                      </div>
+                    ) : null}
+                    <div className="flex flex-wrap gap-2">
+                      <button
+                        type="button"
+                        onClick={() => void handleStartTailscaleLogin()}
+                        disabled={tunnelBusy}
+                        className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-emerald-500 disabled:opacity-60"
+                      >
+                        <ExternalLink className="h-3.5 w-3.5" />
+                        {tsLoginUrl || tunnelStatus.tailscaleAuthUrl
+                          ? 'Buat Ulang Link Login'
+                          : 'Login Tailscale via Web'}
+                      </button>
+                    </div>
+                  </div>
+                ) : tunnelStatus.tailscaleInstalled ? (
                   <div className="space-y-3 rounded-xl border border-slate-800 bg-slate-950/70 p-3.5">
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <div className="font-semibold text-slate-200">Kelola Route Tailscale Serve / Funnel</div>
-                      {tunnelStatus.tailscaleBackendState && tunnelStatus.tailscaleBackendState !== 'Running' && (
-                        <span className="rounded-full border border-amber-500/40 bg-amber-500/10 px-2 py-0.5 text-[10px] font-semibold text-amber-300">
-                          Status: {tunnelStatus.tailscaleBackendState} (perlu login)
-                        </span>
-                      )}
+                      <button
+                        type="button"
+                        onClick={() => void handleLogoutTailscale()}
+                        disabled={tunnelBusy}
+                        className="rounded border border-rose-500/30 bg-rose-500/10 px-2 py-0.5 text-[10px] text-rose-300 hover:bg-rose-500/20 disabled:opacity-50"
+                      >
+                        Logout
+                      </button>
                     </div>
 
                     <div className="grid gap-2 sm:grid-cols-12">
@@ -2287,9 +2426,10 @@ export function PluginsPage({
                       </button>
                     </div>
                   </div>
-                )}
+                ) : null}
 
-                {tunnelStatus.tailscaleInstalled && (
+                {tunnelStatus.tailscaleInstalled &&
+                  (!tunnelStatus.tailscaleBackendState || tunnelStatus.tailscaleBackendState === 'Running') && (
                   <div className="space-y-2">
                     <div className="text-[11px] font-semibold text-slate-300">
                       Route Aktif ({tunnelStatus.routes?.length || 0})

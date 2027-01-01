@@ -72,13 +72,13 @@ export const PLUGIN_REGISTRY: PluginDefinition[] = [
   },
   {
     id: 'tunnel-helper',
-    name: 'Tunnel & HTTPS Helper',
-    shortName: 'Tunnel Helper',
-    version: '1.0.0',
+    name: 'Tailscale Tunnel',
+    shortName: 'Tailscale Tunnel',
+    version: '1.1.0',
     category: 'network',
     description:
-      'Deteksi dan kelola Tailscale / Cloudflared untuk akses HTTPS & expose service lokal (termasuk Web Stack & CasaOS) langsung dari dashboard.',
-    requirements: ['tailscale atau cloudflared'],
+      'Login web Tailscale, lalu kelola Tailscale Serve (privat) & Funnel (publik, termasuk subpath seperti /umpeg atau /chat) langsung dari dashboard.',
+    requirements: ['tailscale (tailscaled)'],
   },
   {
     id: 'cloudflare-tunnel',

@@ -726,6 +726,7 @@ export interface TunnelHelperStatus {
   tailscaleIp: string | null;
   tailscaleDnsName?: string | null;
   tailscaleBackendState?: string | null;
+  tailscaleAuthUrl?: string | null;
   tailscaleServeStatus: string;
   tailscaleFunnelStatus: string;
   routes?: TailscaleRouteItem[];

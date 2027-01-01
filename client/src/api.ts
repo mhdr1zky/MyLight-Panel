@@ -1045,6 +1045,16 @@ export const api = {
       `/api/devices/${encodeURIComponent(id)}/plugins/casaos/users/reset`,
       { method: 'POST', body: JSON.stringify({ confirmText }) }
     ),
+  startTailscaleLogin: (id: string) =>
+    request<{ ok: true; backendState: string | null; authUrl: string | null; output: string }>(
+      `/api/devices/${encodeURIComponent(id)}/plugins/tunnel-helper/tailscale/login`,
+      { method: 'POST' }
+    ),
+  logoutTailscale: (id: string) =>
+    request<{ ok: true; output: string }>(
+      `/api/devices/${encodeURIComponent(id)}/plugins/tunnel-helper/tailscale/logout`,
+      { method: 'POST' }
+    ),
   runTailscaleTunnel: (
     id: string,
     payload: {
