@@ -1,16 +1,22 @@
 package com.mylightpanel.app.ui
 
+import android.content.Intent
 import android.content.res.ColorStateList
+import android.graphics.Typeface
 import android.os.Bundle
+import android.view.Gravity
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
 import android.view.inputmethod.EditorInfo
 import android.widget.EditText
+import android.widget.TextView
 import android.widget.Toast
+import androidx.activity.OnBackPressedCallback
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
+import androidx.core.view.GravityCompat
 import androidx.lifecycle.lifecycleScope
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
@@ -18,12 +24,16 @@ import com.mylightpanel.app.R
 import com.mylightpanel.app.data.ProfileRepository
 import com.mylightpanel.app.data.ServerProfile
 import com.mylightpanel.app.databinding.ActivityServerDetailBinding
+import com.mylightpanel.app.databinding.ItemModuleCardBinding
 import com.mylightpanel.app.databinding.ItemServiceBinding
 import com.mylightpanel.app.databinding.ItemSftpBinding
+import com.mylightpanel.app.ssh.ModuleItem
+import com.mylightpanel.app.ssh.ModulePayload
 import com.mylightpanel.app.ssh.ServiceEntry
 import com.mylightpanel.app.ssh.SftpItem
 import com.mylightpanel.app.ssh.ShellHandle
 import com.mylightpanel.app.ssh.SshManager
+import com.mylightpanel.app.ssh.SshModules
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
@@ -36,7 +46,7 @@ class ServerDetailActivity : AppCompatActivity() {
     private var overrideHost: String? = null
     private var overridePort: Int? = null
 
-    private var currentTab = TAB_DASHBOARD
+    private var currentMenu = MENU_HOME
     private var currentPath = "/root"
     private var shellHandle: ShellHandle? = null
     private var shellJob: Job? = null
@@ -44,6 +54,28 @@ class ServerDetailActivity : AppCompatActivity() {
 
     private val servicesAdapter = ServiceAdapter()
     private val filesAdapter = SftpAdapter()
+    private val moduleAdapter = ModuleAdapter()
+
+    private data class MenuSpec(val id: String, val label: String)
+
+    private val menuItems = listOf(
+        MenuSpec(MENU_FLEET, "≡  Fleet (All STBs)"),
+        MenuSpec(MENU_HOME, "⌂  Home"),
+        MenuSpec(MENU_WEBSITES, "◎  Websites (Nginx)"),
+        MenuSpec(MENU_DEPLOY, "⎇  GitHub Deploy"),
+        MenuSpec(MENU_DATABASES, "▤  Databases (MariaDB)"),
+        MenuSpec(MENU_BACKUPS, "▣  Backups & Alerts"),
+        MenuSpec(MENU_NETWORK, "⇄  Network & Cleanup"),
+        MenuSpec(MENU_STORAGE, "◫  Storage & Disks"),
+        MenuSpec(MENU_HEALTH, "⚡  Health & Processes"),
+        MenuSpec(MENU_SERVICES, "●  Services"),
+        MenuSpec(MENU_TERMINAL, ">_  Terminal"),
+        MenuSpec(MENU_FILES, "❏  Files (SFTP)"),
+        MenuSpec(MENU_DOCKER, "⬡  Docker"),
+        MenuSpec(MENU_PLUGINS, "⊞  Plugins"),
+        MenuSpec(MENU_CRON, "◷  Cron & Security"),
+        MenuSpec(MENU_SETTINGS, "⚙  Diagnostik & Settings")
+    )
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -64,19 +96,20 @@ class ServerDetailActivity : AppCompatActivity() {
             intent.getIntExtra(EXTRA_OVERRIDE_PORT, 22)
         } else null
 
-        b.tvDetailTitle.text = profile.name
         b.tvDetailSubtitle.text = buildString {
             append("${profile.username}@${profile.host}:${profile.port}")
             if (overrideHost != null) append(" · via Tailscale")
         }
 
-        b.btnBack.setOnClickListener { finish() }
-        b.btnRefresh.setOnClickListener { refreshActiveTab() }
+        b.btnMenu.setOnClickListener {
+            b.drawerLayout.openDrawer(GravityCompat.START)
+        }
+        b.btnRefresh.setOnClickListener { refreshActiveMenu() }
 
-        b.tabDashboard.setOnClickListener { selectTab(TAB_DASHBOARD) }
-        b.tabServices.setOnClickListener { selectTab(TAB_SERVICES) }
-        b.tabFiles.setOnClickListener { selectTab(TAB_FILES) }
-        b.tabTerminal.setOnClickListener { selectTab(TAB_TERMINAL) }
+        b.tabDashboard.setOnClickListener { selectMenu(MENU_HOME) }
+        b.tabServices.setOnClickListener { selectMenu(MENU_SERVICES) }
+        b.tabFiles.setOnClickListener { selectMenu(MENU_FILES) }
+        b.tabTerminal.setOnClickListener { selectMenu(MENU_TERMINAL) }
 
         b.btnDropCache.setOnClickListener {
             runQuickAction("Drop Cache", "sync && echo 3 > /proc/sys/vm/drop_caches 2>/dev/null || sudo sh -c 'echo 3 > /proc/sys/vm/drop_caches'")
@@ -94,45 +127,257 @@ class ServerDetailActivity : AppCompatActivity() {
         b.rvFiles.layoutManager = LinearLayoutManager(this)
         b.rvFiles.adapter = filesAdapter
         b.btnDirUp.setOnClickListener { navigateUp() }
+        b.btnNewFolder.setOnClickListener { promptNewFolder() }
+
+        b.rvModuleItems.layoutManager = LinearLayoutManager(this)
+        b.rvModuleItems.adapter = moduleAdapter
 
         setupTerminalControls()
-        selectTab(TAB_DASHBOARD)
+        buildDrawerMenu()
+
+        onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
+            override fun handleOnBackPressed() {
+                when {
+                    b.drawerLayout.isDrawerOpen(GravityCompat.START) ->
+                        b.drawerLayout.closeDrawer(GravityCompat.START)
+                    currentMenu != MENU_HOME -> selectMenu(MENU_HOME)
+                    else -> finish()
+                }
+            }
+        })
+
+        selectMenu(MENU_HOME)
     }
 
-    private fun selectTab(tab: Int) {
-        currentTab = tab
-        val activeColor = ContextCompat.getColor(this, R.color.cyan_400)
-        val mutedColor = ContextCompat.getColor(this, R.color.text_muted)
-
-        b.tabDashboard.setTextColor(if (tab == TAB_DASHBOARD) activeColor else mutedColor)
-        b.tabServices.setTextColor(if (tab == TAB_SERVICES) activeColor else mutedColor)
-        b.tabFiles.setTextColor(if (tab == TAB_FILES) activeColor else mutedColor)
-        b.tabTerminal.setTextColor(if (tab == TAB_TERMINAL) activeColor else mutedColor)
-
-        b.paneDashboard.visibility = if (tab == TAB_DASHBOARD) View.VISIBLE else View.GONE
-        b.rvServices.visibility = if (tab == TAB_SERVICES) View.VISIBLE else View.GONE
-        b.paneFiles.visibility = if (tab == TAB_FILES) View.VISIBLE else View.GONE
-        b.paneTerminal.visibility = if (tab == TAB_TERMINAL) View.VISIBLE else View.GONE
-
-        when (tab) {
-            TAB_DASHBOARD -> loadMetrics()
-            TAB_SERVICES -> loadServices()
-            TAB_FILES -> loadDirectory(currentPath)
-            TAB_TERMINAL -> ensureShellStarted()
+    private fun buildDrawerMenu() {
+        val container = b.drawerMenuContainer
+        container.removeAllViews()
+        val padH = (14 * resources.displayMetrics.density).toInt()
+        val padV = (11 * resources.displayMetrics.density).toInt()
+        menuItems.forEach { spec ->
+            val tv = TextView(this).apply {
+                text = spec.label
+                textSize = 14f
+                setPadding(padH, padV, padH, padV)
+                val isActive = spec.id == currentMenu
+                setTextColor(
+                    ContextCompat.getColor(
+                        context,
+                        if (isActive) R.color.cyan_400 else R.color.text_secondary
+                    )
+                )
+                setBackgroundResource(if (isActive) R.drawable.bg_badge_cyan else 0)
+                setOnClickListener {
+                    b.drawerLayout.closeDrawer(GravityCompat.START)
+                    selectMenu(spec.id)
+                }
+            }
+            container.addView(tv)
         }
     }
 
-    private fun refreshActiveTab() {
-        when (currentTab) {
-            TAB_DASHBOARD -> loadMetrics()
-            TAB_SERVICES -> loadServices()
-            TAB_FILES -> loadDirectory(currentPath)
-            TAB_TERMINAL -> restartShell()
+    private fun selectMenu(menu: String) {
+        when (menu) {
+            MENU_FLEET -> {
+                finish()
+                return
+            }
+            MENU_SETTINGS -> {
+                startActivity(Intent(this, SettingsActivity::class.java))
+                return
+            }
+        }
+
+        currentMenu = menu
+        buildDrawerMenu()
+
+        val label = menuItems.firstOrNull { it.id == menu }?.label
+            ?.substringAfter("  ")
+            ?: menu
+        b.tvDetailTitle.text = "$label · ${profile.name}"
+
+        val activeColor = ContextCompat.getColor(this, R.color.cyan_400)
+        val mutedColor = ContextCompat.getColor(this, R.color.text_muted)
+        b.tabDashboard.setTextColor(if (menu == MENU_HOME) activeColor else mutedColor)
+        b.tabServices.setTextColor(if (menu == MENU_SERVICES) activeColor else mutedColor)
+        b.tabFiles.setTextColor(if (menu == MENU_FILES) activeColor else mutedColor)
+        b.tabTerminal.setTextColor(if (menu == MENU_TERMINAL) activeColor else mutedColor)
+
+        b.paneDashboard.visibility = if (menu == MENU_HOME) View.VISIBLE else View.GONE
+        b.rvServices.visibility = if (menu == MENU_SERVICES) View.VISIBLE else View.GONE
+        b.paneFiles.visibility = if (menu == MENU_FILES) View.VISIBLE else View.GONE
+        b.paneTerminal.visibility = if (menu == MENU_TERMINAL) View.VISIBLE else View.GONE
+        val isModule = menu !in setOf(MENU_HOME, MENU_SERVICES, MENU_FILES, MENU_TERMINAL)
+        b.paneModule.visibility = if (isModule) View.VISIBLE else View.GONE
+
+        configureModuleExtraButton(menu)
+        refreshActiveMenu()
+    }
+
+    private fun configureModuleExtraButton(menu: String) {
+        val btn = b.btnModuleExtra
+        when (menu) {
+            MENU_WEBSITES -> {
+                btn.visibility = View.VISIBLE
+                btn.text = "nginx -t"
+                btn.setOnClickListener { runAndShowOutput("Nginx Test & Reload", "nginx -t 2>&1 && systemctl reload nginx 2>&1") }
+            }
+            MENU_DATABASES -> {
+                btn.visibility = View.VISIBLE
+                btn.text = "+ DB"
+                btn.setOnClickListener { promptCreateDatabase() }
+            }
+            MENU_CRON -> {
+                btn.visibility = View.VISIBLE
+                btn.text = "+ UFW"
+                btn.setOnClickListener { promptAddUfwRule() }
+            }
+            else -> {
+                btn.visibility = View.GONE
+            }
+        }
+    }
+
+    private fun refreshActiveMenu() {
+        when (currentMenu) {
+            MENU_HOME -> loadMetrics()
+            MENU_SERVICES -> loadServices()
+            MENU_FILES -> loadDirectory(currentPath)
+            MENU_TERMINAL -> ensureShellStarted()
+            MENU_WEBSITES -> loadModule { SshModules.loadWebsites(profile, overrideHost, overridePort) }
+            MENU_DEPLOY -> loadModule { SshModules.loadGitDeploys(profile, overrideHost, overridePort) }
+            MENU_DATABASES -> loadModule { SshModules.loadDatabases(profile, overrideHost, overridePort) }
+            MENU_BACKUPS -> loadModule { SshModules.loadBackups(profile, overrideHost, overridePort) }
+            MENU_NETWORK -> loadModule { SshModules.loadNetwork(profile, overrideHost, overridePort) }
+            MENU_STORAGE -> loadModule { SshModules.loadStorage(profile, overrideHost, overridePort) }
+            MENU_HEALTH -> loadModule { SshModules.loadProcesses(profile, overrideHost, overridePort) }
+            MENU_DOCKER -> loadModule { SshModules.loadDocker(profile, overrideHost, overridePort) }
+            MENU_PLUGINS -> loadModule { SshModules.loadPlugins(profile, overrideHost, overridePort) }
+            MENU_CRON -> loadModule { SshModules.loadCronSecurity(profile, overrideHost, overridePort) }
         }
     }
 
     private fun setLoading(loading: Boolean) {
         b.progressLoading.visibility = if (loading) View.VISIBLE else View.GONE
+    }
+
+    private fun loadModule(loader: suspend () -> ModulePayload) {
+        setLoading(true)
+        b.tvModuleSummary.text = "Memuat data dari server..."
+        lifecycleScope.launch {
+            try {
+                val payload = loader()
+                b.tvModuleSummary.text = payload.summary
+                moduleAdapter.submit(payload.items)
+            } catch (e: Exception) {
+                b.tvModuleSummary.text = "Error: ${e.message}"
+                moduleAdapter.submit(emptyList())
+            } finally {
+                setLoading(false)
+            }
+        }
+    }
+
+    private fun runAndShowOutput(title: String, cmd: String, refreshAfter: Boolean = false) {
+        setLoading(true)
+        lifecycleScope.launch {
+            try {
+                val res = SshManager.exec(profile, cmd, overrideHost, overridePort)
+                val out = buildString {
+                    if (res.stdout.isNotEmpty()) appendLine(res.stdout)
+                    if (res.stderr.isNotEmpty()) appendLine(res.stderr)
+                    if (isEmpty()) appendLine("(Selesai · exit code ${res.exitCode})")
+                }
+                showOutputDialog(title, out)
+                if (refreshAfter) refreshActiveMenu()
+            } catch (e: Exception) {
+                Toast.makeText(this@ServerDetailActivity, "Gagal: ${e.message}", Toast.LENGTH_SHORT).show()
+            } finally {
+                setLoading(false)
+            }
+        }
+    }
+
+    private fun showOutputDialog(title: String, content: String) {
+        val tv = TextView(this).apply {
+            text = content
+            typeface = Typeface.MONOSPACE
+            textSize = 11f
+            setTextIsSelectable(true)
+            setPadding(32, 24, 32, 24)
+            setTextColor(ContextCompat.getColor(context, R.color.text_primary))
+        }
+        AlertDialog.Builder(this)
+            .setTitle(title)
+            .setView(tv)
+            .setPositiveButton("Tutup", null)
+            .show()
+    }
+
+    private fun promptCreateDatabase() {
+        val et = EditText(this).apply {
+            hint = "Nama database baru (a-z, 0-9, _)"
+            setTextColor(ContextCompat.getColor(context, R.color.text_primary))
+            setHintTextColor(ContextCompat.getColor(context, R.color.text_muted))
+            setPadding(32, 24, 32, 24)
+        }
+        AlertDialog.Builder(this)
+            .setTitle("Buat Database Baru")
+            .setView(et)
+            .setPositiveButton("Buat") { _, _ ->
+                val name = et.text.toString().trim().replace(Regex("[^a-zA-Z0-9_]"), "")
+                if (name.isEmpty()) return@setPositiveButton
+                val cmd = "(mariadb -e \"CREATE DATABASE IF NOT EXISTS \\`$name\\`;\" || mysql -e \"CREATE DATABASE IF NOT EXISTS \\`$name\\`;\") 2>&1"
+                runAndShowOutput("Buat Database $name", cmd, refreshAfter = true)
+            }
+            .setNegativeButton("Batal", null)
+            .show()
+    }
+
+    private fun promptAddUfwRule() {
+        val et = EditText(this).apply {
+            hint = "Contoh: 80/tcp atau 443/tcp"
+            setTextColor(ContextCompat.getColor(context, R.color.text_primary))
+            setHintTextColor(ContextCompat.getColor(context, R.color.text_muted))
+            setPadding(32, 24, 32, 24)
+        }
+        AlertDialog.Builder(this)
+            .setTitle("Izinkan Port UFW")
+            .setView(et)
+            .setPositiveButton("Allow") { _, _ ->
+                val rule = et.text.toString().trim().replace(Regex("[^0-9a-zA-Z/:.-]"), "")
+                if (rule.isEmpty()) return@setPositiveButton
+                runAndShowOutput("UFW Allow $rule", "ufw allow $rule 2>&1", refreshAfter = true)
+            }
+            .setNegativeButton("Batal", null)
+            .show()
+    }
+
+    private fun promptNewFolder() {
+        val et = EditText(this).apply {
+            hint = "Nama folder baru"
+            setTextColor(ContextCompat.getColor(context, R.color.text_primary))
+            setHintTextColor(ContextCompat.getColor(context, R.color.text_muted))
+            setPadding(32, 24, 32, 24)
+        }
+        AlertDialog.Builder(this)
+            .setTitle("Buat Folder")
+            .setView(et)
+            .setPositiveButton("Buat") { _, _ ->
+                val name = et.text.toString().trim()
+                if (name.isEmpty()) return@setPositiveButton
+                val target = if (currentPath.endsWith("/")) "$currentPath$name" else "$currentPath/$name"
+                lifecycleScope.launch {
+                    try {
+                        SshManager.mkdir(profile, target, overrideHost, overridePort)
+                        loadDirectory(currentPath)
+                    } catch (e: Exception) {
+                        Toast.makeText(this@ServerDetailActivity, "Gagal: ${e.message}", Toast.LENGTH_SHORT).show()
+                    }
+                }
+            }
+            .setNegativeButton("Batal", null)
+            .show()
     }
 
     private fun loadMetrics() {
@@ -229,27 +474,25 @@ class ServerDetailActivity : AppCompatActivity() {
         loadDirectory(parent)
     }
 
-    private fun openFileEditor(item: SftpItem) {
+    private fun openFileEditor(fullPath: String, title: String) {
         setLoading(true)
         lifecycleScope.launch {
             try {
-                val content = SshManager.readTextFile(profile, item.fullPath, overrideHost = overrideHost, overridePort = overridePort)
+                val content = SshManager.readTextFile(profile, fullPath, overrideHost = overrideHost, overridePort = overridePort)
                 val editor = EditText(this@ServerDetailActivity).apply {
                     setText(content)
-                    typeface = android.graphics.Typeface.MONOSPACE
+                    typeface = Typeface.MONOSPACE
                     textSize = 12f
                     setPadding(28, 24, 28, 24)
                     setTextColor(ContextCompat.getColor(context, R.color.text_primary))
                     setBackgroundColor(ContextCompat.getColor(context, R.color.bg_primary))
                     minLines = 10
-                    gravity = android.view.Gravity.TOP or android.view.Gravity.START
+                    gravity = Gravity.TOP or Gravity.START
                 }
                 AlertDialog.Builder(this@ServerDetailActivity)
-                    .setTitle(item.name)
+                    .setTitle(title)
                     .setView(editor)
-                    .setPositiveButton("Simpan") { _, _ ->
-                        saveFile(item.fullPath, editor.text.toString())
-                    }
+                    .setPositiveButton("Simpan") { _, _ -> saveFile(fullPath, editor.text.toString()) }
                     .setNegativeButton("Tutup", null)
                     .show()
             } catch (e: Exception) {
@@ -331,14 +574,10 @@ class ServerDetailActivity : AppCompatActivity() {
                     val n = handle.input.read(buf)
                     if (n <= 0) break
                     val text = stripAnsi(String(buf, 0, n, StandardCharsets.UTF_8))
-                    withContext(Dispatchers.Main) {
-                        appendTerminal(text)
-                    }
+                    withContext(Dispatchers.Main) { appendTerminal(text) }
                 }
             } catch (e: Exception) {
-                withContext(Dispatchers.Main) {
-                    appendTerminal("\n[Error] ${e.message}\n")
-                }
+                withContext(Dispatchers.Main) { appendTerminal("\n[Error] ${e.message}\n") }
             }
         }
     }
@@ -349,9 +588,7 @@ class ServerDetailActivity : AppCompatActivity() {
         sendRawCommand(cmd)
     }
 
-    private fun sendRawCommand(cmd: String) {
-        sendRawBytes("$cmd\n".toByteArray(StandardCharsets.UTF_8))
-    }
+    private fun sendRawCommand(cmd: String) = sendRawBytes("$cmd\n".toByteArray(StandardCharsets.UTF_8))
 
     private fun sendRawBytes(bytes: ByteArray) {
         val handle = shellHandle ?: return
@@ -360,18 +597,14 @@ class ServerDetailActivity : AppCompatActivity() {
                 handle.output.write(bytes)
                 handle.output.flush()
             } catch (e: Exception) {
-                withContext(Dispatchers.Main) {
-                    appendTerminal("\n[Send error] ${e.message}\n")
-                }
+                withContext(Dispatchers.Main) { appendTerminal("\n[Send error] ${e.message}\n") }
             }
         }
     }
 
     private fun appendTerminal(chunk: String) {
         termBuffer.append(chunk)
-        if (termBuffer.length > 24_000) {
-            termBuffer.delete(0, termBuffer.length - 18_000)
-        }
+        if (termBuffer.length > 24_000) termBuffer.delete(0, termBuffer.length - 18_000)
         b.tvTerminalOutput.text = termBuffer.toString()
         b.svTerminal.post { b.svTerminal.fullScroll(View.FOCUS_DOWN) }
     }
@@ -389,6 +622,90 @@ class ServerDetailActivity : AppCompatActivity() {
     override fun onDestroy() {
         closeShell()
         super.onDestroy()
+    }
+
+    private fun executeModuleAction(item: ModuleItem, label: String, cmd: String) {
+        when {
+            cmd.startsWith("__VIEW_FILE__:") -> {
+                val path = cmd.removePrefix("__VIEW_FILE__:")
+                openFileEditor(path, item.title)
+            }
+            cmd.startsWith("__VIEW_CMD__:") -> {
+                val realCmd = cmd.removePrefix("__VIEW_CMD__:")
+                runAndShowOutput("${item.title} · $label", realCmd, refreshAfter = false)
+            }
+            item.confirmAction2 -> {
+                AlertDialog.Builder(this)
+                    .setTitle("$label ${item.title}?")
+                    .setMessage(item.subtitle)
+                    .setPositiveButton("Ya") { _, _ ->
+                        runAndShowOutput("${item.title} · $label", cmd, refreshAfter = true)
+                    }
+                    .setNegativeButton("Batal", null)
+                    .show()
+            }
+            else -> {
+                runAndShowOutput("${item.title} · $label", cmd, refreshAfter = true)
+            }
+        }
+    }
+
+    private inner class ModuleAdapter : RecyclerView.Adapter<ModuleAdapter.VH>() {
+        private var list: List<ModuleItem> = emptyList()
+        fun submit(items: List<ModuleItem>) {
+            list = items
+            notifyDataSetChanged()
+        }
+
+        override fun onCreateViewHolder(parent: ViewGroup, viewType: Int) =
+            VH(ItemModuleCardBinding.inflate(LayoutInflater.from(parent.context), parent, false))
+
+        override fun onBindViewHolder(holder: VH, position: Int) = holder.bind(list[position])
+        override fun getItemCount() = list.size
+
+        inner class VH(private val m: ItemModuleCardBinding) : RecyclerView.ViewHolder(m.root) {
+            fun bind(item: ModuleItem) {
+                val ctx = m.root.context
+                val dotColor = when (item.status) {
+                    "active" -> R.color.green_400
+                    "warn" -> R.color.amber_400
+                    "inactive" -> R.color.text_muted
+                    else -> R.color.cyan_400
+                }
+                m.viewModDot.backgroundTintList =
+                    ColorStateList.valueOf(ContextCompat.getColor(ctx, dotColor))
+                m.tvModTitle.text = item.title
+                m.tvModSubtitle.text = item.subtitle
+                if (item.badge.isNotEmpty()) {
+                    m.tvModBadge.visibility = View.VISIBLE
+                    m.tvModBadge.text = item.badge
+                } else {
+                    m.tvModBadge.visibility = View.GONE
+                }
+
+                val has1 = item.action1Label.isNotEmpty() && item.action1Cmd.isNotEmpty()
+                val has2 = item.action2Label.isNotEmpty() && item.action2Cmd.isNotEmpty()
+                m.layoutModActions.visibility = if (has1 || has2) View.VISIBLE else View.GONE
+
+                m.btnModAction1.visibility = if (has1) View.VISIBLE else View.GONE
+                m.btnModAction1.text = item.action1Label
+                m.btnModAction1.setOnClickListener {
+                    executeModuleAction(item, item.action1Label, item.action1Cmd)
+                }
+
+                m.btnModAction2.visibility = if (has2) View.VISIBLE else View.GONE
+                m.btnModAction2.text = item.action2Label
+                m.btnModAction2.setOnClickListener {
+                    executeModuleAction(item, item.action2Label, item.action2Cmd)
+                }
+
+                if (item.detailText.isNotEmpty()) {
+                    m.root.setOnClickListener { showOutputDialog(item.title, item.detailText) }
+                } else {
+                    m.root.setOnClickListener(null)
+                }
+            }
+        }
     }
 
     private inner class ServiceAdapter : RecyclerView.Adapter<ServiceAdapter.VH>() {
@@ -417,8 +734,7 @@ class ServerDetailActivity : AppCompatActivity() {
                 itemB.tvSvcDesc.text = "${s.activeState} (${s.subState})"
                 itemB.btnSvcToggle.text = if (s.isActive) "Stop" else "Start"
                 itemB.btnSvcToggle.setOnClickListener {
-                    val act = if (s.isActive) "stop" else "start"
-                    execService(s.name, act)
+                    execService(s.name, if (s.isActive) "stop" else "start")
                 }
                 itemB.btnSvcRestart.setOnClickListener { execService(s.name, "restart") }
             }
@@ -459,7 +775,7 @@ class ServerDetailActivity : AppCompatActivity() {
                 itemB.tvFileName.text = f.name
                 itemB.tvFileMeta.text = if (f.isDir) f.permissions else "${f.permissions} · ${formatSize(f.sizeBytes)}"
                 itemB.root.setOnClickListener {
-                    if (f.isDir) loadDirectory(f.fullPath) else openFileEditor(f)
+                    if (f.isDir) loadDirectory(f.fullPath) else openFileEditor(f.fullPath, f.name)
                 }
                 itemB.tvFileDelete.setOnClickListener { confirmDeleteFile(f) }
             }
@@ -473,10 +789,22 @@ class ServerDetailActivity : AppCompatActivity() {
     }
 
     companion object {
-        private const val TAB_DASHBOARD = 0
-        private const val TAB_SERVICES = 1
-        private const val TAB_FILES = 2
-        private const val TAB_TERMINAL = 3
+        private const val MENU_FLEET = "fleet"
+        private const val MENU_HOME = "home"
+        private const val MENU_WEBSITES = "websites"
+        private const val MENU_DEPLOY = "deploy"
+        private const val MENU_DATABASES = "databases"
+        private const val MENU_BACKUPS = "backups"
+        private const val MENU_NETWORK = "network"
+        private const val MENU_STORAGE = "storage"
+        private const val MENU_HEALTH = "health"
+        private const val MENU_SERVICES = "services"
+        private const val MENU_TERMINAL = "terminal"
+        private const val MENU_FILES = "files"
+        private const val MENU_DOCKER = "docker"
+        private const val MENU_PLUGINS = "plugins"
+        private const val MENU_CRON = "cron"
+        private const val MENU_SETTINGS = "settings"
 
         const val EXTRA_PROFILE_ID = "extra_profile_id"
         const val EXTRA_OVERRIDE_HOST = "extra_override_host"

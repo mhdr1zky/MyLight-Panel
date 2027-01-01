@@ -426,6 +426,45 @@ object SshManager {
         }
     }
 
+    suspend fun mkdir(
+        profile: ServerProfile,
+        path: String,
+        overrideHost: String? = null,
+        overridePort: Int? = null
+    ) = withContext(Dispatchers.IO) {
+        var session: Session? = null
+        var sftp: ChannelSftp? = null
+        try {
+            session = openSession(profile, overrideHost, overridePort)
+            sftp = session.openChannel("sftp") as ChannelSftp
+            sftp.connect(CMD_TIMEOUT_MS)
+            sftp.mkdir(path)
+        } finally {
+            try { sftp?.disconnect() } catch (_: Exception) {}
+            try { session?.disconnect() } catch (_: Exception) {}
+        }
+    }
+
+    suspend fun renameEntry(
+        profile: ServerProfile,
+        oldPath: String,
+        newPath: String,
+        overrideHost: String? = null,
+        overridePort: Int? = null
+    ) = withContext(Dispatchers.IO) {
+        var session: Session? = null
+        var sftp: ChannelSftp? = null
+        try {
+            session = openSession(profile, overrideHost, overridePort)
+            sftp = session.openChannel("sftp") as ChannelSftp
+            sftp.connect(CMD_TIMEOUT_MS)
+            sftp.rename(oldPath, newPath)
+        } finally {
+            try { sftp?.disconnect() } catch (_: Exception) {}
+            try { session?.disconnect() } catch (_: Exception) {}
+        }
+    }
+
     suspend fun openShell(
         profile: ServerProfile,
         overrideHost: String? = null,
