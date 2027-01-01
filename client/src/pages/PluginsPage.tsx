@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useState } from 'react';
 import {
   AlertTriangle,
   Bluetooth,
@@ -21,7 +21,10 @@ import {
   X,
 } from 'lucide-react';
 import { api, formatBytes } from '../api';
-import { AaPanelPluginModal } from '../components/AaPanelPluginModal';
+
+const AaPanelPluginModal = lazy(() =>
+  import('../components/AaPanelPluginModal').then((m) => ({ default: m.AaPanelPluginModal }))
+);
 import type {
   AaPanelLiveProbe,
   BluetoothLiveProbe,
@@ -2097,8 +2100,8 @@ export function PluginsPage({
 
       {/* Install Modal */}
       {installTarget && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm">
-          <div className="w-full max-w-lg rounded-2xl border border-slate-700 bg-[#0f172a] p-5 shadow-2xl">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-3 sm:p-4">
+          <div className="max-h-[90dvh] w-full max-w-lg overflow-y-auto rounded-2xl border border-slate-700 bg-[#0f172a] p-4 shadow-xl sm:p-5">
             <div className="flex items-center justify-between border-b border-slate-800 pb-3">
               <h3 className="text-sm font-bold text-slate-100">
                 Install Plugin: {installTarget.name}
@@ -2283,8 +2286,8 @@ export function PluginsPage({
 
       {/* Disable Modal */}
       {disableTarget && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm">
-          <div className="w-full max-w-md rounded-2xl border border-slate-700 bg-[#0f172a] p-5 shadow-2xl">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-3 sm:p-4">
+          <div className="max-h-[90dvh] w-full max-w-md overflow-y-auto rounded-2xl border border-slate-700 bg-[#0f172a] p-4 shadow-xl sm:p-5">
             <h3 className="text-sm font-bold text-slate-100">
               Nonaktifkan {disableTarget.name}?
             </h3>
@@ -2327,8 +2330,8 @@ export function PluginsPage({
 
       {/* Config Modal (CasaOS / Docker) */}
       {configTarget && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm">
-          <div className="w-full max-w-md rounded-2xl border border-slate-700 bg-[#0f172a] p-5 shadow-2xl">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-3 sm:p-4">
+          <div className="max-h-[90dvh] w-full max-w-md overflow-y-auto rounded-2xl border border-slate-700 bg-[#0f172a] p-4 shadow-xl sm:p-5">
             <div className="flex items-center justify-between border-b border-slate-800 pb-3">
               <h3 className="text-sm font-bold text-slate-100">
                 Pengaturan {configTarget.shortName}
@@ -2599,18 +2602,20 @@ export function PluginsPage({
 
       {/* aaPanel Legacy Manager Modal */}
       {aapanelOpen && (
-        <AaPanelPluginModal
-          deviceId={deviceId}
-          onClose={() => setAapanelOpen(false)}
-          onNotify={onNotify}
-          onChanged={() => void loadPlugins()}
-        />
+        <Suspense fallback={null}>
+          <AaPanelPluginModal
+            deviceId={deviceId}
+            onClose={() => setAapanelOpen(false)}
+            onNotify={onNotify}
+            onChanged={() => void loadPlugins()}
+          />
+        </Suspense>
       )}
 
       {/* Delete Modal */}
       {deleteTarget && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm">
-          <div className="w-full max-w-md rounded-2xl border border-rose-500/40 bg-[#0f172a] p-5 shadow-2xl">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-3 sm:p-4">
+          <div className="max-h-[90dvh] w-full max-w-md overflow-y-auto rounded-2xl border border-rose-500/40 bg-[#0f172a] p-4 shadow-xl sm:p-5">
             <h3 className="text-sm font-bold text-rose-200">
               Hapus {deleteTarget.name}?
             </h3>

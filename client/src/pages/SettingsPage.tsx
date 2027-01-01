@@ -1483,7 +1483,7 @@ export function SettingsPage({
             value={passphrase}
             onChange={(e) => setPassphrase(e.target.value)}
             placeholder="Passphrase (min 6 karakter)"
-            className="min-w-[220px] flex-1 rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-xs text-slate-100 outline-none focus:border-cyan-500"
+            className="w-full min-w-0 flex-1 rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-xs text-slate-100 outline-none focus:border-cyan-500 sm:w-auto sm:min-w-[220px]"
           />
           <button
             onClick={() => void handleExport()}

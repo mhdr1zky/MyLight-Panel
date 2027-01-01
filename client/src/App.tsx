@@ -1,28 +1,10 @@
-import { useCallback, useEffect, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useState } from 'react';
 import { Lock, Plus, Server, ShieldCheck } from 'lucide-react';
 import { api, buildWsUrl } from './api';
 import { ConfirmModal } from './components/ConfirmModal';
-import { DeviceModal } from './components/DeviceModal';
-import { LogModal } from './components/LogModal';
+import { MobileBottomNav } from './components/MobileBottomNav';
 import { Sidebar } from './components/Sidebar';
 import { Topbar } from './components/Topbar';
-import { BackupsAlertsPage } from './pages/BackupsAlertsPage';
-import { ComingSoonPage } from './pages/ComingSoonPage';
-import { CronPage } from './pages/CronPage';
-import { DatabasesPage } from './pages/DatabasesPage';
-import { DeployPage } from './pages/DeployPage';
-import { DockerPage } from './pages/DockerPage';
-import { FilesPage } from './pages/FilesPage';
-import { FleetPage } from './pages/FleetPage';
-import { HealthPage } from './pages/HealthPage';
-import { HomePage } from './pages/HomePage';
-import { NetworkPage } from './pages/NetworkPage';
-import { PluginsPage } from './pages/PluginsPage';
-import { ServicesPage } from './pages/ServicesPage';
-import { SettingsPage } from './pages/SettingsPage';
-import { StoragePage } from './pages/StoragePage';
-import { TerminalPage } from './pages/TerminalPage';
-import { WebsitesPage } from './pages/WebsitesPage';
 import type {
   DeviceProfile,
   MetricHistoryPoint,
@@ -31,6 +13,68 @@ import type {
   ServiceAction,
   SystemMetrics,
 } from './types';
+
+// Lazy-load pages and heavy modals so the initial bundle stays super lightweight
+const DeviceModal = lazy(() =>
+  import('./components/DeviceModal').then((m) => ({ default: m.DeviceModal }))
+);
+const LogModal = lazy(() =>
+  import('./components/LogModal').then((m) => ({ default: m.LogModal }))
+);
+const BackupsAlertsPage = lazy(() =>
+  import('./pages/BackupsAlertsPage').then((m) => ({ default: m.BackupsAlertsPage }))
+);
+const ComingSoonPage = lazy(() =>
+  import('./pages/ComingSoonPage').then((m) => ({ default: m.ComingSoonPage }))
+);
+const CronPage = lazy(() => import('./pages/CronPage').then((m) => ({ default: m.CronPage })));
+const DatabasesPage = lazy(() =>
+  import('./pages/DatabasesPage').then((m) => ({ default: m.DatabasesPage }))
+);
+const DeployPage = lazy(() =>
+  import('./pages/DeployPage').then((m) => ({ default: m.DeployPage }))
+);
+const DockerPage = lazy(() =>
+  import('./pages/DockerPage').then((m) => ({ default: m.DockerPage }))
+);
+const FilesPage = lazy(() => import('./pages/FilesPage').then((m) => ({ default: m.FilesPage })));
+const FleetPage = lazy(() => import('./pages/FleetPage').then((m) => ({ default: m.FleetPage })));
+const HealthPage = lazy(() =>
+  import('./pages/HealthPage').then((m) => ({ default: m.HealthPage }))
+);
+const HomePage = lazy(() => import('./pages/HomePage').then((m) => ({ default: m.HomePage })));
+const NetworkPage = lazy(() =>
+  import('./pages/NetworkPage').then((m) => ({ default: m.NetworkPage }))
+);
+const PluginsPage = lazy(() =>
+  import('./pages/PluginsPage').then((m) => ({ default: m.PluginsPage }))
+);
+const ServicesPage = lazy(() =>
+  import('./pages/ServicesPage').then((m) => ({ default: m.ServicesPage }))
+);
+const SettingsPage = lazy(() =>
+  import('./pages/SettingsPage').then((m) => ({ default: m.SettingsPage }))
+);
+const StoragePage = lazy(() =>
+  import('./pages/StoragePage').then((m) => ({ default: m.StoragePage }))
+);
+const TerminalPage = lazy(() =>
+  import('./pages/TerminalPage').then((m) => ({ default: m.TerminalPage }))
+);
+const WebsitesPage = lazy(() =>
+  import('./pages/WebsitesPage').then((m) => ({ default: m.WebsitesPage }))
+);
+
+function PageLoader() {
+  return (
+    <div className="flex h-48 items-center justify-center text-xs text-slate-400">
+      <div className="flex items-center gap-2.5">
+        <span className="h-4 w-4 animate-spin rounded-full border-2 border-slate-700 border-t-cyan-400" />
+        Memuat tampilan...
+      </div>
+    </div>
+  );
+}
 
 interface Toast {
   id: number;
@@ -275,7 +319,7 @@ export default function App() {
     if (activeDeviceId) {
       localStorage.setItem(ACTIVE_DEVICE_KEY, activeDeviceId);
     }
-  }, [authReady, authenticated, activeDeviceId]);
+  }, [activeDeviceId]);
 
   const activeDevice = devices.find((d) => d.id === activeDeviceId) || null;
 
@@ -531,7 +575,7 @@ export default function App() {
 
   if (!authReady) {
     return (
-      <div className="flex h-screen items-center justify-center bg-[#0b1120] text-sm text-slate-400">
+      <div className="app-shell flex items-center justify-center bg-[#0b1120] text-sm text-slate-400">
         Memuat MyLight Panel...
       </div>
     );
@@ -539,10 +583,10 @@ export default function App() {
 
   if (authEnabled && !authenticated) {
     return (
-      <div className="flex min-h-screen items-center justify-center bg-[#0b1120] p-4 text-slate-100">
+      <div className="app-min-shell flex items-center justify-center bg-[#0b1120] p-4 pb-safe text-slate-100">
         <form
           onSubmit={handleLoginSubmit}
-          className="w-full max-w-sm rounded-3xl border border-slate-800 bg-[#0f172a]/95 p-7 shadow-2xl"
+          className="w-full max-w-sm rounded-3xl border border-slate-800 bg-[#0f172a] p-6 shadow-xl sm:p-7"
         >
           <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl bg-gradient-to-br from-cyan-500/20 to-emerald-500/20 text-cyan-400 ring-1 ring-cyan-500/30">
             <Lock className="h-6 w-6" />
@@ -599,7 +643,7 @@ export default function App() {
   }
 
   return (
-    <div className="flex h-screen overflow-hidden bg-[#0b1120] text-slate-100">
+    <div className="app-shell flex overflow-hidden bg-[#0b1120] text-slate-100">
       <Sidebar
         activeTab={activeTab}
         onSelectTab={setActiveTab}
@@ -632,7 +676,8 @@ export default function App() {
           onLogout={() => void handleLogout()}
         />
 
-        <main className="flex-1 overflow-y-auto p-4 lg:p-6">
+        <main className="scroll-container flex-1 overflow-y-auto p-3 pb-[calc(4.75rem+env(safe-area-inset-bottom))] sm:p-4 sm:pb-[calc(5rem+env(safe-area-inset-bottom))] lg:p-6">
+          <Suspense fallback={<PageLoader />}>
           {loadingDevices ? (
             <div className="flex h-64 items-center justify-center text-sm text-slate-400">
               Memuat konfigurasi MyLight Panel...
@@ -878,37 +923,53 @@ export default function App() {
           ) : (
             <ComingSoonPage tab={activeTab} />
           )}
+          </Suspense>
         </main>
       </div>
 
-      {/* Modals */}
-      <DeviceModal
-        open={deviceModalOpen}
-        editingDevice={editingDevice}
-        initialValues={deviceModalDefaults}
-        onClose={() => {
-          setDeviceModalOpen(false);
-          setDeviceModalDefaults(null);
-        }}
-        onSaved={(saved) => {
-          notify('success', `Server ${saved.name} disimpan`);
-          setActiveDeviceId(saved.id);
-          setDeviceModalDefaults(null);
-          void refreshDevices();
-        }}
-        onBulkSaved={(count) => {
-          notify('success', `${count} server STB berhasil diimpor`);
-          setActiveTab('fleet');
-          void refreshDevices();
-        }}
+      <MobileBottomNav
+        activeTab={activeTab}
+        onSelectTab={setActiveTab}
+        onOpenMenu={() => setMobileMenuOpen(true)}
+        hasDevice={Boolean(activeDevice)}
       />
 
-      <LogModal
-        open={Boolean(logTargetUnit)}
-        deviceId={activeDeviceId}
-        unit={logTargetUnit}
-        onClose={() => setLogTargetUnit(null)}
-      />
+      {/* Modals (lazy-loaded only when opened) */}
+      {deviceModalOpen && (
+        <Suspense fallback={null}>
+          <DeviceModal
+            open={deviceModalOpen}
+            editingDevice={editingDevice}
+            initialValues={deviceModalDefaults}
+            onClose={() => {
+              setDeviceModalOpen(false);
+              setDeviceModalDefaults(null);
+            }}
+            onSaved={(saved) => {
+              notify('success', `Server ${saved.name} disimpan`);
+              setActiveDeviceId(saved.id);
+              setDeviceModalDefaults(null);
+              void refreshDevices();
+            }}
+            onBulkSaved={(count) => {
+              notify('success', `${count} server STB berhasil diimpor`);
+              setActiveTab('fleet');
+              void refreshDevices();
+            }}
+          />
+        </Suspense>
+      )}
+
+      {logTargetUnit && (
+        <Suspense fallback={null}>
+          <LogModal
+            open={Boolean(logTargetUnit)}
+            deviceId={activeDeviceId}
+            unit={logTargetUnit}
+            onClose={() => setLogTargetUnit(null)}
+          />
+        </Suspense>
+      )}
 
       <ConfirmModal
         open={Boolean(confirmState)}
@@ -922,14 +983,14 @@ export default function App() {
       />
 
       {/* Toasts */}
-      <div className="fixed bottom-4 right-4 z-[60] flex max-w-sm flex-col gap-2">
+      <div className="pointer-events-none fixed inset-x-3 bottom-[calc(4.5rem+env(safe-area-inset-bottom))] z-[60] flex flex-col gap-2 sm:left-auto sm:right-4 sm:max-w-sm lg:bottom-4">
         {toasts.map((t) => (
           <div
             key={t.id}
-            className={`rounded-xl border px-4 py-2.5 text-xs font-medium shadow-xl backdrop-blur ${
+            className={`pointer-events-auto rounded-xl border px-4 py-2.5 text-xs font-medium shadow-lg ${
               t.type === 'success'
-                ? 'border-emerald-500/40 bg-emerald-950/90 text-emerald-200'
-                : 'border-rose-500/40 bg-rose-950/90 text-rose-200'
+                ? 'border-emerald-500/40 bg-emerald-950/95 text-emerald-200'
+                : 'border-rose-500/40 bg-rose-950/95 text-rose-200'
             }`}
           >
             {t.message}

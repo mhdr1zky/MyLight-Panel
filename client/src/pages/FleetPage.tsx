@@ -396,7 +396,7 @@ export function FleetPage({ onOpenDevice, onAddDevice, onNotify }: FleetPageProp
             value={command}
             onChange={(e) => setCommand(e.target.value)}
             placeholder="Perintah shell untuk dijalankan serentak di STB terpilih..."
-            className="min-w-[260px] flex-1 rounded-lg border border-slate-700 bg-[#070b14] px-3 py-2 font-mono text-xs text-emerald-200 outline-none focus:border-cyan-500"
+            className="w-full min-w-0 flex-1 rounded-lg border border-slate-700 bg-[#070b14] px-3 py-2 font-mono text-xs text-emerald-200 outline-none focus:border-cyan-500 sm:w-auto sm:min-w-[260px]"
           />
           <button
             type="submit"

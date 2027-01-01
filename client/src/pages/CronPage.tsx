@@ -466,8 +466,8 @@ export function CronPage({ device, onDeviceUpdated, onNotify }: CronPageProps) {
 
       {/* Add Cron Modal */}
       {addOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/80 p-4 backdrop-blur-sm">
-          <div className="w-full max-w-md rounded-2xl border border-slate-700 bg-[#0f172a] p-5 shadow-2xl">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/80 p-3 sm:p-4">
+          <div className="max-h-[90dvh] w-full max-w-md overflow-y-auto rounded-2xl border border-slate-700 bg-[#0f172a] p-4 shadow-xl sm:p-5">
             <div className="flex items-center justify-between">
               <h3 className="text-sm font-semibold text-slate-100">Tambah Cron Job</h3>
               <button

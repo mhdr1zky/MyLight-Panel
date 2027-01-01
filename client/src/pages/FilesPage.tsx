@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import {
   ArrowUp,
   Download,
@@ -17,12 +17,15 @@ import {
 import { api, formatBytes } from '../api';
 import {
   CODE_LANG_OPTIONS,
-  CodeEditor,
   type CodeLangId,
   detectCodeLanguage,
-} from '../components/CodeEditor';
+} from '../components/codeLang';
 import { ConfirmModal } from '../components/ConfirmModal';
 import type { FileEntry } from '../types';
+
+const CodeEditor = lazy(() =>
+  import('../components/CodeEditor').then((m) => ({ default: m.CodeEditor }))
+);
 
 interface FilesPageProps {
   deviceId: string;
@@ -150,7 +153,7 @@ export function FilesPage({ deviceId, initialPath, onNotify }: FilesPageProps) {
               e.preventDefault();
               void loadDir(pathInput.trim() || '/');
             }}
-            className="flex min-w-[200px] flex-1 gap-2"
+            className="flex min-w-0 flex-1 gap-2"
           >
             <input
               value={pathInput}
@@ -466,13 +469,21 @@ export function FilesPage({ deviceId, initialPath, onNotify }: FilesPageProps) {
                 </button>
               </div>
             </div>
-            <div className="min-h-0 flex-1 overflow-auto">
-              <CodeEditor
-                value={editorContent}
-                onChange={setEditorContent}
-                language={editorLang}
-                onSaveShortcut={handleSaveEditor}
-              />
+            <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
+              <Suspense
+                fallback={
+                  <div className="flex flex-1 items-center justify-center bg-[#0b101b] text-xs text-slate-400">
+                    Memuat editor kode...
+                  </div>
+                }
+              >
+                <CodeEditor
+                  value={editorContent}
+                  onChange={setEditorContent}
+                  language={editorLang}
+                  onSaveShortcut={handleSaveEditor}
+                />
+              </Suspense>
             </div>
             <div className="flex items-center justify-end gap-2 border-t border-slate-800 px-3.5 py-2.5 sm:px-5 sm:py-3">
               <button
@@ -496,8 +507,8 @@ export function FilesPage({ deviceId, initialPath, onNotify }: FilesPageProps) {
 
       {/* New Folder / New File Modals */}
       {(mkdirOpen || newFileOpen) && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/80 p-4 backdrop-blur-sm">
-          <div className="w-full max-w-sm rounded-2xl border border-slate-700 bg-[#0f172a] p-5 shadow-2xl">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/80 p-3 sm:p-4">
+          <div className="max-h-[90dvh] w-full max-w-sm overflow-y-auto rounded-2xl border border-slate-700 bg-[#0f172a] p-4 shadow-xl sm:p-5">
             <h3 className="text-sm font-semibold text-slate-100">
               {mkdirOpen ? 'Buat Folder Baru' : 'Buat File Baru'}
             </h3>
@@ -549,8 +560,8 @@ export function FilesPage({ deviceId, initialPath, onNotify }: FilesPageProps) {
 
       {/* Chmod Modal */}
       {chmodTarget && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/80 p-4 backdrop-blur-sm">
-          <div className="w-full max-w-sm rounded-2xl border border-slate-700 bg-[#0f172a] p-5 shadow-2xl">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/80 p-3 sm:p-4">
+          <div className="max-h-[90dvh] w-full max-w-sm overflow-y-auto rounded-2xl border border-slate-700 bg-[#0f172a] p-4 shadow-xl sm:p-5">
             <h3 className="text-sm font-semibold text-slate-100">Ubah Permission (chmod)</h3>
             <p className="mt-1 truncate font-mono text-[11px] text-slate-400">{chmodTarget.path}</p>
             <input
@@ -589,8 +600,8 @@ export function FilesPage({ deviceId, initialPath, onNotify }: FilesPageProps) {
 
       {/* Rename Modal */}
       {renameTarget && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/80 p-4 backdrop-blur-sm">
-          <div className="w-full max-w-sm rounded-2xl border border-slate-700 bg-[#0f172a] p-5 shadow-2xl">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/80 p-3 sm:p-4">
+          <div className="max-h-[90dvh] w-full max-w-sm overflow-y-auto rounded-2xl border border-slate-700 bg-[#0f172a] p-4 shadow-xl sm:p-5">
             <h3 className="text-sm font-semibold text-slate-100">Rename / Ubah Nama</h3>
             <input
               autoFocus

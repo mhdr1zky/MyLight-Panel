@@ -964,8 +964,8 @@ export function StoragePage({ deviceId, onNotify, onOpenFilesPath }: StoragePage
 
       {/* Modal: Format ext4 */}
       {formatTarget && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/80 p-4 backdrop-blur-sm">
-          <div className="w-full max-w-md rounded-2xl border border-rose-500/40 bg-[#0f172a] p-6 shadow-2xl">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/80 p-3 sm:p-4">
+          <div className="max-h-[90dvh] w-full max-w-md overflow-y-auto rounded-2xl border border-rose-500/40 bg-[#0f172a] p-4 shadow-xl sm:p-6">
             <div className="flex items-start justify-between">
               <div className="flex items-center gap-2.5 text-rose-400">
                 <AlertTriangle className="h-5 w-5" />
@@ -1034,8 +1034,8 @@ export function StoragePage({ deviceId, onNotify, onOpenFilesPath }: StoragePage
 
       {/* Modal: Mount */}
       {mountTarget && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/80 p-4 backdrop-blur-sm">
-          <div className="w-full max-w-md rounded-2xl border border-slate-700 bg-[#0f172a] p-6 shadow-2xl">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/80 p-3 sm:p-4">
+          <div className="max-h-[90dvh] w-full max-w-md overflow-y-auto rounded-2xl border border-slate-700 bg-[#0f172a] p-4 shadow-xl sm:p-6">
             <div className="flex items-start justify-between">
               <h3 className="text-base font-bold text-slate-100">Mount {mountTarget.path}</h3>
               <button
@@ -1097,8 +1097,8 @@ export function StoragePage({ deviceId, onNotify, onOpenFilesPath }: StoragePage
 
       {/* Modal: Unmount */}
       {unmountTarget && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/80 p-4 backdrop-blur-sm">
-          <div className="w-full max-w-md rounded-2xl border border-slate-700 bg-[#0f172a] p-6 shadow-2xl">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/80 p-3 sm:p-4">
+          <div className="max-h-[90dvh] w-full max-w-md overflow-y-auto rounded-2xl border border-slate-700 bg-[#0f172a] p-4 shadow-xl sm:p-6">
             <h3 className="text-base font-bold text-slate-100">
               Unmount {unmountTarget.mountPoint}?
             </h3>
@@ -1139,8 +1139,8 @@ export function StoragePage({ deviceId, onNotify, onOpenFilesPath }: StoragePage
 
       {/* Modal: Migrate Web */}
       {migrateTarget && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/80 p-4 backdrop-blur-sm">
-          <div className="w-full max-w-lg rounded-2xl border border-slate-700 bg-[#0f172a] p-6 shadow-2xl">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/80 p-3 sm:p-4">
+          <div className="max-h-[90dvh] w-full max-w-lg overflow-y-auto rounded-2xl border border-slate-700 bg-[#0f172a] p-4 shadow-xl sm:p-6">
             <div className="flex items-start justify-between">
               <div>
                 <h3 className="text-base font-bold text-slate-100">
@@ -1271,8 +1271,8 @@ export function StoragePage({ deviceId, onNotify, onOpenFilesPath }: StoragePage
 
       {/* Modal: Delete Backup */}
       {deleteBackupTarget && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/80 p-4 backdrop-blur-sm">
-          <div className="w-full max-w-md rounded-2xl border border-rose-500/40 bg-[#0f172a] p-6 shadow-2xl">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/80 p-3 sm:p-4">
+          <div className="max-h-[90dvh] w-full max-w-md overflow-y-auto rounded-2xl border border-rose-500/40 bg-[#0f172a] p-4 shadow-xl sm:p-6">
             <h3 className="text-base font-bold text-slate-100">Hapus Backup Migrasi?</h3>
             <p className="mt-2 text-xs text-slate-300">
               Pastikan website Anda di disk eksternal sudah berjalan normal. Menghapus{' '}

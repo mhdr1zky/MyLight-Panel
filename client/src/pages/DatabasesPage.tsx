@@ -321,8 +321,8 @@ export function DatabasesPage({ deviceId, onNotify }: DatabasesPageProps) {
 
       {/* Create DB Modal */}
       {createOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/80 p-4 backdrop-blur-sm">
-          <div className="w-full max-w-md rounded-2xl border border-slate-700 bg-[#0f172a] shadow-2xl">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/80 p-3 sm:p-4">
+          <div className="max-h-[90dvh] w-full max-w-md overflow-y-auto rounded-2xl border border-slate-700 bg-[#0f172a] shadow-xl">
             <div className="flex items-center justify-between border-b border-slate-800 px-5 py-4">
               <h3 className="text-sm font-semibold text-slate-100">Buat Database Baru</h3>
               <button
@@ -358,8 +358,8 @@ export function DatabasesPage({ deviceId, onNotify }: DatabasesPageProps) {
 
               {createUser && (
                 <div className="space-y-3 rounded-xl border border-slate-800 bg-slate-900/60 p-3.5">
-                  <div className="grid grid-cols-3 gap-2">
-                    <div className="col-span-2">
+                  <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+                    <div className="sm:col-span-2">
                       <label className="mb-1 block text-[11px] text-slate-400">Username</label>
                       <input
                         value={dbUser}
@@ -493,8 +493,8 @@ export function DatabasesPage({ deviceId, onNotify }: DatabasesPageProps) {
       />
 
       {pmaInstallOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/80 p-4 backdrop-blur-sm">
-          <div className="w-full max-w-md rounded-2xl border border-slate-700 bg-[#0f172a] p-6 shadow-2xl">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/80 p-3 sm:p-4">
+          <div className="max-h-[90dvh] w-full max-w-md overflow-y-auto rounded-2xl border border-slate-700 bg-[#0f172a] p-4 shadow-xl sm:p-6">
             <div className="flex items-start justify-between">
               <div className="flex items-center gap-2.5 text-cyan-400">
                 <Database className="h-5 w-5" />

@@ -49,11 +49,12 @@ export function Topbar({
   const StatusIcon = statusBadge.icon;
 
   return (
-    <header className="flex h-16 shrink-0 items-center justify-between gap-3 border-b border-slate-800/90 bg-[#0d1424]/95 px-4 backdrop-blur lg:px-6">
-      <div className="flex min-w-0 items-center gap-3">
+    <header className="flex h-14 shrink-0 items-center justify-between gap-2 border-b border-slate-800/90 bg-[#0d1424] px-3 sm:h-16 sm:gap-3 sm:px-4 lg:px-6">
+      <div className="flex min-w-0 items-center gap-2 sm:gap-3">
         <button
           onClick={onOpenMobileMenu}
-          className="rounded-lg p-2 text-slate-400 hover:bg-slate-800 hover:text-slate-100 lg:hidden"
+          aria-label="Buka menu navigasi"
+          className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-lg text-slate-400 hover:bg-slate-800 hover:text-slate-100 lg:hidden"
         >
           <Menu className="h-5 w-5" />
         </button>
@@ -109,11 +110,12 @@ export function Topbar({
         )}
 
         {device && (
-          <div className="ml-1 flex items-center gap-1.5">
+          <div className="ml-0.5 flex items-center gap-1 sm:ml-1 sm:gap-1.5">
             <button
               onClick={onReboot}
               title="Reboot STB"
-              className="inline-flex items-center gap-1.5 rounded-lg border border-amber-500/30 bg-amber-500/10 px-2.5 py-1.5 text-xs font-medium text-amber-300 transition hover:bg-amber-500/20"
+              aria-label="Reboot STB"
+              className="inline-flex items-center gap-1.5 rounded-lg border border-amber-500/30 bg-amber-500/10 p-2 text-xs font-medium text-amber-300 transition hover:bg-amber-500/20 sm:px-2.5 sm:py-1.5"
             >
               <RotateCw className="h-3.5 w-3.5" />
               <span className="hidden sm:inline">Reboot</span>
@@ -121,7 +123,8 @@ export function Topbar({
             <button
               onClick={onShutdown}
               title="Shutdown STB"
-              className="inline-flex items-center gap-1.5 rounded-lg border border-rose-500/30 bg-rose-500/10 px-2.5 py-1.5 text-xs font-medium text-rose-300 transition hover:bg-rose-500/20"
+              aria-label="Shutdown STB"
+              className="inline-flex items-center gap-1.5 rounded-lg border border-rose-500/30 bg-rose-500/10 p-2 text-xs font-medium text-rose-300 transition hover:bg-rose-500/20 sm:px-2.5 sm:py-1.5"
             >
               <Power className="h-3.5 w-3.5" />
               <span className="hidden sm:inline">Shutdown</span>
@@ -133,7 +136,8 @@ export function Topbar({
           <button
             onClick={onLogout}
             title={`Logout${authUser ? ` (${authUser})` : ''}`}
-            className="ml-1 inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-900/90 px-2.5 py-1.5 text-xs font-medium text-slate-300 transition hover:bg-slate-800 hover:text-white"
+            aria-label="Logout"
+            className="ml-0.5 inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-900/90 p-2 text-xs font-medium text-slate-300 transition hover:bg-slate-800 hover:text-white sm:ml-1 sm:px-2.5 sm:py-1.5"
           >
             <LogOut className="h-3.5 w-3.5" />
             <span className="hidden sm:inline">Logout</span>

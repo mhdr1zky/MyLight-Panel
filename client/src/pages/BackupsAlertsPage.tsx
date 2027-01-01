@@ -505,10 +505,10 @@ export function BackupsAlertsPage({ deviceId, onNotify }: BackupsAlertsPageProps
       )}
 
       {newOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/80 p-4 backdrop-blur-sm">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/80 p-3 sm:p-4">
           <form
             onSubmit={handleCreateBackup}
-            className="w-full max-w-lg rounded-2xl border border-slate-700 bg-[#0f172a] p-6 shadow-2xl space-y-3"
+            className="max-h-[90dvh] w-full max-w-lg space-y-3 overflow-y-auto rounded-2xl border border-slate-700 bg-[#0f172a] p-4 shadow-xl sm:p-6"
           >
             <div className="flex items-center justify-between">
               <h3 className="text-base font-bold text-slate-100">Tambah Jadwal Auto-Backup</h3>

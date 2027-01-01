@@ -3,6 +3,7 @@ import express from 'express';
 import fs from 'fs';
 import http from 'http';
 import path from 'path';
+import zlib from 'zlib';
 import {
   authRouter,
   ensureAutoGateIfEnabled,
@@ -155,6 +156,17 @@ if (fs.existsSync(clientDistPath)) {
   const indexHtmlPath = path.join(clientDistPath, 'index.html');
   let cachedIndexHtml = '';
   let cachedIndexMtimeMs = -1;
+  const gzipCache = new Map<string, { mtimeMs: number; buf: Buffer }>();
+  const COMPRESSIBLE_EXTS = new Set(['.js', '.mjs', '.css', '.html', '.svg', '.json', '.txt']);
+  const MIME_TYPES: Record<string, string> = {
+    '.js': 'application/javascript; charset=utf-8',
+    '.mjs': 'application/javascript; charset=utf-8',
+    '.css': 'text/css; charset=utf-8',
+    '.html': 'text/html; charset=utf-8',
+    '.svg': 'image/svg+xml',
+    '.json': 'application/json; charset=utf-8',
+    '.txt': 'text/plain; charset=utf-8',
+  };
 
   const sendIndexHtml = (req: express.Request, res: express.Response) => {
     try {
@@ -166,7 +178,15 @@ if (fs.existsSync(clientDistPath)) {
       const effectiveBasePath = getEffectiveBasePath(req);
       const html = injectBasePathIntoHtml(cachedIndexHtml, effectiveBasePath);
       res.setHeader('Cache-Control', 'no-store');
-      res.type('html').send(html);
+      res.type('html');
+      const acceptEnc = String(req.headers['accept-encoding'] || '');
+      if (acceptEnc.includes('gzip') && html.length > 512) {
+        res.setHeader('Content-Encoding', 'gzip');
+        res.setHeader('Vary', 'Accept-Encoding');
+        res.send(zlib.gzipSync(Buffer.from(html, 'utf8'), { level: 6 }));
+        return;
+      }
+      res.send(html);
     } catch {
       res.status(500).send('Failed to load index.html');
     }
@@ -175,7 +195,68 @@ if (fs.existsSync(clientDistPath)) {
   app.use(handleGateEntry);
   app.use(requireGateForFrontend);
   app.get(['/', '/index.html'], sendIndexHtml);
-  app.use(express.static(clientDistPath, { index: false }));
+
+  // Serve pre-cached gzipped text assets + immutable cache for Vite hashed /assets/* files
+  app.use((req, res, next) => {
+    if (req.method !== 'GET' && req.method !== 'HEAD') return next();
+    const reqPath = req.path;
+    if (reqPath.startsWith('/api') || reqPath.startsWith('/ws')) return next();
+    const ext = path.extname(reqPath).toLowerCase();
+    if (!COMPRESSIBLE_EXTS.has(ext)) return next();
+
+    const rel = path.normalize(reqPath).replace(/^(\.\.(\/|\\|$))+/, '').replace(/^[/\\]+/, '');
+    const filePath = path.resolve(clientDistPath, rel);
+    if (!filePath.startsWith(clientDistPath + path.sep)) return next();
+
+    const acceptEnc = String(req.headers['accept-encoding'] || '');
+    if (!acceptEnc.includes('gzip')) return next();
+
+    let stat: fs.Stats;
+    try {
+      stat = fs.statSync(filePath);
+      if (!stat.isFile() || stat.size < 1024) return next();
+    } catch {
+      return next();
+    }
+
+    let cached = gzipCache.get(filePath);
+    if (!cached || cached.mtimeMs !== stat.mtimeMs) {
+      try {
+        const raw = fs.readFileSync(filePath);
+        const gz = zlib.gzipSync(raw, { level: 6 });
+        if (gzipCache.size > 128) gzipCache.clear();
+        cached = { mtimeMs: stat.mtimeMs, buf: gz };
+        gzipCache.set(filePath, cached);
+      } catch {
+        return next();
+      }
+    }
+
+    res.setHeader('Content-Type', MIME_TYPES[ext] || 'application/octet-stream');
+    res.setHeader('Content-Encoding', 'gzip');
+    res.setHeader('Vary', 'Accept-Encoding');
+    res.setHeader(
+      'Cache-Control',
+      reqPath.startsWith('/assets/') ? 'public, max-age=31536000, immutable' : 'public, max-age=300'
+    );
+    if (req.method === 'HEAD') {
+      res.setHeader('Content-Length', cached.buf.length);
+      res.status(200).end();
+      return;
+    }
+    res.send(cached.buf);
+  });
+
+  app.use(
+    express.static(clientDistPath, {
+      index: false,
+      setHeaders: (res, filePath) => {
+        if (filePath.includes(`${path.sep}assets${path.sep}`)) {
+          res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+        }
+      },
+    })
+  );
   app.get('*', (req, res, next) => {
     if (req.path.startsWith('/api') || req.path.startsWith('/ws')) return next();
     sendIndexHtml(req, res);

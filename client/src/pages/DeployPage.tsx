@@ -144,10 +144,14 @@ export function DeployPage({ deviceId, onNotify, onOpenFilesPath }: DeployPagePr
     if (!hasActiveDeploy) return;
     setTickNow(Date.now());
     const pollId = window.setInterval(() => {
-      void loadAll(true);
+      if (document.visibilityState === 'visible') {
+        void loadAll(true);
+      }
     }, 1000);
     const clockId = window.setInterval(() => {
-      setTickNow(Date.now());
+      if (document.visibilityState === 'visible') {
+        setTickNow(Date.now());
+      }
     }, 1000);
     return () => {
       window.clearInterval(pollId);
@@ -648,8 +652,8 @@ export function DeployPage({ deviceId, onNotify, onOpenFilesPath }: DeployPagePr
 
       {/* Modal: Deploy Key */}
       {deployKeyInfo && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/80 p-4 backdrop-blur-sm">
-          <div className="w-full max-w-lg rounded-2xl border border-slate-700 bg-[#0f172a] p-6 shadow-2xl">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/80 p-3 sm:p-4">
+          <div className="max-h-[90dvh] w-full max-w-lg overflow-y-auto rounded-2xl border border-slate-700 bg-[#0f172a] p-4 shadow-xl sm:p-6">
             <div className="flex items-start justify-between">
               <h3 className="flex items-center gap-2 text-base font-bold text-slate-100">
                 <KeyRound className="h-4 w-4 text-amber-400" />

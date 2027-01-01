@@ -90,7 +90,8 @@ export function Sidebar({
         </div>
         <button
           onClick={onCloseMobile}
-          className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-800 hover:text-slate-100 lg:hidden"
+          aria-label="Tutup menu navigasi"
+          className="inline-flex h-9 w-9 items-center justify-center rounded-lg text-slate-400 hover:bg-slate-800 hover:text-slate-100 lg:hidden"
         >
           <X className="h-4 w-4" />
         </button>
@@ -133,7 +134,7 @@ export function Sidebar({
       </div>
 
       {/* Menu */}
-      <nav className="flex-1 space-y-1 overflow-y-auto px-3 py-3">
+      <nav className="scroll-container flex-1 space-y-1 overflow-y-auto px-3 py-3">
         {MENU_ITEMS.map((item) => {
           const Icon = item.icon;
           const active = activeTab === item.id;
@@ -165,7 +166,7 @@ export function Sidebar({
       </nav>
 
       {/* Footer */}
-      <div className="border-t border-slate-800/80 px-4 py-3 text-[11px] text-slate-500">
+      <div className="border-t border-slate-800/80 px-4 py-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] text-[11px] text-slate-500">
         <div className="flex items-center justify-between">
           <button
             onClick={() => {
@@ -194,8 +195,8 @@ export function Sidebar({
       <aside className="hidden w-64 shrink-0 lg:block">{content}</aside>
       {mobileOpen && (
         <div className="fixed inset-0 z-40 flex lg:hidden">
-          <div className="fixed inset-0 bg-slate-950/75 backdrop-blur-sm" onClick={onCloseMobile} />
-          <aside className="relative z-50 w-64 max-w-[80vw]">{content}</aside>
+          <div className="fixed inset-0 bg-slate-950/75" onClick={onCloseMobile} />
+          <aside className="app-shell relative z-50 w-72 max-w-[82vw]">{content}</aside>
         </div>
       )}
     </>
