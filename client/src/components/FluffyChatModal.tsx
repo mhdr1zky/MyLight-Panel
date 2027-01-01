@@ -11,12 +11,17 @@ import {
   RefreshCw,
   Route,
   Save,
+  Server,
   Settings,
   Trash2,
   X,
 } from 'lucide-react';
-import { api } from '../api';
-import type { FluffyChatReleaseInfo, FluffyChatStatusResponse } from '../types';
+import { api, formatBytes } from '../api';
+import type {
+  FluffyChatMatrixStatus,
+  FluffyChatReleaseInfo,
+  FluffyChatStatusResponse,
+} from '../types';
 
 interface FluffyChatModalProps {
   deviceId: string;
@@ -27,7 +32,7 @@ interface FluffyChatModalProps {
   onOpenCloudflare?: () => void;
 }
 
-type ModalTab = 'setup' | 'routing' | 'config';
+type ModalTab = 'setup' | 'matrix' | 'routing' | 'config';
 
 export function FluffyChatModal({
   deviceId,
@@ -79,6 +84,18 @@ export function FluffyChatModal({
     error?: string;
   } | null>(null);
 
+  // Matrix lightweight server (Continuwuity)
+  const [matrixStatus, setMatrixStatus] = useState<FluffyChatMatrixStatus | null>(null);
+  const [matrixLoading, setMatrixLoading] = useState(false);
+  const [mxServerName, setMxServerName] = useState('');
+  const [mxHomeserverUrl, setMxHomeserverUrl] = useState('');
+  const [mxPort, setMxPort] = useState(6167);
+  const [mxAllowReg, setMxAllowReg] = useState(true);
+  const [mxRegToken, setMxRegToken] = useState('');
+  const [mxAllowFed, setMxAllowFed] = useState(false);
+  const [mxLockPreset, setMxLockPreset] = useState(false);
+  const [mxRemoveData, setMxRemoveData] = useState(false);
+
   const applyStatus = (res: FluffyChatStatusResponse) => {
     setStatus(res);
     setInstallDir(res.installDir || '/var/www/fluffychat');
@@ -114,9 +131,131 @@ export function FluffyChatModal({
     }
   }, [deviceId, onNotify]);
 
+  const loadMatrixStatus = useCallback(async () => {
+    setMatrixLoading(true);
+    try {
+      const m = await api.getFluffyChatMatrixStatus(deviceId);
+      setMatrixStatus(m);
+      if (m.config) {
+        setMxServerName(m.config.serverName || '');
+        setMxPort(m.config.port || 6167);
+        setMxAllowReg(Boolean(m.config.allowRegistration));
+        setMxRegToken(m.config.registrationToken || '');
+        setMxAllowFed(Boolean(m.config.allowFederation));
+        setMxHomeserverUrl((prev) => prev || `https://${m.config!.serverName}`);
+      }
+    } catch (err) {
+      onNotify('error', err instanceof Error ? err.message : 'Gagal memuat status Matrix server');
+    } finally {
+      setMatrixLoading(false);
+    }
+  }, [deviceId, onNotify]);
+
   useEffect(() => {
     void loadStatus();
-  }, [loadStatus]);
+    void loadMatrixStatus();
+  }, [loadStatus, loadMatrixStatus]);
+
+  const handleInstallMatrix = async () => {
+    if (!mxServerName.trim()) {
+      onNotify('error', 'Isi domain / server_name Matrix terlebih dahulu (mis: chat.mhdrizky.my.id)');
+      return;
+    }
+    setBusy(true);
+    try {
+      const targetUrl = mxHomeserverUrl.trim() || `https://${mxServerName.trim()}`;
+      const res = await api.installFluffyChatMatrix(deviceId, {
+        serverName: mxServerName.trim(),
+        port: mxPort,
+        allowRegistration: mxAllowReg,
+        registrationToken: mxRegToken.trim() || undefined,
+        allowFederation: mxAllowFed,
+        pointFluffy: true,
+        homeserverUrl: targetUrl,
+      });
+      if (res.registrationToken) setMxRegToken(res.registrationToken);
+      onNotify('success', res.output);
+      await Promise.all([loadMatrixStatus(), loadStatus()]);
+      onChanged?.();
+    } catch (err) {
+      onNotify('error', err instanceof Error ? err.message : 'Gagal memasang server Matrix');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleMatrixService = async (action: 'start' | 'stop' | 'restart') => {
+    setBusy(true);
+    try {
+      const res = await api.fluffyChatMatrixService(deviceId, action);
+      onNotify('success', res.output);
+      await loadMatrixStatus();
+    } catch (err) {
+      onNotify('error', err instanceof Error ? err.message : `Gagal ${action} server Matrix`);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleSaveMatrixConfig = async () => {
+    setBusy(true);
+    try {
+      const res = await api.saveFluffyChatMatrixConfig(deviceId, {
+        allowRegistration: mxAllowReg,
+        registrationToken: mxRegToken.trim(),
+        allowFederation: mxAllowFed,
+      });
+      onNotify('success', res.output);
+      await loadMatrixStatus();
+    } catch (err) {
+      onNotify('error', err instanceof Error ? err.message : 'Gagal menyimpan konfigurasi Matrix');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handlePointFluffy = async () => {
+    const targetUrl = mxHomeserverUrl.trim() || (mxServerName.trim() ? `https://${mxServerName.trim()}` : '');
+    if (!targetUrl) {
+      onNotify('error', 'Isi URL Homeserver terlebih dahulu');
+      return;
+    }
+    setBusy(true);
+    try {
+      const res = await api.pointFluffyChatToMatrix(deviceId, {
+        homeserverUrl: targetUrl,
+        lockPreset: mxLockPreset,
+      });
+      onNotify('success', res.output);
+      await loadStatus();
+    } catch (err) {
+      onNotify('error', err instanceof Error ? err.message : 'Gagal mengarahkan FluffyChat');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleUninstallMatrix = async () => {
+    if (
+      !window.confirm(
+        mxRemoveData
+          ? 'Hapus server Matrix (Continuwuity) beserta SEMUA database & akun chat?'
+          : 'Hapus binary/service Matrix (database chat tetap disimpan)?'
+      )
+    ) {
+      return;
+    }
+    setBusy(true);
+    try {
+      const res = await api.uninstallFluffyChatMatrix(deviceId, mxRemoveData);
+      onNotify('success', res.output);
+      await loadMatrixStatus();
+    } catch (err) {
+      onNotify('error', err instanceof Error ? err.message : 'Gagal menghapus server Matrix');
+    } finally {
+      setBusy(false);
+    }
+  };
 
   const copyText = (text: string, label: string) => {
     void navigator.clipboard.writeText(text).then(
@@ -376,6 +515,20 @@ export function FluffyChatModal({
             >
               {status.siteEnabled ? `Aktif (127.0.0.1:${status.port})` : 'Mati'}
             </span>
+            {matrixStatus && (
+              <span
+                className={`rounded-full border px-2 py-0.5 font-semibold ${
+                  matrixStatus.serviceActive === 'active'
+                    ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-300'
+                    : 'border-slate-700 bg-slate-900 text-slate-400'
+                }`}
+              >
+                Matrix: {matrixStatus.installed ? matrixStatus.serviceActive : 'belum terpasang'}
+                {matrixStatus.serviceActive === 'active' && matrixStatus.memoryBytes > 0
+                  ? ` (${formatBytes(matrixStatus.memoryBytes, 0)})`
+                  : ''}
+              </span>
+            )}
           </div>
         )}
 
@@ -384,6 +537,7 @@ export function FluffyChatModal({
           {(
             [
               { id: 'setup', label: 'Install & Aktivasi', icon: Download },
+              { id: 'matrix', label: 'Server Matrix (Ringan)', icon: Server },
               { id: 'routing', label: 'Arahkan (Port & Tunnel)', icon: Route },
               { id: 'config', label: 'Atur (Homeserver & JSON)', icon: Settings },
             ] as const
@@ -593,6 +747,243 @@ export function FluffyChatModal({
                         Uninstall FluffyChat
                       </button>
                     </div>
+                  </div>
+                </>
+              )}
+            </div>
+          ) : tab === 'matrix' ? (
+            <div className="space-y-4">
+              {matrixLoading && !matrixStatus ? (
+                <div className="flex items-center justify-center gap-2 py-10 text-slate-400">
+                  <RefreshCw className="h-4 w-4 animate-spin text-emerald-400" />
+                  Memeriksa server Matrix (Continuwuity)...
+                </div>
+              ) : !matrixStatus?.installed ? (
+                <div className="space-y-3 rounded-2xl border border-slate-800 bg-slate-950/60 p-4">
+                  <p className="text-[11px] leading-relaxed text-slate-300">
+                    Pasang <strong>Continuwuity</strong> (server Matrix Rust statis, <strong>~30–50 MB RAM</strong>, tanpa Docker &amp; tanpa PostgreSQL) langsung di server ini. Semua request <code>/_matrix/*</code> otomatis di-proxy lewat server FluffyChat (<strong>1 port saja: :{port}</strong>)!
+                  </p>
+                  <div className="grid gap-3 sm:grid-cols-2">
+                    <div>
+                      <label className="mb-1 block text-[10px] font-semibold text-slate-400">
+                        Server Name Matrix (permanen untuk ID @user:domain)
+                      </label>
+                      <input
+                        value={mxServerName}
+                        onChange={(e) => {
+                          setMxServerName(e.target.value);
+                          setMxHomeserverUrl(e.target.value ? `https://${e.target.value}` : '');
+                        }}
+                        placeholder="chat.mhdrizky.my.id atau mail.tiger-fish.ts.net"
+                        className="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs text-slate-100"
+                      />
+                    </div>
+                    <div>
+                      <label className="mb-1 block text-[10px] font-semibold text-slate-400">
+                        Port Internal Matrix (lokal saja)
+                      </label>
+                      <input
+                        type="number"
+                        min={1}
+                        max={65535}
+                        value={mxPort}
+                        onChange={(e) => setMxPort(Number(e.target.value))}
+                        className="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs text-slate-100"
+                      />
+                    </div>
+                    <div className="sm:col-span-2">
+                      <label className="mb-1 block text-[10px] font-semibold text-slate-400">
+                        URL Homeserver untuk FluffyChat (contoh Tailscale Funnel: https://mail.tiger-fish.ts.net/chat)
+                      </label>
+                      <input
+                        value={mxHomeserverUrl}
+                        onChange={(e) => setMxHomeserverUrl(e.target.value)}
+                        placeholder="https://chat.mhdrizky.my.id"
+                        className="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 font-mono text-[11px] text-slate-100"
+                      />
+                    </div>
+                    <div className="sm:col-span-2">
+                      <label className="mb-1 block text-[10px] font-semibold text-slate-400">
+                        Token Registrasi (kosongkan untuk acak otomatis)
+                      </label>
+                      <input
+                        value={mxRegToken}
+                        onChange={(e) => setMxRegToken(e.target.value)}
+                        placeholder="Otomatis dibuat aman saat install"
+                        className="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 font-mono text-[11px] text-slate-100"
+                      />
+                    </div>
+                  </div>
+                  <div className="flex flex-wrap gap-4 text-[11px] text-slate-300">
+                    <label className="flex items-center gap-1.5">
+                      <input
+                        type="checkbox"
+                        checked={mxAllowReg}
+                        onChange={(e) => setMxAllowReg(e.target.checked)}
+                      />
+                      Izinkan daftar akun (wajib token)
+                    </label>
+                    <label className="flex items-center gap-1.5">
+                      <input
+                        type="checkbox"
+                        checked={mxAllowFed}
+                        onChange={(e) => setMxAllowFed(e.target.checked)}
+                      />
+                      Federation antar server Matrix (default OFF agar hemat RAM)
+                    </label>
+                  </div>
+                  <button
+                    onClick={() => void handleInstallMatrix()}
+                    disabled={busy}
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-500 disabled:opacity-50"
+                  >
+                    {busy ? <RefreshCw className="h-3.5 w-3.5 animate-spin" /> : <Server className="h-3.5 w-3.5" />}
+                    Install Server Matrix Ringan + Hubungkan FluffyChat
+                  </button>
+                </div>
+              ) : (
+                <>
+                  <div className="grid gap-3 rounded-2xl border border-slate-800 bg-slate-950/60 p-4 sm:grid-cols-2">
+                    <div className="space-y-1 text-[11px]">
+                      <div className="text-slate-400">
+                        Server Name: <code className="text-emerald-300">{matrixStatus.config?.serverName}</code>
+                      </div>
+                      <div className="text-slate-400">
+                        Versi: <strong className="text-slate-200">{matrixStatus.version || '-'}</strong> · Arch: {matrixStatus.arch}
+                      </div>
+                      <div className="text-slate-400">
+                        Port Internal: <code>127.0.0.1:{matrixStatus.config?.port || 6167}</code> · DB: {matrixStatus.diskUsage}
+                      </div>
+                      {matrixStatus.memoryBytes > 0 && (
+                        <div className="text-slate-400">
+                          RAM Aktif: <strong className="text-cyan-300">{formatBytes(matrixStatus.memoryBytes)}</strong> (batas 160 MB)
+                        </div>
+                      )}
+                    </div>
+                    <div className="flex flex-wrap items-center justify-start gap-2 sm:justify-end">
+                      {matrixStatus.serviceActive === 'active' ? (
+                        <>
+                          <button
+                            onClick={() => void handleMatrixService('restart')}
+                            disabled={busy}
+                            className="rounded-lg border border-cyan-500/40 bg-cyan-500/10 px-2.5 py-1.5 text-[11px] font-semibold text-cyan-200 hover:bg-cyan-500/20 disabled:opacity-50"
+                          >
+                            Restart
+                          </button>
+                          <button
+                            onClick={() => void handleMatrixService('stop')}
+                            disabled={busy}
+                            className="rounded-lg border border-amber-500/40 bg-amber-500/10 px-2.5 py-1.5 text-[11px] font-semibold text-amber-200 hover:bg-amber-500/20 disabled:opacity-50"
+                          >
+                            Stop
+                          </button>
+                        </>
+                      ) : (
+                        <button
+                          onClick={() => void handleMatrixService('start')}
+                          disabled={busy}
+                          className="rounded-lg bg-emerald-600 px-3 py-1.5 text-[11px] font-semibold text-white hover:bg-emerald-500 disabled:opacity-50"
+                        >
+                          Start
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
+                  {/* Registration & Federation Settings */}
+                  <div className="space-y-3 rounded-2xl border border-slate-800 bg-slate-950/60 p-4">
+                    <h4 className="font-bold text-slate-100">Pengaturan Akun &amp; Federation</h4>
+                    <div className="flex flex-wrap gap-4 text-[11px] text-slate-300">
+                      <label className="flex items-center gap-1.5">
+                        <input
+                          type="checkbox"
+                          checked={mxAllowReg}
+                          onChange={(e) => setMxAllowReg(e.target.checked)}
+                        />
+                        Izinkan registrasi akun baru
+                      </label>
+                      <label className="flex items-center gap-1.5">
+                        <input
+                          type="checkbox"
+                          checked={mxAllowFed}
+                          onChange={(e) => setMxAllowFed(e.target.checked)}
+                        />
+                        Federation aktif
+                      </label>
+                    </div>
+                    {mxAllowReg && (
+                      <div className="flex items-center gap-2">
+                        <input
+                          value={mxRegToken}
+                          onChange={(e) => setMxRegToken(e.target.value)}
+                          placeholder="Registration token"
+                          className="flex-1 rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 font-mono text-[11px] text-emerald-300"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => copyText(mxRegToken, 'Registration token')}
+                          className="rounded-lg border border-slate-700 bg-slate-900 p-2 text-slate-300 hover:bg-slate-800"
+                        >
+                          <Copy className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+                    )}
+                    <div className="flex justify-end">
+                      <button
+                        onClick={() => void handleSaveMatrixConfig()}
+                        disabled={busy}
+                        className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-500 disabled:opacity-50"
+                      >
+                        <Save className="h-3.5 w-3.5" /> Simpan Pengaturan Matrix
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* 1-click Point FluffyChat */}
+                  <div className="space-y-2.5 rounded-2xl border border-violet-500/30 bg-violet-500/5 p-4">
+                    <h4 className="font-bold text-violet-100">Arahkan FluffyChat ke Server Ini</h4>
+                    <input
+                      value={mxHomeserverUrl}
+                      onChange={(e) => setMxHomeserverUrl(e.target.value)}
+                      placeholder="https://chat.mhdrizky.my.id atau https://mail.tiger-fish.ts.net/chat"
+                      className="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 font-mono text-[11px] text-slate-100"
+                    />
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <label className="flex items-center gap-1.5 text-[11px] text-slate-300">
+                        <input
+                          type="checkbox"
+                          checked={mxLockPreset}
+                          onChange={(e) => setMxLockPreset(e.target.checked)}
+                        />
+                        Kunci login hanya ke server ini (presetHomeserver)
+                      </label>
+                      <button
+                        onClick={() => void handlePointFluffy()}
+                        disabled={busy}
+                        className="rounded-lg bg-violet-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-violet-500 disabled:opacity-50"
+                      >
+                        Arahkan FluffyChat
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Uninstall Matrix */}
+                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-rose-500/20 bg-rose-500/5 p-3">
+                    <label className="flex items-center gap-1.5 text-[11px] text-rose-200">
+                      <input
+                        type="checkbox"
+                        checked={mxRemoveData}
+                        onChange={(e) => setMxRemoveData(e.target.checked)}
+                      />
+                      Hapus juga database chat <code>/var/lib/conduwuit</code>
+                    </label>
+                    <button
+                      onClick={() => void handleUninstallMatrix()}
+                      disabled={busy}
+                      className="rounded-lg border border-rose-500/40 bg-rose-500/15 px-3 py-1 text-[11px] font-semibold text-rose-200 hover:bg-rose-500/25 disabled:opacity-50"
+                    >
+                      Uninstall Matrix
+                    </button>
                   </div>
                 </>
               )}

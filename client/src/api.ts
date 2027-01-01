@@ -35,6 +35,7 @@ import type {
   CloudflareStatusResponse,
   CloudflareTunnelDnsRecord,
   DockerConfig,
+  FluffyChatMatrixStatus,
   FluffyChatReleaseInfo,
   FluffyChatStatusResponse,
   PluginHostPreflight,
@@ -1389,6 +1390,63 @@ export const api = {
     request<{ ok: true; output: string }>(
       `/api/devices/${encodeURIComponent(id)}/plugins/fluffychat/uninstall`,
       { method: 'DELETE', body: JSON.stringify({ removeFiles }) }
+    ),
+  getFluffyChatMatrixStatus: (id: string) =>
+    request<FluffyChatMatrixStatus>(
+      `/api/devices/${encodeURIComponent(id)}/plugins/fluffychat/matrix/status`
+    ),
+  installFluffyChatMatrix: (
+    id: string,
+    payload: {
+      serverName: string;
+      port?: number;
+      allowRegistration?: boolean;
+      registrationToken?: string;
+      allowFederation?: boolean;
+      maxRequestSizeMb?: number;
+      pointFluffy?: boolean;
+      homeserverUrl?: string;
+    }
+  ) =>
+    request<{
+      ok: true;
+      version: string;
+      serverName: string;
+      port: number;
+      registrationToken: string;
+      homeserverUrl: string;
+      output: string;
+    }>(`/api/devices/${encodeURIComponent(id)}/plugins/fluffychat/matrix/install`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  fluffyChatMatrixService: (id: string, action: 'start' | 'stop' | 'restart') =>
+    request<{ ok: true; output: string }>(
+      `/api/devices/${encodeURIComponent(id)}/plugins/fluffychat/matrix/service`,
+      { method: 'POST', body: JSON.stringify({ action }) }
+    ),
+  saveFluffyChatMatrixConfig: (
+    id: string,
+    payload: {
+      allowRegistration?: boolean;
+      registrationToken?: string;
+      allowFederation?: boolean;
+      maxRequestSizeMb?: number;
+    }
+  ) =>
+    request<{ ok: true; output: string }>(
+      `/api/devices/${encodeURIComponent(id)}/plugins/fluffychat/matrix/config`,
+      { method: 'PUT', body: JSON.stringify(payload) }
+    ),
+  pointFluffyChatToMatrix: (id: string, payload: { homeserverUrl: string; lockPreset?: boolean }) =>
+    request<{ ok: true; output: string }>(
+      `/api/devices/${encodeURIComponent(id)}/plugins/fluffychat/matrix/point-fluffy`,
+      { method: 'POST', body: JSON.stringify(payload) }
+    ),
+  uninstallFluffyChatMatrix: (id: string, removeData = false) =>
+    request<{ ok: true; output: string }>(
+      `/api/devices/${encodeURIComponent(id)}/plugins/fluffychat/matrix/uninstall`,
+      { method: 'DELETE', body: JSON.stringify({ removeData }) }
     ),
 };
 

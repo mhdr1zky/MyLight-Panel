@@ -1019,6 +1019,24 @@ export interface FluffyChatReleaseInfo {
   releaseNotes: string;
 }
 
+export interface FluffyChatMatrixStatus {
+  arch: string;
+  installed: boolean;
+  serviceInstalled: boolean;
+  serviceActive: string;
+  version: string | null;
+  diskUsage: string;
+  memoryBytes: number;
+  config: {
+    serverName: string;
+    port: number;
+    allowRegistration: boolean;
+    registrationToken: string;
+    allowFederation: boolean;
+    maxRequestSizeMb: number;
+  } | null;
+}
+
 export interface SambaLiveProbe {
   sambaInstalled: boolean;
   running: boolean;

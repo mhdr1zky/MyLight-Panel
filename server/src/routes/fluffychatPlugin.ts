@@ -1,3 +1,4 @@
+import crypto from 'crypto';
 import { Router } from 'express';
 import { sshPool } from '../ssh/sshPool';
 import { pluginStore } from '../store/pluginStore';
@@ -13,6 +14,15 @@ const CONF_D = '/etc/nginx/conf.d/fluffychat.conf';
 const STANDALONE_SCRIPT = '/opt/fluffychat-server.js';
 const STANDALONE_UNIT = '/etc/systemd/system/fluffychat-web.service';
 const STANDALONE_SERVICE = 'fluffychat-web.service';
+const MATRIX_BIN = '/usr/local/bin/conduwuit';
+const MATRIX_ETC_DIR = '/etc/conduwuit';
+const MATRIX_CONFIG = '/etc/conduwuit/conduwuit.toml';
+const MATRIX_DATA_DIR = '/var/lib/conduwuit';
+const MATRIX_UNIT = '/etc/systemd/system/conduwuit.service';
+const MATRIX_SERVICE = 'conduwuit.service';
+const DEFAULT_MATRIX_PORT = 6167;
+const CONTINUWUITY_API = 'https://forgejo.ellis.link/api/v1/repos/continuwuation/continuwuity/releases/latest';
+const CONTINUWUITY_FALLBACK_TAG = 'v26.11.1';
 const GH_LATEST_URL = 'https://api.github.com/repos/krille-chan/fluffychat/releases/latest';
 const GH_FALLBACK_DOWNLOAD =
   'https://github.com/krille-chan/fluffychat/releases/latest/download/fluffychat-web.tar.gz';
@@ -88,7 +98,7 @@ function normalizeHomeserverUrl(raw: string): string {
   return `https://${clean}`;
 }
 
-function buildStandaloneServerJs(installDir: string, defaultSubpath = '/chat/'): string {
+function buildStandaloneServerJs(installDir: string, defaultSubpath = '/chat/', matrixPort = DEFAULT_MATRIX_PORT): string {
   const safeSub = defaultSubpath.startsWith('/') ? defaultSubpath : `/${defaultSubpath}`;
   const normSub = safeSub.endsWith('/') ? safeSub : `${safeSub}/`;
   return `const http = require('http');
@@ -100,6 +110,7 @@ const ROOT = ${JSON.stringify(installDir)};
 const PORT = Number(process.env.PORT) || 8088;
 const HOST = process.env.HOST || '127.0.0.1';
 const TS_SUBPATH = ${JSON.stringify(normSub)};
+const MATRIX_PORT = Number(process.env.MATRIX_PORT) || ${matrixPort};
 
 const MIME = {
   '.html': 'text/html; charset=utf-8',
@@ -142,17 +153,67 @@ function resolveBaseHref(req) {
   return '/';
 }
 
+function proxyToMatrix(req, res, targetPath) {
+  const headers = { ...req.headers };
+  headers.host = req.headers['x-forwarded-host'] || req.headers.host || '127.0.0.1:' + MATRIX_PORT;
+  const pReq = http.request(
+    {
+      hostname: '127.0.0.1',
+      port: MATRIX_PORT,
+      path: targetPath,
+      method: req.method,
+      headers,
+      timeout: 120000,
+    },
+    (pRes) => {
+      res.writeHead(pRes.statusCode || 502, pRes.headers);
+      pRes.pipe(res);
+    }
+  );
+  pReq.on('error', () => {
+    if (!res.headersSent) {
+      res.writeHead(502, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ errcode: 'M_UNKNOWN', error: 'Matrix server (conduwuit) tidak aktif di port ' + MATRIX_PORT }));
+    }
+  });
+  pReq.on('timeout', () => {
+    pReq.destroy();
+  });
+  req.pipe(pReq);
+}
+
 http.createServer((req, res) => {
-  if (req.method !== 'GET' && req.method !== 'HEAD') {
-    res.writeHead(405);
+  const rawUrl = req.url || '/';
+  let reqPath = '/';
+  try {
+    reqPath = decodeURIComponent(rawUrl.split('?')[0]);
+  } catch {
+    res.writeHead(400);
     res.end();
     return;
   }
-  let reqPath = '/';
-  try {
-    reqPath = decodeURIComponent((req.url || '/').split('?')[0]);
-  } catch {
-    res.writeHead(400);
+
+  // Forward Matrix client/server API directly to lightweight Continuwuity server
+  if (reqPath.startsWith('/_matrix/')) {
+    proxyToMatrix(req, res, rawUrl);
+    return;
+  }
+  if (reqPath === '/.well-known/matrix/client') {
+    const proto = String(req.headers['x-forwarded-proto'] || 'https').split(',')[0].trim() || 'https';
+    const host = String(req.headers['x-forwarded-host'] || req.headers.host || '127.0.0.1:' + PORT).split(',')[0].trim();
+    const baseHref = resolveBaseHref(req).replace(/\\/+$/, '');
+    const body = JSON.stringify({ 'm.homeserver': { base_url: proto + '://' + host + baseHref } });
+    res.writeHead(200, {
+      'Content-Type': 'application/json; charset=utf-8',
+      'Access-Control-Allow-Origin': '*',
+      'Cache-Control': 'no-store',
+    });
+    res.end(body);
+    return;
+  }
+
+  if (req.method !== 'GET' && req.method !== 'HEAD') {
+    res.writeHead(405);
     res.end();
     return;
   }
@@ -218,7 +279,7 @@ http.createServer((req, res) => {
   }
   fs.createReadStream(filePath).pipe(res);
 }).listen(PORT, HOST, () => {
-  console.log('[FluffyChat Web] Listening on http://' + HOST + ':' + PORT);
+  console.log('[FluffyChat Web] Listening on http://' + HOST + ':' + PORT + ' (Matrix proxy -> :' + MATRIX_PORT + ')');
 });
 `;
 }
@@ -1052,6 +1113,397 @@ router.delete('/:id/plugins/fluffychat/uninstall', async (req, res) => {
     res.status(400).json({
       error: err instanceof Error ? err.message : 'Gagal menghapus FluffyChat Web',
     });
+  }
+});
+
+// =========================================================================
+// 9) Lightweight Matrix Homeserver (Continuwuity / conduwuit static binary)
+// =========================================================================
+function assertValidMatrixServerName(raw: unknown): string {
+  const clean = String(raw || '').trim().toLowerCase().replace(/^https?:\/\//, '').replace(/\/.*$/, '');
+  if (!clean || clean.length > 253 || !/^[a-z0-9]([a-z0-9.-]*[a-z0-9])?(:\d{1,5})?$/.test(clean)) {
+    throw new Error('Server name Matrix tidak valid (contoh: chat.mhdrizky.my.id atau mail.tiger-fish.ts.net).');
+  }
+  return clean;
+}
+
+function buildConduwuitToml(opts: {
+  serverName: string;
+  port: number;
+  allowRegistration: boolean;
+  registrationToken: string;
+  allowFederation: boolean;
+  maxRequestSizeMb: number;
+}): string {
+  const lines = [
+    '# Managed by MyLight Panel — Lightweight Matrix Homeserver (Continuwuity)',
+    '[global]',
+    `server_name = ${JSON.stringify(opts.serverName)}`,
+    `database_path = ${JSON.stringify(MATRIX_DATA_DIR)}`,
+    'database_backend = "rocksdb"',
+    'db_cache_capacity_mb = 32.0',
+    `port = ${opts.port}`,
+    'address = ["127.0.0.1"]',
+    `max_request_size = ${Math.max(5, Math.min(50, opts.maxRequestSizeMb)) * 1024 * 1024}`,
+    `allow_registration = ${opts.allowRegistration ? 'true' : 'false'}`,
+    ...(opts.allowRegistration && opts.registrationToken
+      ? [`registration_token = ${JSON.stringify(opts.registrationToken)}`]
+      : []),
+    `allow_federation = ${opts.allowFederation ? 'true' : 'false'}`,
+    'allow_encryption = true',
+    'allow_check_for_updates = false',
+    'trusted_servers = ["matrix.org"]',
+    '',
+  ];
+  return lines.join('\n');
+}
+
+function buildConduwuitUnit(): string {
+  return [
+    '[Unit]',
+    'Description=Continuwuity Lightweight Matrix Homeserver',
+    'After=network.target',
+    '',
+    '[Service]',
+    'Type=simple',
+    `ExecStart=${MATRIX_BIN} -c ${MATRIX_CONFIG}`,
+    'Restart=always',
+    'RestartSec=5',
+    'MemoryMax=160M',
+    'LimitNOFILE=65536',
+    '',
+    '[Install]',
+    'WantedBy=multi-user.target',
+    '',
+  ].join('\n');
+}
+
+function parseConduwuitToml(toml: string) {
+  const getStr = (key: string): string => {
+    const m = toml.match(new RegExp(`^\\s*${key}\\s*=\\s*"([^"]*)"`, 'm'));
+    return m?.[1] || '';
+  };
+  const getNum = (key: string, fallback: number): number => {
+    const m = toml.match(new RegExp(`^\\s*${key}\\s*=\\s*(\\d+)`, 'm'));
+    return m ? Number(m[1]) : fallback;
+  };
+  const getBool = (key: string, fallback: boolean): boolean => {
+    const m = toml.match(new RegExp(`^\\s*${key}\\s*=\\s*(true|false)`, 'm'));
+    return m ? m[1] === 'true' : fallback;
+  };
+  return {
+    serverName: getStr('server_name'),
+    port: getNum('port', DEFAULT_MATRIX_PORT),
+    allowRegistration: getBool('allow_registration', false),
+    registrationToken: getStr('registration_token'),
+    allowFederation: getBool('allow_federation', false),
+    maxRequestSizeMb: Math.round(getNum('max_request_size', 20 * 1024 * 1024) / (1024 * 1024)),
+  };
+}
+
+async function fetchContinuwuityDownloadUrl(arch: string): Promise<{ tag: string; url: string }> {
+  const isArm = /aarch64|arm64/i.test(arch);
+  const isAmd = /x86_64|amd64/i.test(arch);
+  if (!isArm && !isAmd) {
+    throw new Error(`Arsitektur CPU "${arch}" belum didukung untuk binary statis Continuwuity (butuh amd64/arm64).`);
+  }
+  const wantName = isArm ? 'conduwuit-linux-static-arm64' : 'conduwuit-linux-static-amd64';
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 10000);
+    const resp = await fetch(CONTINUWUITY_API, {
+      headers: { 'User-Agent': 'MyLight-Panel' },
+      signal: controller.signal,
+    });
+    clearTimeout(timer);
+    if (resp.ok) {
+      const data = (await resp.json()) as {
+        tag_name?: string;
+        assets?: Array<{ name?: string; browser_download_url?: string }>;
+      };
+      const found = (data.assets || []).find((a) => a.name === wantName && a.browser_download_url);
+      if (found?.browser_download_url) {
+        return { tag: data.tag_name || CONTINUWUITY_FALLBACK_TAG, url: found.browser_download_url };
+      }
+    }
+  } catch {
+    // fallback below
+  }
+  return {
+    tag: CONTINUWUITY_FALLBACK_TAG,
+    url: `https://forgejo.ellis.link/continuwuation/continuwuity/releases/download/${CONTINUWUITY_FALLBACK_TAG}/${wantName}`,
+  };
+}
+
+router.get('/:id/plugins/fluffychat/matrix/status', async (req, res) => {
+  const deviceId = req.params.id;
+  try {
+    const cmd = [
+      'echo "===INFO==="',
+      'echo "arch=$(uname -m)"',
+      `echo "installed=$([ -x ${shellQuote(MATRIX_BIN)} ] && echo 1 || echo 0)"`,
+      `echo "serviceInstalled=$([ -f ${shellQuote(MATRIX_UNIT)} ] && echo 1 || echo 0)"`,
+      `echo "serviceActive=$(systemctl is-active ${MATRIX_SERVICE} 2>/dev/null | head -n 1 || echo inactive)"`,
+      `echo "version=$([ -f ${shellQuote(MATRIX_ETC_DIR)}/.mylight-version ] && head -n 1 ${shellQuote(MATRIX_ETC_DIR)}/.mylight-version || true)"`,
+      `echo "diskUsage=$([ -d ${shellQuote(MATRIX_DATA_DIR)} ] && du -sh ${shellQuote(MATRIX_DATA_DIR)} 2>/dev/null | awk '{print $1}' || echo 0)"`,
+      `MEM=$(systemctl show ${MATRIX_SERVICE} -p MemoryCurrent --value 2>/dev/null || echo 0)`,
+      'echo "memoryBytes=$MEM"',
+      'echo "===CONFIG==="',
+      `if [ -f ${shellQuote(MATRIX_CONFIG)} ]; then cat ${shellQuote(MATRIX_CONFIG)}; fi`,
+    ].join('\n');
+    const out = await sshPool.exec(deviceId, cmd, 15000);
+    const info = parseKeyValues(extractSection(out.stdout, 'INFO'));
+    const toml = extractSection(out.stdout, 'CONFIG');
+    const cfg = toml ? parseConduwuitToml(toml) : null;
+    res.json({
+      arch: info.arch || 'unknown',
+      installed: parseBool(info.installed),
+      serviceInstalled: parseBool(info.serviceInstalled),
+      serviceActive: (info.serviceActive || 'inactive').split(/\s+/)[0] || 'inactive',
+      version: (info.version || '').trim() || null,
+      diskUsage: (info.diskUsage || '').trim() || '0',
+      memoryBytes: Number(info.memoryBytes) || 0,
+      config: cfg,
+    });
+  } catch (err) {
+    res.status(502).json({
+      error: err instanceof Error ? err.message : 'Gagal membaca status Matrix server (Continuwuity)',
+    });
+  }
+});
+
+router.post('/:id/plugins/fluffychat/matrix/install', async (req, res) => {
+  const deviceId = req.params.id;
+  try {
+    const serverName = assertValidMatrixServerName(req.body?.serverName);
+    const port = assertValidListenPort(req.body?.port ?? DEFAULT_MATRIX_PORT);
+    const allowRegistration = req.body?.allowRegistration !== false;
+    const rawToken = String(req.body?.registrationToken || '').trim();
+    const registrationToken =
+      allowRegistration ? rawToken || crypto.randomBytes(8).toString('hex') : '';
+    const allowFederation = Boolean(req.body?.allowFederation);
+    const maxRequestSizeMb = Number(req.body?.maxRequestSizeMb || 20);
+    const pointFluffy = req.body?.pointFluffy !== false;
+    const homeserverUrl = String(req.body?.homeserverUrl || `https://${serverName}`).trim();
+
+    const archOut = await sshPool.exec(deviceId, 'uname -m', 10000);
+    const arch = archOut.stdout.trim();
+    const { tag, url } = await fetchContinuwuityDownloadUrl(arch);
+
+    const portInfo = await checkPortAvailability(deviceId, port);
+    if (!portInfo.free && !String(portInfo.process || '').includes('conduwuit')) {
+      res.status(400).json({
+        error: `Port Matrix :${port} sedang dipakai oleh "${portInfo.process}". Pilih port lain.`,
+      });
+      return;
+    }
+
+    const tomlB64 = Buffer.from(
+      buildConduwuitToml({
+        serverName,
+        port,
+        allowRegistration,
+        registrationToken,
+        allowFederation,
+        maxRequestSizeMb,
+      }),
+      'utf8'
+    ).toString('base64');
+    const unitB64 = Buffer.from(buildConduwuitUnit(), 'utf8').toString('base64');
+
+    const cmd = [
+      'set -e',
+      `mkdir -p ${shellQuote(MATRIX_ETC_DIR)} ${shellQuote(MATRIX_DATA_DIR)}`,
+      `URL=${shellQuote(url)}`,
+      'if command -v curl >/dev/null 2>&1; then',
+      `  curl -fsSL "$URL" -o ${shellQuote(MATRIX_BIN)}.tmp`,
+      'elif command -v wget >/dev/null 2>&1; then',
+      `  wget -qO ${shellQuote(MATRIX_BIN)}.tmp "$URL"`,
+      'else echo "ERROR:NO_CURL_WGET"; exit 1; fi',
+      `chmod 755 ${shellQuote(MATRIX_BIN)}.tmp`,
+      `mv -f ${shellQuote(MATRIX_BIN)}.tmp ${shellQuote(MATRIX_BIN)}`,
+      `echo ${shellQuote(tag)} > ${shellQuote(MATRIX_ETC_DIR)}/.mylight-version`,
+      `echo ${shellQuote(tomlB64)} | base64 -d > ${shellQuote(MATRIX_CONFIG)}`,
+      `chmod 600 ${shellQuote(MATRIX_CONFIG)}`,
+      `echo ${shellQuote(unitB64)} | base64 -d > ${shellQuote(MATRIX_UNIT)}`,
+      'systemctl daemon-reload',
+      `systemctl enable ${MATRIX_SERVICE} 2>&1`,
+      `systemctl restart ${MATRIX_SERVICE} 2>&1`,
+      'sleep 2',
+      `echo "ACTIVE=$(systemctl is-active ${MATRIX_SERVICE} 2>/dev/null | head -n 1 || echo inactive)"`,
+      `echo "CHECK=$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:${port}/_matrix/client/versions || echo 000)"`,
+      'echo "MATRIX_OK"',
+    ].join('\n');
+
+    const out = await sshPool.exec(deviceId, cmd, 180000);
+    if (out.code !== 0 || !out.stdout.includes('MATRIX_OK')) {
+      throw new Error(out.stderr.trim() || out.stdout.trim() || 'Gagal memasang server Matrix Continuwuity.');
+    }
+
+    // Upgrade standalone FluffyChat server so /_matrix/* & /.well-known/matrix/client proxy automatically
+    const installDir = getInstallDir(deviceId);
+    const saved = pluginStore.get(deviceId, 'fluffychat');
+    const savedCfg = (saved?.config || {}) as StoredFluffyConfig;
+    const fcPort = savedCfg.port || DEFAULT_PORT;
+    const proxyScriptB64 = Buffer.from(buildStandaloneServerJs(installDir, '/chat/', port), 'utf8').toString('base64');
+    await sshPool.exec(
+      deviceId,
+      [
+        `if [ -f ${shellQuote(STANDALONE_UNIT)} ]; then`,
+        `  echo ${shellQuote(proxyScriptB64)} | base64 -d > ${shellQuote(STANDALONE_SCRIPT)}`,
+        `  systemctl restart ${STANDALONE_SERVICE} 2>/dev/null || true`,
+        'fi',
+      ].join('\n'),
+      20000
+    );
+
+    if (pointFluffy) {
+      const cfgPatch = [
+        `if [ -f ${shellQuote(installDir)}/config.json ]; then`,
+        `  python3 -c "import json; p=${JSON.stringify(`${installDir}/config.json`)}; d=json.load(open(p)); d['defaultHomeserver']=${JSON.stringify(homeserverUrl)}; open(p,'w').write(json.dumps(d,indent=2)+'\\n')" 2>/dev/null || true`,
+        'fi',
+      ].join('\n');
+      await sshPool.exec(deviceId, cfgPatch, 10000).catch(() => null);
+    }
+
+    res.json({
+      ok: true,
+      version: tag,
+      serverName,
+      port,
+      registrationToken,
+      homeserverUrl,
+      output: `Server Matrix ringan (Continuwuity ${tag}) aktif di 127.0.0.1:${port} & otomatis di-proxy lewat FluffyChat (:${fcPort}/_matrix/*).`,
+    });
+  } catch (err) {
+    res.status(400).json({
+      error: err instanceof Error ? err.message : 'Gagal memasang server Matrix Continuwuity',
+    });
+  }
+});
+
+router.post('/:id/plugins/fluffychat/matrix/service', async (req, res) => {
+  const deviceId = req.params.id;
+  const action = String(req.body?.action || '').trim();
+  if (!['start', 'stop', 'restart'].includes(action)) {
+    res.status(400).json({ error: 'Aksi harus start, stop, atau restart.' });
+    return;
+  }
+  try {
+    const out = await sshPool.exec(
+      deviceId,
+      `systemctl ${action} ${MATRIX_SERVICE} 2>&1; echo "ACTIVE=$(systemctl is-active ${MATRIX_SERVICE} 2>/dev/null | head -n 1 || echo inactive)"`,
+      20000
+    );
+    if (out.code !== 0) {
+      res.status(400).json({ error: out.stderr.trim() || out.stdout.trim() || `Gagal ${action} conduwuit.` });
+      return;
+    }
+    res.json({ ok: true, output: `Service Matrix (conduwuit) berhasil di-${action}.` });
+  } catch (err) {
+    res.status(502).json({ error: err instanceof Error ? err.message : 'Gagal mengontrol service Matrix' });
+  }
+});
+
+router.put('/:id/plugins/fluffychat/matrix/config', async (req, res) => {
+  const deviceId = req.params.id;
+  try {
+    const readOut = await sshPool.exec(deviceId, `cat ${shellQuote(MATRIX_CONFIG)} 2>/dev/null || true`, 10000);
+    if (!readOut.stdout.trim()) {
+      res.status(400).json({ error: 'Konfigurasi Matrix belum ada. Install server Matrix terlebih dahulu.' });
+      return;
+    }
+    const existing = parseConduwuitToml(readOut.stdout);
+    const serverName = existing.serverName || assertValidMatrixServerName(req.body?.serverName);
+    const port = assertValidListenPort(req.body?.port ?? existing.port);
+    const allowRegistration =
+      req.body?.allowRegistration !== undefined ? Boolean(req.body.allowRegistration) : existing.allowRegistration;
+    const registrationToken =
+      req.body?.registrationToken !== undefined
+        ? String(req.body.registrationToken).trim()
+        : existing.registrationToken;
+    const allowFederation =
+      req.body?.allowFederation !== undefined ? Boolean(req.body.allowFederation) : existing.allowFederation;
+    const maxRequestSizeMb = Number(req.body?.maxRequestSizeMb ?? existing.maxRequestSizeMb) || 20;
+
+    const tomlB64 = Buffer.from(
+      buildConduwuitToml({
+        serverName,
+        port,
+        allowRegistration,
+        registrationToken: allowRegistration ? registrationToken : '',
+        allowFederation,
+        maxRequestSizeMb,
+      }),
+      'utf8'
+    ).toString('base64');
+
+    const cmd = [
+      'set -e',
+      `cp ${shellQuote(MATRIX_CONFIG)} ${shellQuote(MATRIX_CONFIG)}.bak`,
+      `echo ${shellQuote(tomlB64)} | base64 -d > ${shellQuote(MATRIX_CONFIG)}`,
+      `chmod 600 ${shellQuote(MATRIX_CONFIG)}`,
+      `systemctl restart ${MATRIX_SERVICE} 2>&1`,
+      'echo "SAVED_OK"',
+    ].join('\n');
+    const out = await sshPool.exec(deviceId, cmd, 25000);
+    if (out.code !== 0 || !out.stdout.includes('SAVED_OK')) {
+      throw new Error(out.stderr.trim() || out.stdout.trim() || 'Gagal menyimpan konfigurasi Matrix.');
+    }
+    res.json({ ok: true, output: 'Pengaturan server Matrix disimpan & conduwuit di-restart.' });
+  } catch (err) {
+    res.status(400).json({ error: err instanceof Error ? err.message : 'Gagal menyimpan konfigurasi Matrix' });
+  }
+});
+
+router.post('/:id/plugins/fluffychat/matrix/point-fluffy', async (req, res) => {
+  const deviceId = req.params.id;
+  try {
+    const installDir = getInstallDir(deviceId);
+    const homeserverUrl = String(req.body?.homeserverUrl || '').trim();
+    const lockPreset = Boolean(req.body?.lockPreset);
+    if (!homeserverUrl) {
+      res.status(400).json({ error: 'URL homeserver wajib diisi.' });
+      return;
+    }
+    const cmd = [
+      `python3 -c "import json; p=${JSON.stringify(`${installDir}/config.json`)}; d=json.load(open(p)); d['defaultHomeserver']=${JSON.stringify(homeserverUrl)}; d['presetHomeserver']=${JSON.stringify(lockPreset ? homeserverUrl : '')}; open(p,'w').write(json.dumps(d,indent=2)+'\\n')"`,
+      'echo "POINTED_OK"',
+    ].join('\n');
+    const out = await sshPool.exec(deviceId, cmd, 12000);
+    if (out.code !== 0) {
+      throw new Error(out.stderr.trim() || out.stdout.trim() || 'Gagal mengarahkan config.json FluffyChat.');
+    }
+    res.json({
+      ok: true,
+      output: `FluffyChat diarahkan ke ${homeserverUrl}${lockPreset ? ' (dikunci)' : ''}. Refresh browser untuk melihat perubahan.`,
+    });
+  } catch (err) {
+    res.status(400).json({ error: err instanceof Error ? err.message : 'Gagal mengarahkan FluffyChat' });
+  }
+});
+
+router.delete('/:id/plugins/fluffychat/matrix/uninstall', async (req, res) => {
+  const deviceId = req.params.id;
+  const removeData = Boolean(req.body?.removeData);
+  try {
+    const cmd = [
+      `systemctl stop ${MATRIX_SERVICE} 2>/dev/null || true`,
+      `systemctl disable ${MATRIX_SERVICE} 2>/dev/null || true`,
+      `rm -f ${shellQuote(MATRIX_UNIT)} ${shellQuote(MATRIX_BIN)}`,
+      removeData ? `rm -rf ${shellQuote(MATRIX_DATA_DIR)} ${shellQuote(MATRIX_ETC_DIR)}` : 'true',
+      'systemctl daemon-reload 2>/dev/null || true',
+      'echo "REMOVED_OK"',
+    ].join('\n');
+    await sshPool.exec(deviceId, cmd, 25000);
+    res.json({
+      ok: true,
+      output: removeData
+        ? 'Server Matrix (Continuwuity) dan seluruh database chat telah dihapus.'
+        : 'Server Matrix dihapus (database /var/lib/conduwuit tetap disimpan).',
+    });
+  } catch (err) {
+    res.status(400).json({ error: err instanceof Error ? err.message : 'Gagal menghapus server Matrix' });
   }
 });
 
