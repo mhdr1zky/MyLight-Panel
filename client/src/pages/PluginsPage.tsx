@@ -1237,7 +1237,9 @@ export function PluginsPage({
                   <div className="mt-3 flex flex-wrap items-center gap-1.5">
                     {fcLive.fluffychatInstalled ? (
                       <>
-                        {servicePill('Nginx', fcLive.services.nginx)}
+                        {fcLive.fluffychatMode === 'standalone'
+                          ? servicePill('Standalone', fcLive.services.standalone || 'inactive')
+                          : servicePill('Nginx', fcLive.services.nginx)}
                         <span className="rounded-lg border border-violet-500/30 bg-violet-500/10 px-2 py-0.5 text-[10px] font-medium text-violet-300">
                           Port: :{fcLive.fluffychatPort}
                         </span>

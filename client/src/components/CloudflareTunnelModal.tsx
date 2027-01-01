@@ -1462,6 +1462,18 @@ export function CloudflareTunnelModal({
               </div>
             ) : (
               <div className="space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-orange-500/30 bg-orange-500/10 p-3 text-[11px] text-orange-100">
+                  <span className="leading-relaxed">
+                    <strong>Info:</strong> Login <code>cert.pem</code> (CLI) hanya bisa menampilkan daftar nama/ID tunnel &amp; memasang service. Untuk <strong>melihat &amp; mengedit isi Public Hostnames</strong> di dalam tunnel (mis. <code>novnc</code>), Cloudflare mewajibkan <strong>API Token</strong>.
+                  </span>
+                  <button
+                    onClick={() => setTab(status?.apiAuth.connected ? 'api' : 'auth')}
+                    className="shrink-0 rounded-lg bg-orange-600 px-2.5 py-1 text-[10px] font-semibold text-white hover:bg-orange-500"
+                  >
+                    {status?.apiAuth.connected ? 'Buka Tab Tunnel API' : 'Login API Token'}
+                  </button>
+                </div>
+
                 <div className="flex flex-wrap items-center gap-2">
                   <input
                     value={newLocalTunnelName}

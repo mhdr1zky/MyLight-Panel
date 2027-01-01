@@ -1285,6 +1285,14 @@ export const api = {
       { method: 'POST', body: JSON.stringify({ name }) }
     ),
   // FluffyChat Web Plugin
+  checkFluffyChatPort: (id: string, port: number) =>
+    request<{
+      port: number;
+      free: boolean;
+      usedByCurrentFluffy: boolean;
+      process: string | null;
+      suggestedPort: number;
+    }>(`/api/devices/${encodeURIComponent(id)}/plugins/fluffychat/check-port?port=${port}`),
   getFluffyChatStatus: (id: string) =>
     request<FluffyChatStatusResponse>(
       `/api/devices/${encodeURIComponent(id)}/plugins/fluffychat/status`
@@ -1299,6 +1307,7 @@ export const api = {
       installDir?: string;
       port?: number;
       serverName?: string;
+      serverMode?: 'standalone' | 'nginx' | 'auto';
       applicationName?: string;
       defaultHomeserver?: string;
       presetHomeserver?: string;
@@ -1314,6 +1323,7 @@ export const api = {
       installDir: string;
       port: number;
       serverName: string;
+      serverMode?: 'standalone' | 'nginx';
       output: string;
     }>(`/api/devices/${encodeURIComponent(id)}/plugins/fluffychat/install`, {
       method: 'POST',
@@ -1326,9 +1336,15 @@ export const api = {
     ),
   updateFluffyChatRouting: (
     id: string,
-    payload: { installDir?: string; port: number; serverName?: string; enable?: boolean }
+    payload: {
+      installDir?: string;
+      port: number;
+      serverName?: string;
+      serverMode?: 'standalone' | 'nginx' | 'auto';
+      enable?: boolean;
+    }
   ) =>
-    request<{ ok: true; port: number; serverName: string; configPath: string; output: string }>(
+    request<{ ok: true; port: number; serverName: string; serverMode?: string; configPath: string; output: string }>(
       `/api/devices/${encodeURIComponent(id)}/plugins/fluffychat/routing`,
       { method: 'PUT', body: JSON.stringify(payload) }
     ),

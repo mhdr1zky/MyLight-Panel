@@ -879,10 +879,12 @@ export interface FluffyChatLiveProbe {
   fluffychatSiteEnabled: boolean;
   fluffychatPort: number;
   fluffychatHomeserver: string | null;
+  fluffychatMode?: 'standalone' | 'nginx' | 'none';
   nginxInstalled: boolean;
   running: boolean;
   services: {
     nginx: string;
+    standalone?: string;
   };
   warnings: string[];
 }
@@ -982,6 +984,10 @@ export interface FluffyChatStatusResponse {
   installed: boolean;
   installedVersion: string | null;
   diskUsage: string;
+  standaloneInstalled?: boolean;
+  standaloneActive?: string;
+  serverMode?: 'standalone' | 'nginx' | 'none';
+  serviceActive?: boolean;
   nginxInstalled: boolean;
   nginxActive: string;
   nginxConfigPath: string | null;

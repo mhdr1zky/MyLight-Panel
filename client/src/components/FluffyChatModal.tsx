@@ -45,7 +45,16 @@ export function FluffyChatModal({
   // Install & update
   const [installDir, setInstallDir] = useState('/var/www/fluffychat');
   const [port, setPort] = useState(8088);
+  const [serverMode, setServerMode] = useState<'standalone' | 'nginx' | 'auto'>('auto');
   const [serverName, setServerName] = useState('_');
+  const [checkingPort, setCheckingPort] = useState(false);
+  const [portCheck, setPortCheck] = useState<{
+    port: number;
+    free: boolean;
+    usedByCurrentFluffy: boolean;
+    process: string | null;
+    suggestedPort: number;
+  } | null>(null);
   const [releaseInfo, setReleaseInfo] = useState<FluffyChatReleaseInfo | null>(null);
   const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [removeFiles, setRemoveFiles] = useState(false);
@@ -74,6 +83,15 @@ export function FluffyChatModal({
     setStatus(res);
     setInstallDir(res.installDir || '/var/www/fluffychat');
     setPort(res.port || 8088);
+    setServerMode(
+      res.standaloneInstalled
+        ? 'standalone'
+        : res.serverMode === 'nginx' && res.nginxInstalled
+        ? 'nginx'
+        : res.nginxInstalled
+        ? 'auto'
+        : 'standalone'
+    );
     setServerName(res.serverName || '_');
     const c = res.configJson || {};
     setAppName(String(c.applicationName ?? 'FluffyChat'));
@@ -107,12 +125,25 @@ export function FluffyChatModal({
     );
   };
 
+  const handleCheckPort = async (targetPort = port) => {
+    setCheckingPort(true);
+    try {
+      const res = await api.checkFluffyChatPort(deviceId, targetPort);
+      setPortCheck(res);
+    } catch (err) {
+      onNotify('error', err instanceof Error ? err.message : 'Gagal memeriksa port');
+    } finally {
+      setCheckingPort(false);
+    }
+  };
+
   const handleInstallOrUpdate = async (isUpdate: boolean) => {
     setBusy(true);
     try {
       const res = await api.installFluffyChat(deviceId, {
         installDir: installDir.trim() || '/var/www/fluffychat',
         port,
+        serverMode,
         serverName: serverName.trim() || '_',
         applicationName: appName.trim() || 'FluffyChat',
         defaultHomeserver: defaultHomeserver.trim() || 'matrix.org',
@@ -171,14 +202,16 @@ export function FluffyChatModal({
       const res = await api.updateFluffyChatRouting(deviceId, {
         installDir,
         port,
+        serverMode,
         serverName: serverName.trim() || '_',
         enable: true,
       });
+      setPortCheck(null);
       onNotify('success', res.output);
       await loadStatus();
       onChanged?.();
     } catch (err) {
-      onNotify('error', err instanceof Error ? err.message : 'Gagal menyimpan routing Nginx');
+      onNotify('error', err instanceof Error ? err.message : 'Gagal menyimpan routing port');
     } finally {
       setBusy(false);
     }
@@ -323,12 +356,16 @@ export function FluffyChatModal({
             )}
             <span
               className={`rounded-full border px-2 py-0.5 font-semibold ${
-                status.nginxActive === 'active'
+                status.standaloneInstalled || !status.nginxInstalled
+                  ? 'border-sky-500/30 bg-sky-500/10 text-sky-300'
+                  : status.nginxActive === 'active'
                   ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-300'
                   : 'border-amber-500/30 bg-amber-500/10 text-amber-300'
               }`}
             >
-              Nginx: {status.nginxInstalled ? status.nginxActive : 'belum terpasang'}
+              {status.standaloneInstalled || !status.nginxInstalled
+                ? `Standalone: ${status.standaloneActive || 'inactive'}`
+                : `Nginx: ${status.nginxActive}`}
             </span>
             <span
               className={`rounded-full border px-2 py-0.5 font-semibold ${
@@ -337,7 +374,7 @@ export function FluffyChatModal({
                   : 'border-slate-700 bg-slate-900 text-slate-400'
               }`}
             >
-              Vhost: {status.siteEnabled ? `Aktif (:${status.port})` : 'Mati'}
+              {status.siteEnabled ? `Aktif (127.0.0.1:${status.port})` : 'Mati'}
             </span>
           </div>
         )}
@@ -390,15 +427,28 @@ export function FluffyChatModal({
                       />
                     </div>
                     <div>
-                      <label className="mb-1 block text-[10px] font-semibold text-slate-400">Port Nginx</label>
-                      <input
-                        type="number"
-                        min={1}
-                        max={65535}
-                        value={port}
-                        onChange={(e) => setPort(Number(e.target.value))}
-                        className="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs text-slate-100"
-                      />
+                      <label className="mb-1 block text-[10px] font-semibold text-slate-400">Port (otomatis dicek bentrok)</label>
+                      <div className="flex gap-1.5">
+                        <input
+                          type="number"
+                          min={1}
+                          max={65535}
+                          value={port}
+                          onChange={(e) => {
+                            setPort(Number(e.target.value));
+                            setPortCheck(null);
+                          }}
+                          className="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs text-slate-100"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => void handleCheckPort(port)}
+                          disabled={checkingPort}
+                          className="shrink-0 rounded-lg border border-cyan-500/40 bg-cyan-500/10 px-2.5 py-1 text-[10px] font-semibold text-cyan-200 hover:bg-cyan-500/20"
+                        >
+                          {checkingPort ? 'Cek...' : 'Cek Port'}
+                        </button>
+                      </div>
                     </div>
                     <div>
                       <label className="mb-1 block text-[10px] font-semibold text-slate-400">Default Homeserver Matrix</label>
@@ -419,9 +469,38 @@ export function FluffyChatModal({
                       />
                     </div>
                   </div>
+                  {portCheck && (
+                    <div
+                      className={`flex flex-wrap items-center justify-between gap-2 rounded-xl border p-2.5 text-[11px] ${
+                        portCheck.free
+                          ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-200'
+                          : 'border-rose-500/30 bg-rose-500/10 text-rose-200'
+                      }`}
+                    >
+                      <span>
+                        {portCheck.free
+                          ? portCheck.usedByCurrentFluffy
+                            ? `Port :${portCheck.port} dipakai FluffyChat saat ini (aman).`
+                            : `Port :${portCheck.port} bebas dan siap dipakai!`
+                          : `Port :${portCheck.port} bentrok (dipakai oleh "${portCheck.process}").`}
+                      </span>
+                      {!portCheck.free && portCheck.suggestedPort !== portCheck.port && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setPort(portCheck.suggestedPort);
+                            setPortCheck(null);
+                          }}
+                          className="rounded-lg bg-emerald-600 px-2.5 py-1 text-[10px] font-semibold text-white hover:bg-emerald-500"
+                        >
+                          Pakai :{portCheck.suggestedPort}
+                        </button>
+                      )}
+                    </div>
+                  )}
                   {!status?.nginxInstalled && (
-                    <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 p-2.5 text-[11px] text-amber-200">
-                      Nginx belum terpasang. File FluffyChat tetap akan diunduh, lalu Anda dapat mengaktifkan Nginx lewat plugin <strong>Web Stack</strong>.
+                    <div className="rounded-xl border border-sky-500/30 bg-sky-500/10 p-2.5 text-[11px] text-sky-200">
+                      Mode <strong>Standalone (Node.js)</strong> otomatis dipakai karena Nginx tidak terpasang — tidak mengganggu Apache/aaPanel dan langsung aktif di <code>127.0.0.1:{port}</code>.
                     </div>
                   )}
                   <button
@@ -521,19 +600,45 @@ export function FluffyChatModal({
           ) : tab === 'routing' ? (
             <div className="space-y-4">
               <div className="space-y-3 rounded-2xl border border-slate-800 bg-slate-950/60 p-4">
-                <h4 className="font-bold text-slate-100">Routing Nginx</h4>
+                <h4 className="font-bold text-slate-100">Atur Port &amp; Server FluffyChat</h4>
                 <div className="grid gap-3 sm:grid-cols-2">
                   <div>
                     <label className="mb-1 block text-[10px] font-semibold text-slate-400">Port Listen</label>
-                    <input
-                      type="number"
-                      min={1}
-                      max={65535}
-                      value={port}
-                      onChange={(e) => setPort(Number(e.target.value))}
-                      className="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs text-slate-100"
-                    />
+                    <div className="flex gap-1.5">
+                      <input
+                        type="number"
+                        min={1}
+                        max={65535}
+                        value={port}
+                        onChange={(e) => {
+                          setPort(Number(e.target.value));
+                          setPortCheck(null);
+                        }}
+                        className="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs text-slate-100"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => void handleCheckPort(port)}
+                        disabled={checkingPort}
+                        className="shrink-0 rounded-lg border border-cyan-500/40 bg-cyan-500/10 px-2.5 py-1 text-[10px] font-semibold text-cyan-200 hover:bg-cyan-500/20"
+                      >
+                        {checkingPort ? 'Cek...' : 'Cek Port'}
+                      </button>
+                    </div>
                   </div>
+                  <div>
+                    <label className="mb-1 block text-[10px] font-semibold text-slate-400">Mode Web Server</label>
+                    <select
+                      value={serverMode}
+                      onChange={(e) => setServerMode(e.target.value as 'standalone' | 'nginx' | 'auto')}
+                      className="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs text-slate-100"
+                    >
+                      <option value="standalone">Standalone (Node.js — tanpa Nginx, aman Apache/aaPanel)</option>
+                      {status?.nginxInstalled && <option value="nginx">Nginx Vhost</option>}
+                    </select>
+                  </div>
+                </div>
+                {serverMode === 'nginx' && (
                   <div>
                     <label className="mb-1 block text-[10px] font-semibold text-slate-400">Domain (server_name)</label>
                     <input
@@ -543,7 +648,36 @@ export function FluffyChatModal({
                       className="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs text-slate-100"
                     />
                   </div>
-                </div>
+                )}
+                {portCheck && (
+                  <div
+                    className={`flex flex-wrap items-center justify-between gap-2 rounded-xl border p-2.5 text-[11px] ${
+                      portCheck.free
+                        ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-200'
+                        : 'border-rose-500/30 bg-rose-500/10 text-rose-200'
+                    }`}
+                  >
+                    <span>
+                      {portCheck.free
+                        ? portCheck.usedByCurrentFluffy
+                          ? `Port :${portCheck.port} dipakai FluffyChat saat ini (aman).`
+                          : `Port :${portCheck.port} bebas dan siap dipakai!`
+                        : `Port :${portCheck.port} bentrok (dipakai oleh "${portCheck.process}").`}
+                    </span>
+                    {!portCheck.free && portCheck.suggestedPort !== portCheck.port && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setPort(portCheck.suggestedPort);
+                          setPortCheck(null);
+                        }}
+                        className="rounded-lg bg-emerald-600 px-2.5 py-1 text-[10px] font-semibold text-white hover:bg-emerald-500"
+                      >
+                        Pakai :{portCheck.suggestedPort}
+                      </button>
+                    )}
+                  </div>
+                )}
                 <div className="flex justify-end">
                   <button
                     onClick={() => void handleSaveRouting()}
@@ -551,7 +685,7 @@ export function FluffyChatModal({
                     className="inline-flex items-center gap-1.5 rounded-lg bg-violet-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-violet-500 disabled:opacity-50"
                   >
                     <Save className="h-3.5 w-3.5" />
-                    Terapkan Routing Nginx
+                    Terapkan Port &amp; Aktifkan
                   </button>
                 </div>
               </div>

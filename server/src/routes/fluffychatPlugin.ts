@@ -10,14 +10,20 @@ const DEFAULT_PORT = 8088;
 const SITES_AVAIL = '/etc/nginx/sites-available/fluffychat';
 const SITES_ENABLED = '/etc/nginx/sites-enabled/fluffychat';
 const CONF_D = '/etc/nginx/conf.d/fluffychat.conf';
+const STANDALONE_SCRIPT = '/opt/fluffychat-server.js';
+const STANDALONE_UNIT = '/etc/systemd/system/fluffychat-web.service';
+const STANDALONE_SERVICE = 'fluffychat-web.service';
 const GH_LATEST_URL = 'https://api.github.com/repos/krille-chan/fluffychat/releases/latest';
 const GH_FALLBACK_DOWNLOAD =
   'https://github.com/krille-chan/fluffychat/releases/latest/download/fluffychat-web.tar.gz';
+
+type ServerMode = 'standalone' | 'nginx';
 
 interface StoredFluffyConfig {
   installDir?: string;
   port?: number;
   serverName?: string;
+  serverMode?: ServerMode;
 }
 
 function parseBool(v: string | undefined): boolean {
@@ -78,10 +84,115 @@ function assertValidServerName(raw: unknown): string {
 function normalizeHomeserverUrl(raw: string): string {
   const clean = raw.trim().replace(/\/+$/, '');
   if (!clean) return '';
-  if (/^https?:\/\//i.test(clean)) {
-    return clean;
-  }
+  if (/^https?:\/\//i.test(clean)) return clean;
   return `https://${clean}`;
+}
+
+function buildStandaloneServerJs(installDir: string): string {
+  return `const http = require('http');
+const fs = require('fs');
+const path = require('path');
+
+const ROOT = ${JSON.stringify(installDir)};
+const PORT = Number(process.env.PORT) || 8088;
+const HOST = process.env.HOST || '127.0.0.1';
+
+const MIME = {
+  '.html': 'text/html; charset=utf-8',
+  '.js': 'application/javascript; charset=utf-8',
+  '.mjs': 'application/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.json': 'application/json; charset=utf-8',
+  '.wasm': 'application/wasm',
+  '.svg': 'image/svg+xml',
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.gif': 'image/gif',
+  '.webp': 'image/webp',
+  '.ico': 'image/x-icon',
+  '.ttf': 'font/ttf',
+  '.otf': 'font/otf',
+  '.woff': 'font/woff',
+  '.woff2': 'font/woff2',
+  '.mp3': 'audio/mpeg',
+  '.ogg': 'audio/ogg',
+  '.wav': 'audio/wav',
+  '.txt': 'text/plain; charset=utf-8',
+  '.map': 'application/json; charset=utf-8',
+};
+
+const NO_CACHE = new Set(['/config.json', '/index.html', '/flutter_service_worker.js', '/version.json']);
+
+http.createServer((req, res) => {
+  if (req.method !== 'GET' && req.method !== 'HEAD') {
+    res.writeHead(405);
+    res.end();
+    return;
+  }
+  let reqPath = '/';
+  try {
+    reqPath = decodeURIComponent((req.url || '/').split('?')[0]);
+  } catch {
+    res.writeHead(400);
+    res.end();
+    return;
+  }
+  const rel = path.normalize(reqPath).replace(/^(\\.\\.(\\/|\\\\|$))+/, '').replace(/^[/\\\\]+/, '');
+  let filePath = path.resolve(ROOT, rel || 'index.html');
+  if (filePath !== ROOT && !filePath.startsWith(ROOT + path.sep)) {
+    res.writeHead(403);
+    res.end();
+    return;
+  }
+  if (!fs.existsSync(filePath) || fs.statSync(filePath).isDirectory()) {
+    if (reqPath.startsWith('/assets/') || path.extname(reqPath)) {
+      res.writeHead(404);
+      res.end('Not found');
+      return;
+    }
+    filePath = path.join(ROOT, 'index.html');
+  }
+  const ext = path.extname(filePath).toLowerCase();
+  res.setHeader('Content-Type', MIME[ext] || 'application/octet-stream');
+  if (NO_CACHE.has('/' + rel) || filePath === path.join(ROOT, 'index.html')) {
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+  } else {
+    res.setHeader('Cache-Control', 'public, max-age=86400');
+  }
+  const stat = fs.statSync(filePath);
+  res.setHeader('Content-Length', stat.size);
+  res.writeHead(200);
+  if (req.method === 'HEAD') {
+    res.end();
+    return;
+  }
+  fs.createReadStream(filePath).pipe(res);
+}).listen(PORT, HOST, () => {
+  console.log('[FluffyChat Web] Listening on http://' + HOST + ':' + PORT);
+});
+`;
+}
+
+function buildStandaloneUnit(port: number, host = '127.0.0.1'): string {
+  return [
+    '[Unit]',
+    'Description=FluffyChat Web Static Server',
+    'After=network.target',
+    '',
+    '[Service]',
+    'Type=simple',
+    `ExecStart=/usr/bin/node ${STANDALONE_SCRIPT}`,
+    `Environment=HOST=${host}`,
+    `Environment=PORT=${port}`,
+    'Restart=always',
+    'RestartSec=3',
+    'MemoryMax=64M',
+    '',
+    '[Install]',
+    'WantedBy=multi-user.target',
+    '',
+  ].join('\n');
 }
 
 function buildNginxConfig(installDir: string, port: number, serverName: string): string {
@@ -99,7 +210,6 @@ function buildNginxConfig(installDir: string, port: number, serverName: string):
     '    gzip_vary on;',
     '    gzip_types text/plain text/css application/javascript application/json application/wasm image/svg+xml;',
     '',
-    '    # Always reload config.json and index.html immediately when changed',
     '    location ~* ^/(config\\.json|index\\.html|flutter_service_worker\\.js)$ {',
     '        add_header Cache-Control "no-store, no-cache, must-revalidate";',
     '        try_files $uri =404;',
@@ -113,6 +223,47 @@ function buildNginxConfig(installDir: string, port: number, serverName: string):
   ].join('\n');
 }
 
+async function checkPortAvailability(deviceId: string, port: number): Promise<{
+  port: number;
+  free: boolean;
+  usedByCurrentFluffy: boolean;
+  process: string | null;
+  suggestedPort: number;
+}> {
+  const cmd = [
+    `P=${port}`,
+    'FC_PID=$(systemctl show fluffychat-web.service -p MainPID --value 2>/dev/null || echo 0)',
+    'MATCH=$(ss -tlnp 2>/dev/null | awk -v p=":$P" \'NR>1 && ($4 ~ p"$") {print $0; exit}\' || true)',
+    'if [ -z "$MATCH" ]; then',
+    '  echo "FREE=1"',
+    '  echo "BY_FC=0"',
+    '  echo "PROC="',
+    'else',
+    '  echo "FREE=0"',
+    '  if [ "$FC_PID" != "0" ] && echo "$MATCH" | grep -q "pid=$FC_PID,"; then echo "BY_FC=1"; else echo "BY_FC=0"; fi',
+    '  PROC=$(echo "$MATCH" | grep -oE \'"[^"]+"\' | head -n 1 | tr -d \'"\' || true)',
+    '  echo "PROC=${PROC:-dipakai proses lain}"',
+    'fi',
+    'SUGGEST=$P',
+    'for cand in $P 8088 8089 8090 8091 8181 8282 8383 8444 8889 3080 3088; do',
+    '  if ! ss -tln 2>/dev/null | awk \'NR>1 {print $4}\' | grep -qE ":${cand}$"; then SUGGEST=$cand; break; fi',
+    'done',
+    'echo "SUGGEST=$SUGGEST"',
+  ].join('\n');
+
+  const out = await sshPool.exec(deviceId, cmd, 12000);
+  const kv = parseKeyValues(out.stdout);
+  const rawFree = parseBool(kv.FREE);
+  const byFc = parseBool(kv.BY_FC);
+  return {
+    port,
+    free: rawFree || byFc,
+    usedByCurrentFluffy: byFc,
+    process: rawFree ? null : kv.PROC || 'proses lain',
+    suggestedPort: Number(kv.SUGGEST) || port,
+  };
+}
+
 async function fetchLatestRelease(): Promise<{
   latestVersion: string;
   downloadUrl: string;
@@ -124,10 +275,7 @@ async function fetchLatestRelease(): Promise<{
   const timer = setTimeout(() => controller.abort(), 12000);
   try {
     const resp = await fetch(GH_LATEST_URL, {
-      headers: {
-        Accept: 'application/vnd.github+json',
-        'User-Agent': 'MyLight-Panel',
-      },
+      headers: { Accept: 'application/vnd.github+json', 'User-Agent': 'MyLight-Panel' },
       signal: controller.signal,
     });
     if (!resp.ok) {
@@ -172,6 +320,51 @@ async function fetchLatestRelease(): Promise<{
   }
 }
 
+async function applyStandaloneService(
+  deviceId: string,
+  installDir: string,
+  port: number,
+  enable: boolean
+): Promise<{ output: string }> {
+  const portInfo = await checkPortAvailability(deviceId, port);
+  if (!portInfo.free) {
+    throw new Error(
+      `Port :${port} sedang dipakai oleh "${portInfo.process}". Gunakan port lain yang bebas (saran: :${portInfo.suggestedPort}).`
+    );
+  }
+
+  const scriptB64 = Buffer.from(buildStandaloneServerJs(installDir), 'utf8').toString('base64');
+  const unitB64 = Buffer.from(buildStandaloneUnit(port, '127.0.0.1'), 'utf8').toString('base64');
+  const cmd = [
+    'set -e',
+    'NODE_BIN=$(command -v node 2>/dev/null || ls /usr/bin/node /usr/local/bin/node 2>/dev/null | head -n 1 || true)',
+    'if [ -z "$NODE_BIN" ]; then echo "ERROR:NO_NODE"; exit 1; fi',
+    `echo ${shellQuote(scriptB64)} | base64 -d > ${shellQuote(STANDALONE_SCRIPT)}`,
+    `echo ${shellQuote(unitB64)} | base64 -d > ${shellQuote(STANDALONE_UNIT)}`,
+    `sed -i "s|/usr/bin/node|$NODE_BIN|" ${shellQuote(STANDALONE_UNIT)}`,
+    'systemctl daemon-reload',
+    enable
+      ? `systemctl enable ${STANDALONE_SERVICE} 2>&1; systemctl restart ${STANDALONE_SERVICE} 2>&1`
+      : `systemctl stop ${STANDALONE_SERVICE} 2>/dev/null || true; systemctl disable ${STANDALONE_SERVICE} 2>/dev/null || true`,
+    'sleep 1',
+    `echo "ACTIVE=$(systemctl is-active ${STANDALONE_SERVICE} 2>/dev/null | head -n 1 || echo inactive)"`,
+    'echo "STANDALONE_OK"',
+  ].join('\n');
+
+  const out = await sshPool.exec(deviceId, cmd, 30000);
+  if (out.stdout.includes('ERROR:NO_NODE')) {
+    throw new Error('Node.js tidak ditemukan di server untuk menjalankan server statis standalone.');
+  }
+  if (out.code !== 0 || !out.stdout.includes('STANDALONE_OK')) {
+    throw new Error(out.stderr.trim() || out.stdout.trim() || 'Gagal memasang fluffychat-web.service.');
+  }
+  return {
+    output: enable
+      ? `FluffyChat Standalone aktif di http://127.0.0.1:${port} (${STANDALONE_SERVICE}).`
+      : `FluffyChat Standalone dihentikan (${STANDALONE_SERVICE}).`,
+  };
+}
+
 async function applyNginxVhost(
   deviceId: string,
   installDir: string,
@@ -179,6 +372,12 @@ async function applyNginxVhost(
   serverName: string,
   enable: boolean
 ): Promise<{ configPath: string; output: string }> {
+  const portInfo = await checkPortAvailability(deviceId, port);
+  if (!portInfo.free && portInfo.process !== 'nginx') {
+    throw new Error(
+      `Port :${port} sedang dipakai oleh "${portInfo.process}". Gunakan port lain yang bebas (saran: :${portInfo.suggestedPort}).`
+    );
+  }
   const nginxConf = buildNginxConfig(installDir, port, serverName);
   const b64 = Buffer.from(nginxConf, 'utf8').toString('base64');
   const cmd = [
@@ -214,7 +413,7 @@ async function applyNginxVhost(
 
   const out = await sshPool.exec(deviceId, cmd, 30000);
   if (out.stdout.includes('ERROR:NO_NGINX')) {
-    throw new Error('Nginx belum terpasang di server. Aktifkan/pasang Web Stack (Nginx) terlebih dahulu.');
+    throw new Error('Nginx belum terpasang di server. Gunakan mode Standalone (tanpa Nginx).');
   }
   if (out.code !== 0 || !out.stdout.includes('NGINX_OK')) {
     throw new Error(`Konfigurasi Nginx gagal (di-rollback):\n${out.stdout.trim() || out.stderr.trim()}`);
@@ -225,6 +424,19 @@ async function applyNginxVhost(
     output: out.stdout.trim(),
   };
 }
+
+// 0) Port conflict check
+router.get('/:id/plugins/fluffychat/check-port', async (req, res) => {
+  try {
+    const port = assertValidListenPort(req.query.port ?? DEFAULT_PORT);
+    const result = await checkPortAvailability(req.params.id, port);
+    res.json(result);
+  } catch (err) {
+    res.status(400).json({
+      error: err instanceof Error ? err.message : 'Gagal memeriksa port di server',
+    });
+  }
+});
 
 // 1) Status overview
 router.get('/:id/plugins/fluffychat/status', async (req, res) => {
@@ -238,6 +450,10 @@ router.get('/:id/plugins/fluffychat/status', async (req, res) => {
       'echo "installed=$([ -f "$DIR/index.html" ] && echo 1 || echo 0)"',
       'echo "installedVersion=$([ -f "$DIR/.mylight-version" ] && head -n 1 "$DIR/.mylight-version" || true)"',
       'echo "diskUsage=$([ -d "$DIR" ] && du -sh "$DIR" 2>/dev/null | awk \'{print $1}\' || echo 0)"',
+      `echo "standaloneInstalled=$([ -f ${shellQuote(STANDALONE_UNIT)} ] && echo 1 || echo 0)"`,
+      `echo "standaloneActive=$(systemctl is-active ${STANDALONE_SERVICE} 2>/dev/null | head -n 1 || echo inactive)"`,
+      `SC_PORT=$(grep -E "^Environment=PORT=" ${shellQuote(STANDALONE_UNIT)} 2>/dev/null | cut -d= -f3 | tr -d " \\r\\n" || true)`,
+      'echo "standalonePort=$SC_PORT"',
       'echo "nginxInstalled=$(command -v nginx >/dev/null 2>&1 && echo 1 || echo 0)"',
       'echo "nginxActive=$(systemctl is-active nginx 2>/dev/null | head -n 1 || echo inactive)"',
       'CFG_PATH=""',
@@ -276,32 +492,52 @@ router.get('/:id/plugins/fluffychat/status', async (req, res) => {
 
     const saved = pluginStore.get(deviceId, 'fluffychat');
     const savedCfg = (saved?.config || {}) as StoredFluffyConfig;
-    const port = Number(info.port) || savedCfg.port || DEFAULT_PORT;
+    const standaloneInstalled = parseBool(info.standaloneInstalled);
+    const standaloneActive = (info.standaloneActive || 'inactive').split(/\s+/)[0] || 'inactive';
+    const nginxInstalled = parseBool(info.nginxInstalled);
+    const siteEnabled = parseBool(info.siteEnabled);
+    const serverMode: 'standalone' | 'nginx' | 'none' =
+      standaloneInstalled ? 'standalone' : siteEnabled ? 'nginx' : nginxInstalled ? 'nginx' : 'standalone';
+    const port =
+      Number(info.standalonePort) ||
+      Number(info.port) ||
+      savedCfg.port ||
+      DEFAULT_PORT;
     const serverName = (info.serverName || savedCfg.serverName || '_').trim() || '_';
+    const serviceActive =
+      standaloneInstalled
+        ? standaloneActive === 'active'
+        : siteEnabled && info.nginxActive === 'active';
 
     res.json({
       installDir: info.installDir || installDir,
       installed: parseBool(info.installed),
       installedVersion: (info.installedVersion || '').trim() || null,
       diskUsage: (info.diskUsage || '').trim() || '0',
-      nginxInstalled: parseBool(info.nginxInstalled),
+      standaloneInstalled,
+      standaloneActive,
+      serverMode,
+      serviceActive,
+      nginxInstalled,
       nginxActive: (info.nginxActive || 'inactive').split(/\s+/)[0] || 'inactive',
       nginxConfigPath: (info.nginxConfigPath || '').trim() || null,
-      siteEnabled: parseBool(info.siteEnabled),
+      siteEnabled: standaloneInstalled ? standaloneActive === 'active' : siteEnabled,
       port,
       serverName,
       configJson: parsedConfig,
-      rawConfigJson: rawConfig || JSON.stringify(
-        {
-          applicationName: 'FluffyChat',
-          defaultHomeserver: 'matrix.org',
-          presetHomeserver: '',
-          welcomeText: '',
-          privacyUrl: '',
-        },
-        null,
-        2
-      ),
+      rawConfigJson:
+        rawConfig ||
+        JSON.stringify(
+          {
+            applicationName: 'FluffyChat',
+            defaultHomeserver: 'matrix.org',
+            presetHomeserver: '',
+            welcomeText: '',
+            privacyUrl: '',
+          },
+          null,
+          2
+        ),
     });
   } catch (err) {
     res.status(502).json({
@@ -313,8 +549,7 @@ router.get('/:id/plugins/fluffychat/status', async (req, res) => {
 // 2) Check latest GitHub release
 router.get('/:id/plugins/fluffychat/check-update', async (_req, res) => {
   try {
-    const info = await fetchLatestRelease();
-    res.json(info);
+    res.json(await fetchLatestRelease());
   } catch (err) {
     res.status(502).json({
       error: err instanceof Error ? err.message : 'Gagal memeriksa versi terbaru FluffyChat',
@@ -322,7 +557,7 @@ router.get('/:id/plugins/fluffychat/check-update', async (_req, res) => {
   }
 });
 
-// 3) Install / Update FluffyChat Web
+// 3) Install / Update FluffyChat Web (supports standalone Node service OR Nginx)
 router.post('/:id/plugins/fluffychat/install', async (req, res) => {
   const deviceId = req.params.id;
   try {
@@ -331,6 +566,17 @@ router.post('/:id/plugins/fluffychat/install', async (req, res) => {
     const serverName = assertValidServerName(req.body?.serverName);
     const startNow = req.body?.startNow !== false;
     const isUpdate = Boolean(req.body?.isUpdate);
+    const requestedMode = String(req.body?.serverMode || 'auto').trim();
+
+    if (!isUpdate) {
+      const portInfo = await checkPortAvailability(deviceId, port);
+      if (!portInfo.free) {
+        res.status(400).json({
+          error: `Port :${port} sedang dipakai oleh "${portInfo.process}". Pilih port lain yang bebas (saran: :${portInfo.suggestedPort}).`,
+        });
+        return;
+      }
+    }
 
     const release = await fetchLatestRelease();
     const safeUrl = release.downloadUrl;
@@ -353,7 +599,6 @@ router.post('/:id/plugins/fluffychat/install', async (req, res) => {
       'trap "rm -rf $TMP_DIR" EXIT',
       `URL=${shellQuote(safeUrl)}`,
       `DIR=${shellQuote(installDir)}`,
-      'echo "Mengunduh FluffyChat Web ($URL)..."',
       'if command -v curl >/dev/null 2>&1; then',
       '  curl -fsSL "$URL" -o "$TMP_DIR/fluffychat-web.tar.gz"',
       'elif command -v wget >/dev/null 2>&1; then',
@@ -377,6 +622,7 @@ router.post('/:id/plugins/fluffychat/install', async (req, res) => {
       `echo ${shellQuote(release.latestVersion)} > "$DIR/.mylight-version"`,
       'if id -u www-data >/dev/null 2>&1; then chown -R www-data:www-data "$DIR" || true; fi',
       'chmod -R a+rX "$DIR"',
+      'echo "HAS_NGINX=$(command -v nginx >/dev/null 2>&1 && echo 1 || echo 0)"',
       'echo "FILES_OK"',
     ].join('\n');
 
@@ -385,20 +631,30 @@ router.post('/:id/plugins/fluffychat/install', async (req, res) => {
       throw new Error(out.stderr.trim() || out.stdout.trim() || 'Gagal memasang FluffyChat Web.');
     }
 
+    const hasNginx = out.stdout.includes('HAS_NGINX=1');
+    const chosenMode: ServerMode =
+      requestedMode === 'nginx' && hasNginx
+        ? 'nginx'
+        : requestedMode === 'standalone'
+        ? 'standalone'
+        : hasNginx
+        ? 'nginx'
+        : 'standalone';
+
     const logs: string[] = [
       `FluffyChat Web (${release.latestVersion}) berhasil dipasang di ${installDir}.`,
     ];
 
     let enabled = false;
     if (!isUpdate) {
-      try {
+      if (chosenMode === 'nginx') {
         const ng = await applyNginxVhost(deviceId, installDir, port, serverName, startNow);
-        logs.push(`Konfigurasi Nginx disimpan di ${ng.configPath} (port :${port}, server_name: ${serverName}).`);
+        logs.push(`Nginx vhost disimpan di ${ng.configPath} (port :${port}).`);
         enabled = startNow;
-      } catch (ngErr) {
-        logs.push(
-          `Catatan Nginx: ${ngErr instanceof Error ? ngErr.message : 'belum dikonfigurasi otomatis'}`
-        );
+      } else {
+        const st = await applyStandaloneService(deviceId, installDir, port, startNow);
+        logs.push(st.output);
+        enabled = startNow;
       }
     } else {
       const saved = pluginStore.get(deviceId, 'fluffychat');
@@ -412,7 +668,7 @@ router.post('/:id/plugins/fluffychat/install', async (req, res) => {
       installed: true,
       enabled,
       version: '1.0.0',
-      config: { installDir, port, serverName },
+      config: { installDir, port, serverName, serverMode: chosenMode },
     });
 
     res.json({
@@ -421,6 +677,7 @@ router.post('/:id/plugins/fluffychat/install', async (req, res) => {
       installDir,
       port,
       serverName,
+      serverMode: chosenMode,
       output: logs.join('\n'),
     });
   } catch (err) {
@@ -430,7 +687,7 @@ router.post('/:id/plugins/fluffychat/install', async (req, res) => {
   }
 });
 
-// 4) Toggle Enable / Disable Nginx vhost
+// 4) Toggle Enable / Disable (standalone service OR Nginx vhost)
 router.post('/:id/plugins/fluffychat/toggle', async (req, res) => {
   const deviceId = req.params.id;
   const enable = Boolean(req.body?.enable);
@@ -441,10 +698,51 @@ router.post('/:id/plugins/fluffychat/toggle', async (req, res) => {
     const port = savedCfg.port || DEFAULT_PORT;
     const serverName = savedCfg.serverName || '_';
 
+    const probeOut = await sshPool.exec(
+      deviceId,
+      [
+        `echo "SC=$([ -f ${shellQuote(STANDALONE_UNIT)} ] && echo 1 || echo 0)"`,
+        'echo "NG=$(command -v nginx >/dev/null 2>&1 && echo 1 || echo 0)"',
+      ].join('\n'),
+      10000
+    );
+    const hasStandalone = probeOut.stdout.includes('SC=1');
+    const hasNginx = probeOut.stdout.includes('NG=1');
+
+    if (hasStandalone || !hasNginx) {
+      const out = await sshPool.exec(
+        deviceId,
+        enable
+          ? `systemctl enable ${STANDALONE_SERVICE} 2>&1; systemctl start ${STANDALONE_SERVICE} 2>&1; echo "TOGGLED_OK"`
+          : `systemctl stop ${STANDALONE_SERVICE} 2>/dev/null || true; systemctl disable ${STANDALONE_SERVICE} 2>/dev/null || true; echo "TOGGLED_OK"`,
+        25000
+      );
+      if (!hasStandalone && enable) {
+        await applyStandaloneService(deviceId, installDir, port, true);
+      } else if (out.code !== 0) {
+        throw new Error(out.stderr.trim() || out.stdout.trim() || 'Gagal mengubah status service FluffyChat.');
+      }
+      pluginStore.upsert({
+        deviceId,
+        pluginId: 'fluffychat',
+        installed: true,
+        enabled: enable,
+        version: '1.0.0',
+        config: { installDir, port, serverName, serverMode: 'standalone' },
+      });
+      res.json({
+        ok: true,
+        enabled: enable,
+        output: enable
+          ? `FluffyChat Web diaktifkan di http://127.0.0.1:${port}.`
+          : 'FluffyChat Web dinonaktifkan.',
+      });
+      return;
+    }
+
     const cmd = enable
       ? [
           'set -e',
-          'if ! command -v nginx >/dev/null 2>&1; then echo "ERROR:NO_NGINX"; exit 1; fi',
           `if [ ! -f ${shellQuote(SITES_AVAIL)} ] && [ ! -f ${shellQuote(CONF_D)} ]; then echo "NEED_CREATE"; exit 0; fi`,
           `if [ -f ${shellQuote(SITES_AVAIL)} ] && [ -d /etc/nginx/sites-enabled ]; then ln -sf ${shellQuote(SITES_AVAIL)} ${shellQuote(SITES_ENABLED)}; fi`,
           'nginx -t 2>&1',
@@ -454,15 +752,11 @@ router.post('/:id/plugins/fluffychat/toggle', async (req, res) => {
       : [
           'set -e',
           `rm -f ${shellQuote(SITES_ENABLED)}`,
-          'if command -v nginx >/dev/null 2>&1 && systemctl is-active --quiet nginx 2>/dev/null; then nginx -t 2>&1 && systemctl reload nginx 2>&1; fi',
+          'if systemctl is-active --quiet nginx 2>/dev/null; then nginx -t 2>&1 && systemctl reload nginx 2>&1; fi',
           'echo "TOGGLED_OK"',
         ].join('\n');
 
     const out = await sshPool.exec(deviceId, cmd, 30000);
-    if (out.stdout.includes('ERROR:NO_NGINX')) {
-      res.status(400).json({ error: 'Nginx belum terpasang di server.' });
-      return;
-    }
     if (out.stdout.includes('NEED_CREATE')) {
       await applyNginxVhost(deviceId, installDir, port, serverName, true);
     } else if (out.code !== 0) {
@@ -476,7 +770,7 @@ router.post('/:id/plugins/fluffychat/toggle', async (req, res) => {
       installed: true,
       enabled: enable,
       version: '1.0.0',
-      config: { installDir, port, serverName },
+      config: { installDir, port, serverName, serverMode: 'nginx' },
     });
 
     res.json({
@@ -491,7 +785,7 @@ router.post('/:id/plugins/fluffychat/toggle', async (req, res) => {
   }
 });
 
-// 5) Update Nginx routing (port / domain server_name)
+// 5) Update routing (port / serverMode / domain) with automatic port conflict check
 router.put('/:id/plugins/fluffychat/routing', async (req, res) => {
   const deviceId = req.params.id;
   try {
@@ -499,8 +793,40 @@ router.put('/:id/plugins/fluffychat/routing', async (req, res) => {
     const port = assertValidListenPort(req.body?.port ?? DEFAULT_PORT);
     const serverName = assertValidServerName(req.body?.serverName);
     const enable = req.body?.enable !== false;
+    const requestedMode = String(req.body?.serverMode || 'auto').trim();
 
-    const ng = await applyNginxVhost(deviceId, installDir, port, serverName, enable);
+    const probeOut = await sshPool.exec(
+      deviceId,
+      [
+        `echo "SC=$([ -f ${shellQuote(STANDALONE_UNIT)} ] && echo 1 || echo 0)"`,
+        'echo "NG=$(command -v nginx >/dev/null 2>&1 && echo 1 || echo 0)"',
+      ].join('\n'),
+      10000
+    );
+    const hasStandalone = probeOut.stdout.includes('SC=1');
+    const hasNginx = probeOut.stdout.includes('NG=1');
+
+    const chosenMode: ServerMode =
+      requestedMode === 'nginx' && hasNginx
+        ? 'nginx'
+        : requestedMode === 'standalone'
+        ? 'standalone'
+        : hasStandalone
+        ? 'standalone'
+        : hasNginx
+        ? 'nginx'
+        : 'standalone';
+
+    let output = '';
+    let configPath = STANDALONE_UNIT;
+    if (chosenMode === 'nginx') {
+      const ng = await applyNginxVhost(deviceId, installDir, port, serverName, enable);
+      configPath = ng.configPath;
+      output = `Routing Nginx diperbarui ke port :${port} (server_name: ${serverName}).`;
+    } else {
+      const st = await applyStandaloneService(deviceId, installDir, port, enable);
+      output = st.output;
+    }
 
     pluginStore.upsert({
       deviceId,
@@ -508,24 +834,18 @@ router.put('/:id/plugins/fluffychat/routing', async (req, res) => {
       installed: true,
       enabled: enable,
       version: '1.0.0',
-      config: { installDir, port, serverName },
+      config: { installDir, port, serverName, serverMode: chosenMode },
     });
 
-    res.json({
-      ok: true,
-      port,
-      serverName,
-      configPath: ng.configPath,
-      output: `Routing FluffyChat diperbarui (port :${port}, server_name: ${serverName}).`,
-    });
+    res.json({ ok: true, port, serverName, serverMode: chosenMode, configPath, output });
   } catch (err) {
     res.status(400).json({
-      error: err instanceof Error ? err.message : 'Gagal memperbarui routing Nginx FluffyChat',
+      error: err instanceof Error ? err.message : 'Gagal memperbarui port/routing FluffyChat',
     });
   }
 });
 
-// 6) Update config.json (homeserver, preset, branding, or raw JSON)
+// 6) Update config.json
 router.put('/:id/plugins/fluffychat/config', async (req, res) => {
   const deviceId = req.params.id;
   try {
@@ -539,9 +859,10 @@ router.put('/:id/plugins/fluffychat/config', async (req, res) => {
       }
       jsonObj = parsed as Record<string, unknown>;
     } else {
-      jsonObj = (req.body?.config && typeof req.body.config === 'object')
-        ? { ...(req.body.config as Record<string, unknown>) }
-        : {};
+      jsonObj =
+        req.body?.config && typeof req.body.config === 'object'
+          ? { ...(req.body.config as Record<string, unknown>) }
+          : {};
     }
 
     const formatted = `${JSON.stringify(jsonObj, null, 2)}\n`;
@@ -580,7 +901,7 @@ router.put('/:id/plugins/fluffychat/config', async (req, res) => {
   }
 });
 
-// 7) Test Matrix homeserver connectivity (with .well-known auto-discovery)
+// 7) Test Matrix homeserver connectivity
 router.post('/:id/plugins/fluffychat/test-homeserver', async (req, res) => {
   const raw = String(req.body?.homeserver || '').trim();
   if (!raw) {
@@ -588,7 +909,7 @@ router.post('/:id/plugins/fluffychat/test-homeserver', async (req, res) => {
     return;
   }
 
-  let baseUrl = normalizeHomeserverUrl(raw);
+  const baseUrl = normalizeHomeserverUrl(raw);
   const started = Date.now();
   const tryFetchJson = async (url: string) => {
     const controller = new AbortController();
@@ -652,13 +973,17 @@ router.post('/:id/plugins/fluffychat/test-homeserver', async (req, res) => {
   }
 });
 
-// 8) Uninstall FluffyChat Web files & Nginx vhost
+// 8) Uninstall
 router.delete('/:id/plugins/fluffychat/uninstall', async (req, res) => {
   const deviceId = req.params.id;
   const removeFiles = Boolean(req.body?.removeFiles);
   try {
     const installDir = getInstallDir(deviceId);
     const cmd = [
+      `systemctl stop ${STANDALONE_SERVICE} 2>/dev/null || true`,
+      `systemctl disable ${STANDALONE_SERVICE} 2>/dev/null || true`,
+      `rm -f ${shellQuote(STANDALONE_UNIT)} ${shellQuote(STANDALONE_SCRIPT)}`,
+      'systemctl daemon-reload 2>/dev/null || true',
       `rm -f ${shellQuote(SITES_ENABLED)} ${shellQuote(SITES_AVAIL)} ${shellQuote(CONF_D)}`,
       'if command -v nginx >/dev/null 2>&1 && systemctl is-active --quiet nginx 2>/dev/null; then nginx -t 2>&1 && systemctl reload nginx 2>&1 || true; fi',
       removeFiles ? `rm -rf ${shellQuote(installDir)}` : 'true',
@@ -670,8 +995,8 @@ router.delete('/:id/plugins/fluffychat/uninstall', async (req, res) => {
     res.json({
       ok: true,
       output: removeFiles
-        ? `FluffyChat Web, folder ${installDir}, dan konfigurasi Nginx telah dihapus.`
-        : 'Konfigurasi Nginx FluffyChat dihapus (file aplikasi tetap disimpan).',
+        ? `FluffyChat Web, service, dan folder ${installDir} telah dihapus.`
+        : 'Service/vhost FluffyChat dihapus (file aplikasi tetap disimpan).',
     });
   } catch (err) {
     res.status(400).json({

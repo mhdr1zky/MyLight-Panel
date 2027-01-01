@@ -100,8 +100,12 @@ async function probeHost(deviceId: string) {
     'echo "cloudflaredUnit=$CF_UNIT"',
     'echo "cloudflaredDocker=$(echo "$CF_DOCKER_ANY" | cut -d"|" -f1)"',
     'echo "fluffychatInstalled=$( ( [ -f /var/www/fluffychat/index.html ] ) && echo 1 || echo 0 )"',
+    'echo "fluffychatStandaloneActive=$(systemctl is-active fluffychat-web.service 2>/dev/null | head -n 1 || echo inactive)"',
+    'echo "fluffychatStandaloneInstalled=$( [ -f /etc/systemd/system/fluffychat-web.service ] && echo 1 || echo 0 )"',
     'echo "fluffychatSiteEnabled=$( [ -L /etc/nginx/sites-enabled/fluffychat ] || [ -f /etc/nginx/sites-enabled/fluffychat ] || [ -f /etc/nginx/conf.d/fluffychat.conf ] && echo 1 || echo 0 )"',
-    'echo "fluffychatPort=$( grep -hE "^[[:space:]]*listen[[:space:]]+" /etc/nginx/sites-available/fluffychat /etc/nginx/conf.d/fluffychat.conf 2>/dev/null | head -n 1 | grep -oE "[0-9]+" | head -n 1 || true )"',
+    'FC_SC_PORT=$(grep -E "^Environment=PORT=" /etc/systemd/system/fluffychat-web.service 2>/dev/null | cut -d= -f3 | tr -d " \\r\\n" || true)',
+    'FC_NG_PORT=$(grep -hE "^[[:space:]]*listen[[:space:]]+" /etc/nginx/sites-available/fluffychat /etc/nginx/conf.d/fluffychat.conf 2>/dev/null | head -n 1 | grep -oE "[0-9]+" | head -n 1 || true)',
+    'echo "fluffychatPort=${FC_SC_PORT:-$FC_NG_PORT}"',
     'echo "fluffychatHomeserver=$( if [ -f /var/www/fluffychat/config.json ]; then python3 -c "import json; d=json.load(open(\x27/var/www/fluffychat/config.json\x27)); print(d.get(\x27defaultHomeserver\x27) or d.get(\x27presetHomeserver\x27) or \x27\x27)" 2>/dev/null || true; fi )"',
     'echo "tailscaleIp=$( command -v tailscale >/dev/null 2>&1 && timeout 3 tailscale ip -4 2>/dev/null | head -n 1 || true )"',
     'echo "sambaInstalled=$( (command -v smbd >/dev/null 2>&1 || [ -f /etc/samba/smb.conf ]) && echo 1 || echo 0 )"',
@@ -218,6 +222,8 @@ async function probeHost(deviceId: string) {
   const cloudflaredUnit = (host.cloudflaredUnit || '').trim() || null;
   const cloudflaredDocker = (host.cloudflaredDocker || '').trim() || null;
   const fluffychatInstalled = parseBool(host.fluffychatInstalled);
+  const fluffychatStandaloneInstalled = parseBool(host.fluffychatStandaloneInstalled);
+  const fluffychatStandaloneActive = normalizeSvcState(host.fluffychatStandaloneActive);
   const fluffychatSiteEnabled = parseBool(host.fluffychatSiteEnabled);
   const fluffychatPort = Number(host.fluffychatPort) || 8088;
   const fluffychatHomeserver = (host.fluffychatHomeserver || '').trim() || null;
@@ -277,6 +283,8 @@ async function probeHost(deviceId: string) {
     cloudflaredUnit,
     cloudflaredDocker,
     fluffychatInstalled,
+    fluffychatStandaloneInstalled,
+    fluffychatStandaloneActive,
     fluffychatSiteEnabled,
     fluffychatPort,
     fluffychatHomeserver,
@@ -697,7 +705,9 @@ router.get('/:id/plugins', async (req, res) => {
       const installed = Boolean(saved?.installed) || detectedInstalled;
       const nginxRunning = hostProbe?.services.nginx === 'active';
       const siteEnabled = Boolean(hostProbe?.fluffychatSiteEnabled);
-      const enabled = installed ? (hostProbe ? siteEnabled && nginxRunning : Boolean(saved?.enabled)) : false;
+      const standaloneRunning = hostProbe?.fluffychatStandaloneActive === 'active';
+      const isRunning = standaloneRunning || (siteEnabled && nginxRunning);
+      const enabled = installed ? (hostProbe ? isRunning : Boolean(saved?.enabled)) : false;
       return {
         ...def,
         installed,
@@ -712,10 +722,12 @@ router.get('/:id/plugins', async (req, res) => {
               fluffychatSiteEnabled: hostProbe.fluffychatSiteEnabled,
               fluffychatPort: hostProbe.fluffychatPort,
               fluffychatHomeserver: hostProbe.fluffychatHomeserver,
+              fluffychatMode: hostProbe.fluffychatStandaloneInstalled ? 'standalone' : hostProbe.fluffychatSiteEnabled ? 'nginx' : 'none',
               nginxInstalled: hostProbe.nginxInstalled,
-              running: siteEnabled && nginxRunning,
+              running: isRunning,
               services: {
                 nginx: hostProbe.services.nginx,
+                standalone: hostProbe.fluffychatStandaloneActive,
               },
               warnings: [],
             }
@@ -2295,11 +2307,14 @@ router.post('/:id/plugins/:pluginId/install', async (req, res) => {
     }
 
     if (pluginId === 'fluffychat') {
+      const isRunning =
+        probe.fluffychatStandaloneActive === 'active' ||
+        Boolean(probe.fluffychatSiteEnabled && probe.services.nginx === 'active');
       const stored = pluginStore.upsert({
         deviceId,
         pluginId,
         installed: true,
-        enabled: Boolean(probe.fluffychatSiteEnabled && probe.services.nginx === 'active'),
+        enabled: isRunning,
         version: def.version,
         config: {
           installDir: '/var/www/fluffychat',
@@ -2550,8 +2565,11 @@ router.post('/:id/plugins/:pluginId/enable', async (req, res) => {
       logs.push('Cloudflare Tunnel (cloudflared) diaktifkan.');
     } else if (pluginId === 'fluffychat') {
       const enableCmd = [
-        'if [ -f /etc/nginx/sites-available/fluffychat ]; then ln -sf /etc/nginx/sites-available/fluffychat /etc/nginx/sites-enabled/fluffychat; fi',
-        'if command -v nginx >/dev/null 2>&1; then nginx -t 2>&1 && (systemctl is-active --quiet nginx && systemctl reload nginx || systemctl start nginx); fi',
+        'if [ -f /etc/systemd/system/fluffychat-web.service ]; then systemctl enable fluffychat-web.service 2>/dev/null || true; systemctl start fluffychat-web.service 2>&1; echo "FC_STANDALONE";',
+        'else',
+        '  if [ -f /etc/nginx/sites-available/fluffychat ]; then ln -sf /etc/nginx/sites-available/fluffychat /etc/nginx/sites-enabled/fluffychat; fi',
+        '  if command -v nginx >/dev/null 2>&1; then nginx -t 2>&1 && (systemctl is-active --quiet nginx && systemctl reload nginx || systemctl start nginx); fi',
+        'fi',
         'echo "FC_ENABLED"',
       ].join('\n');
       const sRes = await sshPool.exec(deviceId, enableCmd, 30000);
@@ -2690,13 +2708,14 @@ router.post('/:id/plugins/:pluginId/disable', async (req, res) => {
       logs.push('Cloudflare Tunnel (cloudflared) dinonaktifkan.');
     } else if (pluginId === 'fluffychat') {
       const disableCmd = [
+        'if [ -f /etc/systemd/system/fluffychat-web.service ]; then systemctl stop fluffychat-web.service 2>/dev/null || true; systemctl disable fluffychat-web.service 2>/dev/null || true; fi',
         'rm -f /etc/nginx/sites-enabled/fluffychat',
         'if command -v nginx >/dev/null 2>&1 && systemctl is-active --quiet nginx; then nginx -t 2>&1 && systemctl reload nginx; fi',
         'echo "FC_DISABLED"',
       ].join('\n');
       const sRes = await sshPool.exec(deviceId, disableCmd, 30000);
       if (sRes.stdout.trim()) logs.push(sRes.stdout.trim());
-      logs.push('FluffyChat Web dinonaktifkan (Nginx vhost dilepas, file tetap aman).');
+      logs.push('FluffyChat Web dinonaktifkan (file tetap aman).');
     } else if (pluginId === 'aapanel-legacy') {
       const sRes = await sshPool.exec(
         deviceId,
