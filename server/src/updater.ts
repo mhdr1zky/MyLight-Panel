@@ -217,7 +217,9 @@ export async function checkForUpdates(force = false): Promise<UpdateCheckResult>
   try {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 12000);
-    const res = await fetch(`https://api.github.com/repos/${repo}/releases/latest`, {
+    // Fetch recent releases list instead of /releases/latest so android-v* releases
+    // cannot mask MyLight Panel releases (vX.Y.Z).
+    const res = await fetch(`https://api.github.com/repos/${repo}/releases?per_page=50`, {
       headers: githubHeaders(),
       signal: controller.signal,
     }).finally(() => clearTimeout(timer));
@@ -251,14 +253,34 @@ export async function checkForUpdates(force = false): Promise<UpdateCheckResult>
       throw new Error(`GitHub API merespons HTTP ${res.status}`);
     }
 
-    const data = (await res.json()) as {
-      tag_name?: string;
-      name?: string;
-      html_url?: string;
-      body?: string;
-      published_at?: string;
-      assets?: Array<{ name?: string; browser_download_url?: string; size?: number }>;
-    };
+    const rawList = (await res.json()) as unknown;
+    const releases = Array.isArray(rawList) ? (rawList as GitHubRelease[]) : [];
+    const data = pickLatestPanelRelease(releases);
+
+    if (!data) {
+      const result: UpdateCheckResult = {
+        repo,
+        currentVersion,
+        latestVersion: null,
+        hasUpdate: false,
+        noReleasesYet: true,
+        releaseName: null,
+        releaseUrl: `https://github.com/${repo}/releases`,
+        releaseNotes: '',
+        publishedAt: null,
+        assetName: null,
+        assetUrl: null,
+        assetSizeBytes: 0,
+        checksumUrl: null,
+        hasSha256: false,
+        checkedAt,
+        error: null,
+      };
+      cachedCheck = result;
+      cachedAtMs = now;
+      saveUpdateConfig({ lastCheckedAt: checkedAt });
+      return result;
+    }
 
     const rawTag = String(data.tag_name || '').trim();
     const latestVersion = rawTag.replace(/^v/i, '') || null;
