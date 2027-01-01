@@ -1598,6 +1598,69 @@ router.post('/:id/plugins/samba-nas/users', async (req, res) => {
 });
 
 // 5f) Tunnel & HTTPS Helper: live Tailscale Serve/Funnel & Cloudflared status
+function normalizeTailscalePath(raw: unknown): string {
+  const s = String(raw ?? '').trim();
+  if (!s || s === '/') return '/';
+  const withSlash = s.startsWith('/') ? s : `/${s}`;
+  const cleaned = withSlash.replace(/\/+$/, '');
+  if (!/^\/[a-zA-Z0-9._/-]{1,64}$/.test(cleaned) || cleaned.includes('..') || cleaned.includes('//')) {
+    throw new Error(`Path Tailscale tidak valid: ${s} (contoh: /umpeg atau /chat)`);
+  }
+  return cleaned;
+}
+
+function parseTailscaleRoutes(
+  jsonText: string,
+  dnsName: string | null
+): Array<{
+  mode: 'serve' | 'funnel';
+  httpsPort: number;
+  path: string;
+  target: string;
+  url: string | null;
+}> {
+  if (!jsonText.trim()) return [];
+  let parsed: {
+    Web?: Record<string, { Handlers?: Record<string, { Proxy?: string; Path?: string; Text?: string }> }>;
+    AllowFunnel?: Record<string, boolean>;
+  };
+  try {
+    parsed = JSON.parse(jsonText);
+  } catch {
+    return [];
+  }
+  const web = parsed?.Web || {};
+  const allowFunnel = parsed?.AllowFunnel || {};
+  const out: Array<{
+    mode: 'serve' | 'funnel';
+    httpsPort: number;
+    path: string;
+    target: string;
+    url: string | null;
+  }> = [];
+
+  for (const [hostPort, cfg] of Object.entries(web)) {
+    const portMatch = hostPort.match(/:(\d+)$/);
+    const httpsPort = portMatch ? Number(portMatch[1]) : 443;
+    const isFunnel = Boolean(allowFunnel[hostPort]);
+    const handlers = cfg?.Handlers || {};
+    const baseHost = dnsName || hostPort.replace(/:\d+$/, '');
+    const portSuffix = httpsPort === 443 ? '' : `:${httpsPort}`;
+    for (const [routePath, handler] of Object.entries(handlers)) {
+      const p = routePath || '/';
+      const target = handler?.Proxy || handler?.Path || handler?.Text || '';
+      out.push({
+        mode: isFunnel ? 'funnel' : 'serve',
+        httpsPort,
+        path: p,
+        target,
+        url: baseHost ? `https://${baseHost}${portSuffix}${p === '/' ? '' : p}` : null,
+      });
+    }
+  }
+  return out;
+}
+
 router.get('/:id/plugins/tunnel-helper/status', async (req, res) => {
   const deviceId = req.params.id;
   try {
@@ -1607,22 +1670,64 @@ router.get('/:id/plugins/tunnel-helper/status', async (req, res) => {
       'echo "tailscaleInstalled=$( command -v tailscale >/dev/null 2>&1 && echo 1 || echo 0 )"',
       'echo "tailscaleActive=$(svc_state tailscaled)"',
       'echo "tailscaleIp=$( command -v tailscale >/dev/null 2>&1 && timeout 3 tailscale ip -4 2>/dev/null | head -n 1 || true )"',
-      'echo "cloudflaredInstalled=$( command -v cloudflared >/dev/null 2>&1 && echo 1 || echo 0 )"',
+      'echo "cloudflaredInstalled=$( (command -v cloudflared >/dev/null 2>&1 || [ -x /usr/local/bin/cloudflared ]) && echo 1 || echo 0 )"',
       'echo "cloudflaredActive=$(svc_state cloudflared)"',
       'echo "cloudflaredVersion=$( command -v cloudflared >/dev/null 2>&1 && timeout 3 cloudflared --version 2>/dev/null | head -n 1 || true )"',
+      'echo "===TS_SELF==="',
+      'if command -v tailscale >/dev/null 2>&1; then timeout 4 tailscale status --json 2>/dev/null || true; fi',
+      'echo "===SERVE_JSON==="',
+      'if command -v tailscale >/dev/null 2>&1; then timeout 4 tailscale serve status --json 2>/dev/null || true; fi',
       'echo "===SERVE==="',
       'if command -v tailscale >/dev/null 2>&1; then timeout 4 tailscale serve status 2>&1 || true; fi',
       'echo "===FUNNEL==="',
       'if command -v tailscale >/dev/null 2>&1; then timeout 4 tailscale funnel status 2>&1 || true; fi',
+      'echo "===PORTS==="',
+      'ss -tlnp 2>/dev/null | awk \'NR>1 {print $4"|"$6}\' | head -n 30 || true',
     ].join('\n');
     const out = await sshPool.exec(deviceId, cmd, 20000);
     const info = parseKeyValues(extractSection(out.stdout, 'INFO'));
+
+    let tailscaleDnsName: string | null = null;
+    let tailscaleBackendState: string | null = null;
+    const tsSelfRaw = extractSection(out.stdout, 'TS_SELF');
+    if (tsSelfRaw) {
+      try {
+        const tsJson = JSON.parse(tsSelfRaw) as {
+          BackendState?: string;
+          Self?: { DNSName?: string };
+        };
+        tailscaleBackendState = tsJson.BackendState || null;
+        const rawDns = tsJson.Self?.DNSName || '';
+        tailscaleDnsName = rawDns.replace(/\.+$/, '') || null;
+      } catch {
+        // ignore JSON parse errors
+      }
+    }
+
+    const routes = parseTailscaleRoutes(extractSection(out.stdout, 'SERVE_JSON'), tailscaleDnsName);
+    const portMap = new Map<number, string>();
+    for (const line of extractSection(out.stdout, 'PORTS').split(/\r?\n/)) {
+      const [addr, proc] = line.split('|');
+      const pm = addr?.match(/:(\d+)$/);
+      const portNum = pm ? Number(pm[1]) : 0;
+      if (!portNum || [22, 21, 53, 111, 3306, 6379, 20241].includes(portNum)) continue;
+      const pr = proc?.match(/"([^"]+)"/)?.[1] || 'service';
+      if (!portMap.has(portNum)) portMap.set(portNum, pr);
+    }
+    const localPorts = Array.from(portMap.entries())
+      .sort((a, b) => a[0] - b[0])
+      .map(([port, process]) => ({ port, process }));
+
     res.json({
       tailscaleInstalled: parseBool(info.tailscaleInstalled),
       tailscaleActive: normalizeSvcState(info.tailscaleActive),
       tailscaleIp: (info.tailscaleIp || '').trim() || null,
+      tailscaleDnsName,
+      tailscaleBackendState,
       tailscaleServeStatus: extractSection(out.stdout, 'SERVE') || '',
       tailscaleFunnelStatus: extractSection(out.stdout, 'FUNNEL') || '',
+      routes,
+      localPorts,
       cloudflaredInstalled: parseBool(info.cloudflaredInstalled),
       cloudflaredActive: normalizeSvcState(info.cloudflaredActive),
       cloudflaredVersion: (info.cloudflaredVersion || '').trim() || null,
@@ -1634,28 +1739,48 @@ router.get('/:id/plugins/tunnel-helper/status', async (req, res) => {
   }
 });
 
-// 5g) Tunnel & HTTPS Helper: quick Tailscale Serve / Funnel / Reset
+// 5g) Tunnel & HTTPS Helper: quick Tailscale Serve / Funnel / Subpath / Off / Reset
 router.post('/:id/plugins/tunnel-helper/tailscale', async (req, res) => {
   const deviceId = req.params.id;
   const action = String(req.body?.action || '').trim();
   const port = Number(req.body?.port ?? 80);
+  const httpsPort = Number(req.body?.httpsPort ?? 443);
 
-  if (!['serve', 'funnel', 'reset'].includes(action)) {
-    res.status(400).json({ error: 'Aksi harus serve, funnel, atau reset.' });
+  if (!['serve', 'funnel', 'off', 'reset'].includes(action)) {
+    res.status(400).json({ error: 'Aksi harus serve, funnel, off, atau reset.' });
     return;
   }
-  if (action !== 'reset' && (!Number.isInteger(port) || port < 1 || port > 65535)) {
+  if ((action === 'serve' || action === 'funnel') && (!Number.isInteger(port) || port < 1 || port > 65535)) {
     res.status(400).json({ error: 'Port tidak valid (1–65535).' });
+    return;
+  }
+  if (action !== 'reset' && (!Number.isInteger(httpsPort) || ![80, 443, 8443, 10000].includes(httpsPort))) {
+    res.status(400).json({ error: 'Port HTTPS Tailscale harus 443, 8443, atau 10000.' });
+    return;
+  }
+
+  let routePath = '/';
+  try {
+    routePath = action === 'reset' ? '/' : normalizeTailscalePath(req.body?.path);
+  } catch (err) {
+    res.status(400).json({ error: err instanceof Error ? err.message : 'Path tidak valid.' });
     return;
   }
 
   try {
-    const cmd =
-      action === 'reset'
-        ? 'tailscale serve reset 2>&1 || true; tailscale funnel reset 2>&1 || true; echo "RESET_DONE"'
-        : `tailscale ${action} --bg http://127.0.0.1:${port} 2>&1 || tailscale ${action} --bg ${port} 2>&1`;
+    let cmd = '';
+    if (action === 'reset') {
+      cmd = 'tailscale serve reset 2>&1 || true; tailscale funnel reset 2>&1 || true; echo "RESET_DONE"';
+    } else if (action === 'off') {
+      const modeHint = req.body?.mode === 'funnel' ? 'funnel' : 'serve';
+      cmd = `tailscale ${modeHint} --https=${httpsPort} --set-path=${shellQuote(routePath)} off 2>&1 || tailscale serve --https=${httpsPort} --set-path=${shellQuote(routePath)} off 2>&1 || true; echo "OFF_DONE"`;
+    } else {
+      const setPathArg = routePath === '/' ? '' : ` --set-path=${shellQuote(routePath)}`;
+      cmd = `tailscale ${action} --bg --https=${httpsPort}${setPathArg} http://127.0.0.1:${port} 2>&1`;
+    }
+
     const out = await sshPool.exec(deviceId, cmd, 25000);
-    if (out.code !== 0 && action !== 'reset') {
+    if (out.code !== 0 && action !== 'reset' && action !== 'off') {
       res.status(400).json({
         error: out.stdout.trim() || out.stderr.trim() || `Gagal menjalankan tailscale ${action}.`,
       });

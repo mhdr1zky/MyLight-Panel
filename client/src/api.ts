@@ -1047,7 +1047,13 @@ export const api = {
     ),
   runTailscaleTunnel: (
     id: string,
-    payload: { action: 'serve' | 'funnel' | 'reset'; port?: number }
+    payload: {
+      action: 'serve' | 'funnel' | 'off' | 'reset';
+      port?: number;
+      path?: string;
+      httpsPort?: number;
+      mode?: 'serve' | 'funnel';
+    }
   ) =>
     request<{ ok: true; output: string }>(
       `/api/devices/${encodeURIComponent(id)}/plugins/tunnel-helper/tailscale`,

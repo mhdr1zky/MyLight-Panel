@@ -620,6 +620,7 @@ router.post('/:id/plugins/fluffychat/install', async (req, res) => {
         : `if [ -f "$TMP_DIR/config.json.keep" ]; then cp "$TMP_DIR/config.json.keep" "$DIR/config.json"; else echo ${shellQuote(cfgB64)} | base64 -d > "$DIR/config.json"; fi`,
       `if [ ! -f "$DIR/config.json" ]; then echo ${shellQuote(cfgB64)} | base64 -d > "$DIR/config.json"; fi`,
       `echo ${shellQuote(release.latestVersion)} > "$DIR/.mylight-version"`,
+      'if [ -f "$DIR/index.html" ]; then sed -i \'s|<base href="/web/">|<base href="/">|g\' "$DIR/index.html"; fi',
       'if id -u www-data >/dev/null 2>&1; then chown -R www-data:www-data "$DIR" || true; fi',
       'chmod -R a+rX "$DIR"',
       'echo "HAS_NGINX=$(command -v nginx >/dev/null 2>&1 && echo 1 || echo 0)"',

@@ -235,6 +235,9 @@ export function PluginsPage({
   const [tunnelLoading, setTunnelLoading] = useState(false);
   const [tunnelStatus, setTunnelStatus] = useState<TunnelHelperStatus | null>(null);
   const [tunnelPort, setTunnelPort] = useState(80);
+  const [tunnelPath, setTunnelPath] = useState('');
+  const [tunnelHttpsPort, setTunnelHttpsPort] = useState(443);
+  const [tunnelMode, setTunnelMode] = useState<'funnel' | 'serve'>('funnel');
   const [tunnelBusy, setTunnelBusy] = useState(false);
 
   // CasaOS User Manager modal state
@@ -838,11 +841,27 @@ export function PluginsPage({
     void loadTunnelStatus();
   };
 
-  const handleTailscaleAction = async (action: 'serve' | 'funnel' | 'reset', port?: number) => {
+  const handleTailscaleAction = async (
+    action: 'serve' | 'funnel' | 'off' | 'reset',
+    opts?: { port?: number; path?: string; httpsPort?: number; mode?: 'serve' | 'funnel' }
+  ) => {
     setTunnelBusy(true);
     try {
-      const res = await api.runTailscaleTunnel(deviceId, { action, port });
-      onNotify('success', `Tailscale ${action} selesai`);
+      const res = await api.runTailscaleTunnel(deviceId, {
+        action,
+        port: opts?.port,
+        path: opts?.path,
+        httpsPort: opts?.httpsPort,
+        mode: opts?.mode,
+      });
+      onNotify(
+        'success',
+        action === 'off'
+          ? `Route ${opts?.path || '/'} dihapus`
+          : action === 'reset'
+          ? 'Semua route Tailscale direset'
+          : `Tailscale ${action} aktif (${opts?.path || '/'} → :${opts?.port})`
+      );
       setLastLog({ title: `Log Tailscale ${action}`, output: res.output });
       await loadTunnelStatus();
     } catch (err) {
@@ -2147,52 +2166,124 @@ export function PluginsPage({
                 </div>
 
                 {tunnelStatus.tailscaleInstalled && (
-                  <div className="space-y-2.5 rounded-xl border border-slate-800 bg-slate-950/70 p-3">
-                    <div className="font-semibold text-slate-200">Preset Cepat Tailscale Serve / Funnel</div>
-                    <div className="flex flex-wrap items-center gap-2">
-                      <input
-                        type="number"
-                        min={1}
-                        max={65535}
-                        value={tunnelPort}
-                        onChange={(e) => setTunnelPort(Number(e.target.value))}
-                        className="w-24 rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-xs text-slate-100 outline-none focus:border-cyan-500"
-                        placeholder="Port"
-                      />
+                  <div className="space-y-3 rounded-xl border border-slate-800 bg-slate-950/70 p-3.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="font-semibold text-slate-200">Kelola Route Tailscale Serve / Funnel</div>
+                      {tunnelStatus.tailscaleBackendState && tunnelStatus.tailscaleBackendState !== 'Running' && (
+                        <span className="rounded-full border border-amber-500/40 bg-amber-500/10 px-2 py-0.5 text-[10px] font-semibold text-amber-300">
+                          Status: {tunnelStatus.tailscaleBackendState} (perlu login)
+                        </span>
+                      )}
+                    </div>
+
+                    <div className="grid gap-2 sm:grid-cols-12">
+                      <div className="sm:col-span-3">
+                        <label className="mb-1 block text-[10px] text-slate-400">Mode</label>
+                        <select
+                          value={tunnelMode}
+                          onChange={(e) => setTunnelMode(e.target.value as 'funnel' | 'serve')}
+                          className="w-full rounded-lg border border-slate-700 bg-slate-900 px-2 py-1.5 text-[11px] text-slate-100 outline-none focus:border-cyan-500"
+                        >
+                          <option value="funnel">Funnel (Publik)</option>
+                          <option value="serve">Serve (Privat)</option>
+                        </select>
+                      </div>
+                      <div className="sm:col-span-4">
+                        <label className="mb-1 block text-[10px] text-slate-400">Subpath (mis. /umpeg)</label>
+                        <input
+                          value={tunnelPath}
+                          onChange={(e) => setTunnelPath(e.target.value)}
+                          placeholder="/ atau /umpeg"
+                          className="w-full rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 font-mono text-[11px] text-slate-100 outline-none focus:border-cyan-500"
+                        />
+                      </div>
+                      <div className="sm:col-span-3">
+                        <label className="mb-1 block text-[10px] text-slate-400">Port Server</label>
+                        <input
+                          type="number"
+                          min={1}
+                          max={65535}
+                          value={tunnelPort}
+                          onChange={(e) => setTunnelPort(Number(e.target.value))}
+                          className="w-full rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-[11px] text-slate-100 outline-none focus:border-cyan-500"
+                          placeholder="8088"
+                        />
+                      </div>
+                      <div className="sm:col-span-2">
+                        <label className="mb-1 block text-[10px] text-slate-400">HTTPS</label>
+                        <select
+                          value={tunnelHttpsPort}
+                          onChange={(e) => setTunnelHttpsPort(Number(e.target.value))}
+                          className="w-full rounded-lg border border-slate-700 bg-slate-900 px-1.5 py-1.5 text-[11px] text-slate-100 outline-none focus:border-cyan-500"
+                        >
+                          <option value={443}>:443</option>
+                          <option value={8443}>:8443</option>
+                          <option value={10000}>:10000</option>
+                        </select>
+                      </div>
+                    </div>
+
+                    {/* Preview URL */}
+                    <div className="rounded-lg border border-slate-800 bg-slate-900/70 px-2.5 py-1.5 font-mono text-[10px] text-cyan-300">
+                      {`https://${tunnelStatus.tailscaleDnsName || '<domain-funnel>'}${tunnelHttpsPort === 443 ? '' : `:${tunnelHttpsPort}`}${
+                        !tunnelPath.trim() || tunnelPath.trim() === '/'
+                          ? '/'
+                          : tunnelPath.trim().startsWith('/')
+                          ? tunnelPath.trim()
+                          : `/${tunnelPath.trim()}`
+                      }  →  http://127.0.0.1:${tunnelPort}`}
+                    </div>
+
+                    {/* Quick port chips detected live from server */}
+                    <div className="flex flex-wrap items-center gap-1.5 text-[10px]">
+                      <span className="text-slate-500">Port aktif:</span>
+                      {(tunnelStatus.localPorts && tunnelStatus.localPorts.length > 0
+                        ? tunnelStatus.localPorts
+                        : [
+                            { port: 80, process: 'Web' },
+                            { port: 81, process: 'CasaOS' },
+                            { port: 8088, process: 'FluffyChat' },
+                          ]
+                      ).map((lp) => (
+                        <button
+                          key={lp.port}
+                          type="button"
+                          onClick={() => setTunnelPort(lp.port)}
+                          className={`rounded border px-2 py-0.5 transition ${
+                            tunnelPort === lp.port
+                              ? 'border-cyan-500/60 bg-cyan-500/15 text-cyan-200'
+                              : 'border-slate-700 bg-slate-900 text-slate-300 hover:bg-slate-800'
+                          }`}
+                        >
+                          {lp.process} :{lp.port}
+                        </button>
+                      ))}
+                    </div>
+
+                    <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
                       <button
-                        onClick={() => void handleTailscaleAction('serve', tunnelPort)}
+                        onClick={() =>
+                          void handleTailscaleAction(tunnelMode, {
+                            port: tunnelPort,
+                            path: tunnelPath.trim() || '/',
+                            httpsPort: tunnelHttpsPort,
+                          })
+                        }
                         disabled={tunnelBusy}
-                        className="rounded-lg bg-cyan-600 px-3 py-1.5 text-[11px] font-semibold text-white hover:bg-cyan-500 disabled:opacity-60"
+                        className={`rounded-lg px-3.5 py-1.5 text-[11px] font-semibold text-white disabled:opacity-60 ${
+                          tunnelMode === 'funnel'
+                            ? 'bg-emerald-600 hover:bg-emerald-500'
+                            : 'bg-cyan-600 hover:bg-cyan-500'
+                        }`}
                       >
-                        Serve :{tunnelPort}
-                      </button>
-                      <button
-                        onClick={() => void handleTailscaleAction('funnel', tunnelPort)}
-                        disabled={tunnelBusy}
-                        className="rounded-lg border border-emerald-500/40 bg-emerald-500/15 px-3 py-1.5 text-[11px] font-semibold text-emerald-200 hover:bg-emerald-500/25 disabled:opacity-60"
-                      >
-                        Funnel :{tunnelPort}
+                        Pasang {tunnelMode === 'funnel' ? 'Funnel' : 'Serve'}
                       </button>
                       <button
                         onClick={() => void handleTailscaleAction('reset')}
                         disabled={tunnelBusy}
                         className="rounded-lg border border-rose-500/40 bg-rose-500/10 px-3 py-1.5 text-[11px] font-semibold text-rose-200 hover:bg-rose-500/20 disabled:opacity-60"
                       >
-                        Reset
-                      </button>
-                    </div>
-                    <div className="flex flex-wrap gap-1.5 pt-1 text-[10px]">
-                      <button
-                        onClick={() => setTunnelPort(80)}
-                        className="rounded border border-slate-700 bg-slate-900 px-2 py-0.5 text-slate-300 hover:bg-slate-800"
-                      >
-                        Preset Web :80
-                      </button>
-                      <button
-                        onClick={() => setTunnelPort(81)}
-                        className="rounded border border-slate-700 bg-slate-900 px-2 py-0.5 text-slate-300 hover:bg-slate-800"
-                      >
-                        Preset CasaOS :81
+                        Reset Semua
                       </button>
                     </div>
                   </div>
@@ -2200,18 +2291,95 @@ export function PluginsPage({
 
                 {tunnelStatus.tailscaleInstalled && (
                   <div className="space-y-2">
-                    <div>
-                      <div className="mb-1 text-[11px] font-semibold text-slate-300">Tailscale Serve Status</div>
-                      <pre className="max-h-32 overflow-auto rounded-lg bg-slate-900 p-2.5 font-mono text-[10px] text-emerald-300 whitespace-pre-wrap">
-                        {tunnelStatus.tailscaleServeStatus || '(tidak ada konfigurasi serve)'}
-                      </pre>
+                    <div className="text-[11px] font-semibold text-slate-300">
+                      Route Aktif ({tunnelStatus.routes?.length || 0})
                     </div>
-                    <div>
-                      <div className="mb-1 text-[11px] font-semibold text-slate-300">Tailscale Funnel Status</div>
-                      <pre className="max-h-32 overflow-auto rounded-lg bg-slate-900 p-2.5 font-mono text-[10px] text-cyan-300 whitespace-pre-wrap">
-                        {tunnelStatus.tailscaleFunnelStatus || '(tidak ada konfigurasi funnel)'}
-                      </pre>
-                    </div>
+                    {tunnelStatus.routes && tunnelStatus.routes.length > 0 ? (
+                      <div className="space-y-1.5">
+                        {tunnelStatus.routes.map((r, idx) => (
+                          <div
+                            key={`${r.httpsPort}-${r.path}-${idx}`}
+                            className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-800 bg-slate-950/70 px-3 py-2 text-[11px]"
+                          >
+                            <div className="min-w-0 flex-1">
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <span
+                                  className={`rounded-full border px-1.5 py-0.5 text-[9px] font-semibold uppercase ${
+                                    r.mode === 'funnel'
+                                      ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-300'
+                                      : 'border-cyan-500/40 bg-cyan-500/10 text-cyan-300'
+                                  }`}
+                                >
+                                  {r.mode}
+                                </span>
+                                {r.url ? (
+                                  <a
+                                    href={r.url}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    className="truncate font-mono text-cyan-300 hover:underline"
+                                  >
+                                    {r.url}
+                                  </a>
+                                ) : (
+                                  <code className="text-slate-200">{r.path}</code>
+                                )}
+                              </div>
+                              <div className="mt-0.5 font-mono text-[10px] text-slate-400">
+                                → {r.target} (:{r.httpsPort})
+                              </div>
+                            </div>
+                            <div className="flex shrink-0 items-center gap-1.5">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setTunnelMode(r.mode);
+                                  setTunnelPath(r.path);
+                                  setTunnelHttpsPort(r.httpsPort);
+                                  const pm = r.target.match(/:(\d+)$/);
+                                  if (pm) setTunnelPort(Number(pm[1]));
+                                }}
+                                className="rounded border border-slate-700 bg-slate-900 px-2 py-0.5 text-[10px] text-slate-200 hover:bg-slate-800"
+                              >
+                                Edit
+                              </button>
+                              <button
+                                type="button"
+                                disabled={tunnelBusy}
+                                onClick={() =>
+                                  void handleTailscaleAction('off', {
+                                    path: r.path,
+                                    httpsPort: r.httpsPort,
+                                    mode: r.mode,
+                                  })
+                                }
+                                className="rounded border border-rose-500/30 bg-rose-500/10 px-2 py-0.5 text-[10px] text-rose-300 hover:bg-rose-500/20 disabled:opacity-50"
+                              >
+                                Hapus
+                              </button>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    ) : (
+                      <div className="rounded-xl border border-dashed border-slate-800 p-3 text-center text-[11px] text-slate-500">
+                        Belum ada route Serve / Funnel aktif.
+                      </div>
+                    )}
+
+                    <details className="rounded-lg border border-slate-800 bg-slate-950/60 p-2">
+                      <summary className="cursor-pointer text-[10px] font-semibold text-slate-400">
+                        Lihat Output Raw Status Tailscale
+                      </summary>
+                      <div className="mt-2 space-y-2">
+                        <pre className="max-h-28 overflow-auto rounded bg-slate-900 p-2 font-mono text-[10px] text-emerald-300 whitespace-pre-wrap">
+                          {tunnelStatus.tailscaleServeStatus || '(tidak ada konfigurasi serve)'}
+                        </pre>
+                        <pre className="max-h-28 overflow-auto rounded bg-slate-900 p-2 font-mono text-[10px] text-cyan-300 whitespace-pre-wrap">
+                          {tunnelStatus.tailscaleFunnelStatus || '(tidak ada konfigurasi funnel)'}
+                        </pre>
+                      </div>
+                    </details>
                   </div>
                 )}
               </div>

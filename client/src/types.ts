@@ -712,12 +712,24 @@ export interface SambaShareItem {
   browseable: boolean;
 }
 
+export interface TailscaleRouteItem {
+  mode: 'serve' | 'funnel';
+  httpsPort: number;
+  path: string;
+  target: string;
+  url: string | null;
+}
+
 export interface TunnelHelperStatus {
   tailscaleInstalled: boolean;
   tailscaleActive: string;
   tailscaleIp: string | null;
+  tailscaleDnsName?: string | null;
+  tailscaleBackendState?: string | null;
   tailscaleServeStatus: string;
   tailscaleFunnelStatus: string;
+  routes?: TailscaleRouteItem[];
+  localPorts?: Array<{ port: number; process: string }>;
   cloudflaredInstalled: boolean;
   cloudflaredActive: string;
   cloudflaredVersion: string | null;
