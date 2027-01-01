@@ -196,6 +196,21 @@ http.createServer((req, res) => {
     return;
   }
 
+  // Disable Continuwuity native OAuth2 auth_metadata when /_continuwuity/ is not publicly
+  // reachable on server_name, so FluffyChat uses the standard m.login.password form.
+  if (
+    reqPath === '/_matrix/client/v1/auth_metadata' ||
+    reqPath === '/_matrix/client/unstable/org.matrix.msc2965/auth_metadata'
+  ) {
+    res.writeHead(404, {
+      'Content-Type': 'application/json; charset=utf-8',
+      'Access-Control-Allow-Origin': '*',
+      'Cache-Control': 'no-store',
+    });
+    res.end(JSON.stringify({ errcode: 'M_UNRECOGNIZED', error: 'OAuth metadata disabled; use native Matrix login' }));
+    return;
+  }
+
   // Forward Matrix client/server API directly to lightweight Continuwuity server
   if (reqPath.startsWith('/_matrix/')) {
     proxyToMatrix(req, res, rawUrl);
@@ -1515,7 +1530,7 @@ async function syncTailscaleMatrixFunnel(
     'TS_PREFIX=""',
     'if [ "$(id -u)" != "0" ] && sudo -n true 2>/dev/null; then TS_PREFIX="sudo -n"; fi',
     'ERR=0',
-    `OUT1=$($TS_PREFIX "$TS_BIN" funnel --bg --https=443 --set-path=/_matrix http://127.0.0.1:${matrixPort}/_matrix 2>&1) || ERR=1`,
+    `OUT1=$($TS_PREFIX "$TS_BIN" funnel --bg --https=443 --set-path=/_matrix http://127.0.0.1:${fcPort}/_matrix 2>&1) || ERR=1`,
     `OUT2=$($TS_PREFIX "$TS_BIN" funnel --bg --https=443 --set-path=/.well-known/matrix/client http://127.0.0.1:${fcPort}/.well-known/matrix/client 2>&1) || ERR=1`,
     'if [ "$ERR" = "0" ]; then',
     '  echo "TS_OK"',
@@ -1528,7 +1543,7 @@ async function syncTailscaleMatrixFunnel(
   if (text.includes('TS_OK')) {
     return {
       applied: true,
-      detail: ` Tailscale Funnel /_matrix (:${matrixPort}) & /.well-known/matrix/client (:${fcPort}) otomatis aktif.`,
+      detail: ` Tailscale Funnel /_matrix & /.well-known/matrix/client (via :${fcPort}) otomatis aktif.`,
     };
   }
   if (text.includes('TS_FAIL:')) {
