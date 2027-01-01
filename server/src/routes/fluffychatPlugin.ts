@@ -88,14 +88,18 @@ function normalizeHomeserverUrl(raw: string): string {
   return `https://${clean}`;
 }
 
-function buildStandaloneServerJs(installDir: string): string {
+function buildStandaloneServerJs(installDir: string, defaultSubpath = '/chat/'): string {
+  const safeSub = defaultSubpath.startsWith('/') ? defaultSubpath : `/${defaultSubpath}`;
+  const normSub = safeSub.endsWith('/') ? safeSub : `${safeSub}/`;
   return `const http = require('http');
 const fs = require('fs');
 const path = require('path');
+const zlib = require('zlib');
 
 const ROOT = ${JSON.stringify(installDir)};
 const PORT = Number(process.env.PORT) || 8088;
 const HOST = process.env.HOST || '127.0.0.1';
+const TS_SUBPATH = ${JSON.stringify(normSub)};
 
 const MIME = {
   '.html': 'text/html; charset=utf-8',
@@ -122,7 +126,21 @@ const MIME = {
   '.map': 'application/json; charset=utf-8',
 };
 
+const COMPRESSIBLE = new Set(['.html', '.js', '.mjs', '.css', '.json', '.svg', '.wasm', '.txt']);
 const NO_CACHE = new Set(['/config.json', '/index.html', '/flutter_service_worker.js', '/version.json']);
+const gzCache = new Map();
+
+function resolveBaseHref(req) {
+  const rawPrefix = String(req.headers['x-forwarded-prefix'] || '').split(',')[0].trim();
+  if (rawPrefix && /^\\/[a-zA-Z0-9._/-]*$/.test(rawPrefix)) {
+    return rawPrefix.endsWith('/') ? rawPrefix : rawPrefix + '/';
+  }
+  const fHost = String(req.headers['x-forwarded-host'] || req.headers.host || '').split(',')[0].trim().toLowerCase();
+  if (fHost.endsWith('.ts.net') || fHost.includes('.ts.net:')) {
+    return TS_SUBPATH;
+  }
+  return '/';
+}
 
 http.createServer((req, res) => {
   if (req.method !== 'GET' && req.method !== 'HEAD') {
@@ -154,13 +172,44 @@ http.createServer((req, res) => {
     filePath = path.join(ROOT, 'index.html');
   }
   const ext = path.extname(filePath).toLowerCase();
+  const isIndex = filePath === path.join(ROOT, 'index.html');
   res.setHeader('Content-Type', MIME[ext] || 'application/octet-stream');
-  if (NO_CACHE.has('/' + rel) || filePath === path.join(ROOT, 'index.html')) {
+  if (NO_CACHE.has('/' + rel) || isIndex) {
     res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
   } else {
     res.setHeader('Cache-Control', 'public, max-age=86400');
   }
+
+  if (isIndex) {
+    const baseHref = resolveBaseHref(req);
+    const html = fs.readFileSync(filePath, 'utf8').replace(/<base\\s+href="[^"]*">/, '<base href="' + baseHref + '">');
+    const buf = Buffer.from(html, 'utf8');
+    res.setHeader('Content-Length', buf.length);
+    res.writeHead(200);
+    if (req.method === 'HEAD') { res.end(); return; }
+    res.end(buf);
+    return;
+  }
+
   const stat = fs.statSync(filePath);
+  const acceptEnc = String(req.headers['accept-encoding'] || '');
+  if (COMPRESSIBLE.has(ext) && stat.size > 1024 && acceptEnc.includes('gzip')) {
+    let cached = gzCache.get(filePath);
+    if (!cached || cached.mtimeMs !== stat.mtimeMs) {
+      if (gzCache.size > 64) gzCache.clear();
+      const raw = fs.readFileSync(filePath);
+      cached = { mtimeMs: stat.mtimeMs, buf: zlib.gzipSync(raw, { level: 5 }) };
+      gzCache.set(filePath, cached);
+    }
+    res.setHeader('Content-Encoding', 'gzip');
+    res.setHeader('Vary', 'Accept-Encoding');
+    res.setHeader('Content-Length', cached.buf.length);
+    res.writeHead(200);
+    if (req.method === 'HEAD') { res.end(); return; }
+    res.end(cached.buf);
+    return;
+  }
+
   res.setHeader('Content-Length', stat.size);
   res.writeHead(200);
   if (req.method === 'HEAD') {
