@@ -14,6 +14,8 @@ import {
 import { getPluginDefinition, PLUGIN_REGISTRY } from '../plugins/registry';
 import { sshPool } from '../ssh/sshPool';
 import { cloudflareStore } from '../store/cloudflareStore';
+import { gdriveStore } from '../store/gdriveStore';
+import { backupStore } from '../store/backupStore';
 import {
   pluginStore,
   sanitizeCasaOsConfig,
@@ -177,6 +179,10 @@ async function probeHostUncached(deviceId: string) {
     'echo "sambaInstalled=$( (command -v smbd >/dev/null 2>&1 || [ -f /etc/samba/smb.conf ]) && echo 1 || echo 0 )"',
     'echo "smbdActive=$(svc_state smbd)"',
     'echo "nmbdActive=$(svc_state nmbd)"',
+    'RC_INST=$(command -v rclone >/dev/null 2>&1 && echo 1 || echo 0)',
+    'echo "rcloneInstalled=$RC_INST"',
+    'echo "rcloneVersion=$(if [ "$RC_INST" = "1" ]; then rclone version 2>/dev/null | head -n 1 | tr -d "\\r" || true; fi)"',
+    'echo "gdriveRemotes=$(if [ "$RC_INST" = "1" ]; then rclone listremotes --long 2>/dev/null | awk \'$2=="drive"{gsub(/:$/,"",$1); printf "%s%s",(n++?",":""),$1}\' || true; fi)"',
     'NM_INST=$(command -v nmcli >/dev/null 2>&1 && echo 1 || echo 0)',
     'echo "nmcliInstalled=$NM_INST"',
     'NM_ST=$(if [ "$NM_INST" = "1" ]; then svc_state NetworkManager; else echo inactive; fi)',
@@ -298,6 +304,12 @@ async function probeHostUncached(deviceId: string) {
   const fluffychatHomeserver = (host.fluffychatHomeserver || '').trim() || null;
   const tailscaleIp = (host.tailscaleIp || '').trim() || null;
   const sambaInstalled = parseBool(host.sambaInstalled);
+  const rcloneInstalled = parseBool(host.rcloneInstalled);
+  const rcloneVersion = (host.rcloneVersion || '').trim();
+  const gdriveRemotes = (host.gdriveRemotes || '')
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean);
   const nmcliInstalled = parseBool(host.nmcliInstalled);
   const wifiRadio = (host.wifiRadio || 'unknown').trim().toLowerCase();
   const wifiSsid = (host.wifiSsid || '').trim() || null;
@@ -359,6 +371,9 @@ async function probeHostUncached(deviceId: string) {
     fluffychatHomeserver,
     tailscaleIp,
     sambaInstalled,
+    rcloneInstalled,
+    rcloneVersion,
+    gdriveRemotes,
     nmcliInstalled,
     wifiRadio,
     wifiSsid,
@@ -618,6 +633,42 @@ router.get('/:id/plugins', async (req, res) => {
                 smbd: hostProbe.services.smbd,
                 nmbd: hostProbe.services.nmbd,
               },
+              warnings: [],
+            }
+          : null,
+        probeError,
+      };
+    }
+
+    if (def.id === 'gdrive-backup') {
+      const gdriveRemotes = hostProbe?.gdriveRemotes || [];
+      const detectedInstalled = Boolean(hostProbe?.rcloneInstalled || gdriveRemotes.length > 0);
+      const installed = Boolean(saved?.installed) || detectedInstalled;
+      const hasRemotes = gdriveRemotes.length > 0;
+      const enabled = installed ? (saved ? Boolean(saved.enabled) && hasRemotes : hasRemotes) : false;
+      const backupCount = backupStore
+        .listByDevice(deviceId)
+        .filter((b) => Boolean(b.rcloneRemote && gdriveRemotes.some((r) => b.rcloneRemote!.startsWith(`${r}:`))))
+        .length;
+      return {
+        ...def,
+        installed,
+        enabled: installed && (saved ? Boolean(saved.enabled) : hasRemotes),
+        status: !installed
+          ? 'not_installed'
+          : (saved ? Boolean(saved.enabled) : hasRemotes) && hasRemotes
+            ? 'active'
+            : 'disabled',
+        installedAt: saved?.installedAt || null,
+        updatedAt: saved?.updatedAt || null,
+        config: saved?.config || {},
+        live: hostProbe
+          ? {
+              rcloneInstalled: hostProbe.rcloneInstalled,
+              rcloneVersion: hostProbe.rcloneVersion,
+              remotes: gdriveRemotes,
+              remoteCount: gdriveRemotes.length,
+              backupJobCount: backupCount,
               warnings: [],
             }
           : null,
@@ -2564,6 +2615,40 @@ router.post('/:id/plugins/:pluginId/install', async (req, res) => {
       return;
     }
 
+    if (pluginId === 'gdrive-backup') {
+      if (!probe.rcloneInstalled) {
+        const instRes = await sshPool.exec(
+          deviceId,
+          'export DEBIAN_FRONTEND=noninteractive && apt-get update -qq 2>&1 && apt-get install -y rclone 2>&1 && rclone version | head -n 1',
+          180000
+        );
+        if (instRes.stdout.trim()) logs.push(instRes.stdout.trim());
+        if (instRes.code !== 0) {
+          throw new Error(`Gagal menginstall rclone:\n${instRes.stdout}\n${instRes.stderr}`.trim());
+        }
+        logs.push('rclone berhasil diinstall.');
+      }
+      const stored = pluginStore.upsert({
+        deviceId,
+        pluginId,
+        installed: true,
+        enabled: probe.gdriveRemotes.length > 0,
+        version: def.version,
+        config: {
+          defaultRemote: probe.gdriveRemotes[0] || 'gdrive',
+          defaultFolder: 'MyLight-Backups',
+        },
+      });
+      res.json({
+        ok: true,
+        plugin: stored,
+        output:
+          logs.join('\n') ||
+          'Plugin Google Drive Cloud Backup aktif. Klik "Kelola Google Drive" untuk login web & atur jadwal backup.',
+      });
+      return;
+    }
+
     if (pluginId === 'wifi-nmcli') {
       if (!probe.nmcliInstalled) {
         throw new Error('NetworkManager (nmcli) belum terpasang di STB.');
@@ -2853,6 +2938,15 @@ async function ensureSavedPlugin(deviceId: string, pluginId: string, defaultEnab
       version: def.version,
       config: {},
     });
+  } else if (pluginId === 'gdrive-backup') {
+    saved = pluginStore.upsert({
+      deviceId,
+      pluginId,
+      installed: true,
+      enabled: probe.gdriveRemotes.length > 0,
+      version: def.version,
+      config: { defaultRemote: probe.gdriveRemotes[0] || 'gdrive', defaultFolder: 'MyLight-Backups' },
+    });
   } else if (pluginId === 'fluffychat') {
     saved = pluginStore.upsert({
       deviceId,
@@ -2989,6 +3083,8 @@ router.post('/:id/plugins/:pluginId/enable', async (req, res) => {
       const sRes = await sshPool.exec(deviceId, buildServiceCommand('start', ['cloudflared']), 30000);
       if (sRes.stdout.trim()) logs.push(sRes.stdout.trim());
       logs.push('Cloudflare Tunnel (cloudflared) diaktifkan.');
+    } else if (pluginId === 'gdrive-backup') {
+      logs.push('Plugin Google Drive Cloud Backup diaktifkan.');
     } else if (pluginId === 'fluffychat') {
       const enableCmd = [
         'if [ -f /etc/systemd/system/fluffychat-web.service ]; then systemctl enable fluffychat-web.service 2>/dev/null || true; systemctl start fluffychat-web.service 2>&1; echo "FC_STANDALONE";',
@@ -3151,6 +3247,8 @@ router.post('/:id/plugins/:pluginId/disable', async (req, res) => {
       const sRes = await sshPool.exec(deviceId, buildServiceCommand('stop', ['cloudflared']), 30000);
       if (sRes.stdout.trim()) logs.push(sRes.stdout.trim());
       logs.push('Cloudflare Tunnel (cloudflared) dinonaktifkan.');
+    } else if (pluginId === 'gdrive-backup') {
+      logs.push('Plugin Google Drive Cloud Backup dinonaktifkan (remote rclone tetap aman).');
     } else if (pluginId === 'fluffychat') {
       const disableCmd = [
         'if [ -f /etc/systemd/system/fluffychat-web.service ]; then systemctl stop fluffychat-web.service 2>/dev/null || true; systemctl disable fluffychat-web.service 2>/dev/null || true; fi',
@@ -3224,6 +3322,11 @@ router.delete('/:id/plugins/:pluginId', async (req, res) => {
     if (pluginId === 'cloudflare-tunnel' && req.body?.purgeApps) {
       cloudflareStore.clearApiAuth(deviceId);
       logs.push('Kredensial Cloudflare API Token yang tersimpan telah dihapus.');
+    }
+
+    if (pluginId === 'gdrive-backup' && req.body?.purgeApps) {
+      gdriveStore.removeDevice(deviceId);
+      logs.push('Metadata & kredensial OAuth Google Drive di panel telah dihapus (remote rclone di STB tetap aman).');
     }
 
     if (pluginId === 'telegram-notify') {

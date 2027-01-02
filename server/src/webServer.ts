@@ -27,6 +27,7 @@ import exportImportRouter from './routes/exportImport';
 import filesRouter from './routes/files';
 import fleetRouter from './routes/fleet';
 import fluffychatPluginRouter from './routes/fluffychatPlugin';
+import gdrivePluginRouter, { gdrivePublicRouter } from './routes/gdrivePlugin';
 import healthRouter from './routes/health';
 import networkStorageRouter from './routes/networkStorage';
 import nginxRouter from './routes/nginx';
@@ -186,6 +187,7 @@ function createExpressApp(allowedOrigins: string[]): {
   });
 
   app.use('/api/auth', authRouter);
+  app.use('/api/plugins/gdrive', gdrivePublicRouter);
 
   app.use('/api/devices', requireAuth, devicesRouter);
   app.use('/api/devices', requireAuth, systemRouter);
@@ -203,6 +205,7 @@ function createExpressApp(allowedOrigins: string[]): {
   app.use('/api/devices', requireAuth, aapanelPluginRouter);
   app.use('/api/devices', requireAuth, cloudflarePluginRouter);
   app.use('/api/devices', requireAuth, fluffychatPluginRouter);
+  app.use('/api/devices', requireAuth, gdrivePluginRouter);
   app.use('/api/devices', requireAuth, securityRouter);
   app.use('/api/fleet', requireAuth, fleetRouter);
   app.use('/api/config', requireAuth, exportImportRouter);

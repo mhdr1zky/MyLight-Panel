@@ -26,54 +26,101 @@ export async function runBackupJob(
   const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
   const safeName = cfg.name.toLowerCase().replace(/[^a-z0-9_-]/g, '-').slice(0, 24) || 'stb';
   const fileName = `stbpanel-${safeName}-${stamp}.tar.gz`;
-  const workDir = `/tmp/stbpanel-bkp-${cfg.id.slice(0, 8)}-${Date.now()}`;
-  const archiveTmp = `${workDir}/${fileName}`;
+  const workDirName = `.stbpanel-bkp-${cfg.id.slice(0, 8)}-${Date.now()}`;
   const localDestDir = cfg.targetLocalMount
     ? path.posix.join(cfg.targetLocalMount, cfg.targetLocalSubdir || 'backups')
     : '';
   const localDestPath = localDestDir ? `${localDestDir}/${fileName}` : '';
+  const includeDbs = cfg.includeDatabases !== false;
+  const sourcePaths = Array.isArray(cfg.includeSourcePaths) ? cfg.includeSourcePaths : [];
+  const excludeArgs = (Array.isArray(cfg.excludePatterns) ? cfg.excludePatterns : [])
+    .map((pat) => `--exclude=${shellQuote(pat)}`)
+    .join(' ');
 
-  const dbDumpBlock =
-    cfg.databases.length > 0
+  const dbDumpBlock = includeDbs
+    ? cfg.databases.length > 0
       ? cfg.databases
           .map(
             (db) =>
-              `mysqldump --single-transaction --routines --triggers ${shellQuote(db)} 2>/dev/null | gzip -c > ${shellQuote(`${workDir}/db/${db}.sql.gz`)}`
+              `mysqldump --single-transaction --routines --triggers ${shellQuote(db)} 2>/dev/null | gzip -c > "$WORK_DIR/db/${db}.sql.gz"`
           )
           .join('\n')
       : [
           `DBS=$(mysql -N -e "SHOW DATABASES;" 2>/dev/null | grep -vE '^(information_schema|performance_schema|mysql|sys)$' || true)`,
           'for db in $DBS; do',
-          `  mysqldump --single-transaction --routines --triggers "$db" 2>/dev/null | gzip -c > "${workDir}/db/$db.sql.gz" || true`,
+          `  mysqldump --single-transaction --routines --triggers "$db" 2>/dev/null | gzip -c > "$WORK_DIR/db/$db.sql.gz" || true`,
           'done',
-        ].join('\n');
+        ].join('\n')
+    : 'echo "DB_SKIPPED"';
+
+  const sourceArchiveBlock =
+    sourcePaths.length > 0
+      ? [
+          'echo "=== ARCHIVING SOURCE CODE ==="',
+          'mkdir -p "$WORK_DIR/sources"',
+          ...sourcePaths.map((srcPath, idx) => {
+            const slug =
+              srcPath
+                .replace(/^\/+/, '')
+                .replace(/[^a-zA-Z0-9._-]/g, '_')
+                .slice(-64) || `src_${idx}`;
+            return [
+              `SRC_REAL=$(readlink -f ${shellQuote(srcPath)} 2>/dev/null || echo "")`,
+              `if [ -n "$SRC_REAL" ] && [ -e "$SRC_REAL" ]; then`,
+              `  SRC_PARENT=$(dirname "$SRC_REAL")`,
+              `  SRC_BASE=$(basename "$SRC_REAL")`,
+              `  tar -czf "$WORK_DIR/sources/${slug}.tar.gz" ${excludeArgs} -C "$SRC_PARENT" "$SRC_BASE" 2>&1`,
+              `  echo "SRC_SAVED:${srcPath}"`,
+              'else',
+              `  echo "SRC_MISSING:${srcPath}"`,
+              'fi',
+            ].join('\n');
+          }),
+        ].join('\n')
+      : 'true';
 
   const envCopyBlock = cfg.includeEnvPaths
     .map((p) => {
       const safeRel = p.replace(/^\/+/, '').replace(/\//g, '__');
-      return `[ -f ${shellQuote(p)} ] && cp -a ${shellQuote(p)} ${shellQuote(`${workDir}/env/${safeRel}`)} || true`;
+      return `[ -f ${shellQuote(p)} ] && cp -a ${shellQuote(p)} "$WORK_DIR/env/${safeRel}" || true`;
     })
     .join('\n');
 
+  const workDirPick = cfg.targetLocalMount
+    ? `if mountpoint -q ${shellQuote(cfg.targetLocalMount)}; then WORK_DIR=${shellQuote(
+        path.posix.join(cfg.targetLocalMount, workDirName)
+      )}; else WORK_DIR=${shellQuote(`/var/tmp/${workDirName}`)}; fi`
+    : `if [ -d /var/tmp ] && [ -w /var/tmp ]; then WORK_DIR=${shellQuote(
+        `/var/tmp/${workDirName}`
+      )}; else WORK_DIR=${shellQuote(`/tmp/${workDirName}`)}; fi`;
+
   const scriptLines = [
     'set -e',
-    `mkdir -p ${shellQuote(`${workDir}/db`)} ${shellQuote(`${workDir}/env`)}`,
+    workDirPick,
+    'trap \'rm -rf "$WORK_DIR"\' EXIT',
+    `ARCHIVE_TMP="$WORK_DIR/${fileName}"`,
+    'mkdir -p "$WORK_DIR/db" "$WORK_DIR/env"',
+    'echo "WORK_DIR:$WORK_DIR"',
     'echo "=== DUMPING DATABASES ==="',
     dbDumpBlock,
+    sourceArchiveBlock,
     cfg.includeNginx
-      ? `if [ -d /etc/nginx ]; then cp -a /etc/nginx ${shellQuote(`${workDir}/nginx`)}; echo "NGINX_INCLUDED"; fi`
+      ? 'if [ -d /etc/nginx ]; then cp -a /etc/nginx "$WORK_DIR/nginx"; echo "NGINX_INCLUDED"; fi'
       : 'true',
     envCopyBlock || 'true',
-    `tar -czf ${shellQuote(archiveTmp)} -C ${shellQuote(workDir)} db ${cfg.includeNginx ? 'nginx' : ''} env 2>&1 || tar -czf ${shellQuote(archiveTmp)} -C ${shellQuote(workDir)} db env 2>&1`,
-    `SIZE=$(stat -c %s ${shellQuote(archiveTmp)} 2>/dev/null || echo 0)`,
+    'TAR_ITEMS="db env"',
+    '[ -d "$WORK_DIR/sources" ] && TAR_ITEMS="$TAR_ITEMS sources"',
+    '[ -d "$WORK_DIR/nginx" ] && TAR_ITEMS="$TAR_ITEMS nginx"',
+    'tar -czf "$ARCHIVE_TMP" -C "$WORK_DIR" $TAR_ITEMS 2>&1',
+    'SIZE=$(stat -c %s "$ARCHIVE_TMP" 2>/dev/null || echo 0)',
     'echo "ARCHIVE_SIZE:$SIZE"',
   ];
 
   if (localDestDir) {
     scriptLines.push(
-      `if ! mountpoint -q ${shellQuote(cfg.targetLocalMount!)}; then echo "ERR:Mount point ${cfg.targetLocalMount} tidak aktif"; rm -rf ${shellQuote(workDir)}; exit 12; fi`,
+      `if ! mountpoint -q ${shellQuote(cfg.targetLocalMount!)}; then echo "ERR:Mount point ${cfg.targetLocalMount} tidak aktif"; exit 12; fi`,
       `mkdir -p ${shellQuote(localDestDir)}`,
-      `cp -f ${shellQuote(archiveTmp)} ${shellQuote(localDestPath)}`,
+      `cp -f "$ARCHIVE_TMP" ${shellQuote(localDestPath)}`,
       `echo "LOCAL_SAVED:${localDestPath}"`,
       // Retention cleanup
       `ls -1t ${shellQuote(localDestDir)}/stbpanel-${safeName}-*.tar.gz 2>/dev/null | tail -n +${cfg.keepLast + 1} | xargs -r rm -f`
@@ -81,19 +128,28 @@ export async function runBackupJob(
   }
 
   if (cfg.rcloneRemote) {
+    const remoteDir = cfg.rcloneRemote.replace(/\/+$/, '');
+    const remotePrefix = `stbpanel-${safeName}-`;
     scriptLines.push(
-      'if ! command -v rclone >/dev/null 2>&1; then echo "ERR:rclone tidak terpasang"; rm -rf ' +
-        shellQuote(workDir) +
-        '; exit 13; fi',
-      `rclone copyto ${shellQuote(archiveTmp)} ${shellQuote(`${cfg.rcloneRemote.replace(/\/+$/, '')}/${fileName}`)} 2>&1`,
-      `echo "RCLONE_SAVED:${cfg.rcloneRemote.replace(/\/+$/, '')}/${fileName}"`
+      'if ! command -v rclone >/dev/null 2>&1; then echo "ERR:rclone tidak terpasang"; exit 13; fi',
+      `rclone copyto "$ARCHIVE_TMP" ${shellQuote(`${remoteDir}/${fileName}`)} 2>&1`,
+      `echo "RCLONE_SAVED:${remoteDir}/${fileName}"`,
+      // Remote retention cleanup (keep latest cfg.keepLast matching files)
+      `OLD_REMOTE=$(rclone lsf --files-only ${shellQuote(remoteDir)} 2>/dev/null | grep -E '^${remotePrefix}.*\\.tar\\.gz$' | sort -r | tail -n +${cfg.keepLast + 1} || true)`,
+      'if [ -n "$OLD_REMOTE" ]; then',
+      '  printf "%s\\n" "$OLD_REMOTE" | while IFS= read -r rf; do',
+      '    [ -n "$rf" ] || continue',
+      `    rclone deletefile ${shellQuote(`${remoteDir}/`)}"$rf" 2>/dev/null || true`,
+      '    echo "RCLONE_PRUNED:$rf"',
+      '  done',
+      'fi'
     );
   }
 
-  scriptLines.push(`rm -rf ${shellQuote(workDir)}`, 'echo "BACKUP_DONE"');
+  scriptLines.push('echo "BACKUP_DONE"');
 
   try {
-    const res = await sshPool.exec(cfg.deviceId, scriptLines.join('\n'), 180000);
+    const res = await sshPool.exec(cfg.deviceId, scriptLines.join('\n'), 600_000);
     const output = `${res.stdout}\n${res.stderr}`.trim();
     const sizeBytes = Number(output.match(/ARCHIVE_SIZE:(\d+)/)?.[1] || 0);
     const ok = res.code === 0 && /BACKUP_DONE/.test(output);

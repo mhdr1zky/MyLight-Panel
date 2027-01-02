@@ -1085,14 +1085,21 @@ router.post('/:id/storage/web/migrate', async (req, res) => {
       const symCmd = [
         'set -e',
         `mv ${qSrc} ${qBak}`,
-        `ln -s ${qDest} ${qSrc}`,
+        `if ! ln -s ${qDest} ${qSrc}; then`,
+        `  mv ${qBak} ${qSrc} 2>/dev/null || true`,
+        '  exit 1',
+        'fi',
         `if [ -d ${qDest}/.git ] && command -v git >/dev/null 2>&1; then`,
         `  git config --global --add safe.directory ${qSrc} 2>/dev/null || true`,
         `  git config --global --add safe.directory ${qDest} 2>/dev/null || true`,
         'fi',
+        `if [ -L ${qSrc} ] && [ -d ${qDest} ]; then`,
+        `  rm -rf ${qBak}`,
+        '  echo "OLD_REMOVED=1"',
+        'fi',
         'echo "SYMLINK_OK"',
       ].join('\n');
-      const symRes = await sshPool.exec(req.params.id, symCmd, 15000);
+      const symRes = await sshPool.exec(req.params.id, symCmd, 20000);
       if (symRes.code !== 0) {
         res.status(400).json({
           error: `Data berhasil disalin ke ${destPath}, tetapi gagal membuat symlink:\n${symRes.stdout}\n${symRes.stderr}`.trim(),
@@ -1100,16 +1107,20 @@ router.post('/:id/storage/web/migrate', async (req, res) => {
         return;
       }
 
+      const oldRemoved = symRes.stdout.includes('OLD_REMOVED=1');
+      invalidateStorageCache(req.params.id);
       res.json({
         ok: true,
         mode,
         sourcePath,
         destPath,
-        backupPath,
+        backupPath: oldRemoved ? null : backupPath,
         siteName,
         nginxReloaded: false,
         deployUpdatedCount: 0,
-        message: `Migrasi symlink selesai. Data asli disimpan sebagai backup di ${backupPath}.`,
+        message: oldRemoved
+          ? `Migrasi symlink selesai. Folder lama di ${sourcePath} otomatis dihapus.`
+          : `Migrasi symlink selesai. Data asli masih tersimpan di ${backupPath}.`,
       });
       return;
     }
@@ -1164,13 +1175,27 @@ router.post('/:id/storage/web/migrate', async (req, res) => {
       return;
     }
 
-    // Rename old source folder as backup so user can verify & remove manually later
+    // Reload Nginx first, then delete the old source folder so eMMC space is reclaimed immediately
     const finalCmd = [
+      'set -e',
       `if [ -d ${qDest}/.git ] && command -v git >/dev/null 2>&1; then git config --global --add safe.directory ${qDest} 2>/dev/null || true; fi`,
-      `mv ${qSrc} ${qBak} 2>/dev/null || true`,
       'systemctl reload nginx 2>&1',
+      `if [ -d ${qSrc} ] && [ ! -L ${qSrc} ] && [ -d ${qDest} ]; then`,
+      `  rm -rf ${qSrc}`,
+      '  echo "OLD_REMOVED=1"',
+      'fi',
     ].join('\n');
-    await sshPool.exec(req.params.id, finalCmd, 12000);
+    const finalRes = await sshPool.exec(req.params.id, finalCmd, 20000);
+    if (finalRes.code !== 0) {
+      await sshPool.exec(req.params.id, `cp -f ${qNginxBak} ${qAvail}`, 8000);
+      res.status(400).json({
+        error: `Gagal reload Nginx (config dikembalikan ke .bak, folder asli tetap aman):\n${finalRes.stdout}\n${finalRes.stderr}`.trim(),
+      });
+      return;
+    }
+
+    const oldRemoved = finalRes.stdout.includes('OLD_REMOVED=1');
+    invalidateStorageCache(req.params.id);
 
     const deployUpdatedCount = deployStore.remapTargetPath(req.params.id, sourcePath, destPath);
     const deployNote =
@@ -1183,11 +1208,13 @@ router.post('/:id/storage/web/migrate', async (req, res) => {
       mode,
       sourcePath,
       destPath,
-      backupPath,
+      backupPath: null,
       siteName,
       nginxReloaded: true,
       deployUpdatedCount,
-      message: `Migrasi Nginx selesai (${destPath}).${deployNote} Folder asli disimpan sebagai backup di ${backupPath}.`,
+      message: oldRemoved
+        ? `Migrasi Nginx selesai (${destPath}).${deployNote} Folder lama di ${sourcePath} otomatis dihapus.`
+        : `Migrasi Nginx selesai (${destPath}).${deployNote}`,
     });
   } catch (err) {
     res.status(400).json({ error: err instanceof Error ? err.message : 'Gagal migrasi penyimpanan web' });
@@ -1304,6 +1331,314 @@ router.delete('/:id/storage/web/backup', async (req, res) => {
     res.json({ ok: true, deleted: backupPath });
   } catch (err) {
     res.status(400).json({ error: err instanceof Error ? err.message : 'Gagal menghapus backup' });
+  }
+});
+
+// 11) Database storage status (MariaDB / MySQL datadir inspection)
+router.get('/:id/storage/database/status', async (req, res) => {
+  try {
+    const cmd = [
+      'INST=0',
+      'if command -v mariadbd >/dev/null 2>&1 || command -v mysqld >/dev/null 2>&1; then INST=1; fi',
+      'UNIT=""',
+      'if systemctl list-unit-files mariadb.service >/dev/null 2>&1 && [ "$(systemctl list-unit-files mariadb.service --no-legend 2>/dev/null | wc -l)" -gt 0 ]; then UNIT="mariadb"; elif systemctl list-unit-files mysql.service >/dev/null 2>&1 && [ "$(systemctl list-unit-files mysql.service --no-legend 2>/dev/null | wc -l)" -gt 0 ]; then UNIT="mysql"; fi',
+      'ACTIVE="inactive"',
+      'if [ -n "$UNIT" ]; then ACTIVE=$(systemctl is-active "$UNIT" 2>/dev/null | head -n 1 || echo inactive); fi',
+      'VER=$(mariadbd --version 2>/dev/null || mysqld --version 2>/dev/null || true)',
+      'CONF_DIR=""',
+      'if [ -d /etc/mysql/mariadb.conf.d ]; then CONF_DIR="/etc/mysql/mariadb.conf.d"; elif [ -d /etc/mysql/mysql.conf.d ]; then CONF_DIR="/etc/mysql/mysql.conf.d"; fi',
+      'CUSTOM_CONF=""',
+      'if [ -n "$CONF_DIR" ] && [ -f "$CONF_DIR/99-mylight-datadir.cnf" ]; then CUSTOM_CONF="$CONF_DIR/99-mylight-datadir.cnf"; fi',
+      'MOUNT_GUARD=0',
+      'if [ -n "$UNIT" ] && [ -f "/etc/systemd/system/${UNIT}.service.d/mylight-mounts.conf" ]; then MOUNT_GUARD=1; fi',
+      'LIVE_DIR=""',
+      'if [ "$ACTIVE" = "active" ]; then',
+      "  LIVE_DIR=$(mariadb -N -B -e \"SHOW VARIABLES LIKE 'datadir';\" 2>/dev/null | awk '{print $2}' || mysql -N -B -e \"SHOW VARIABLES LIKE 'datadir';\" 2>/dev/null | awk '{print $2}' || true)",
+      'fi',
+      'CFG_DIR=""',
+      'if [ -n "$CUSTOM_CONF" ]; then CFG_DIR=$(grep -E "^[[:space:]]*datadir[[:space:]]*=" "$CUSTOM_CONF" 2>/dev/null | tail -n 1 | cut -d= -f2- | tr -d " \\t\\r\\n" || true); fi',
+      'if [ -z "$CFG_DIR" ]; then CFG_DIR=$(grep -rhE "^[[:space:]]*datadir[[:space:]]*=" /etc/mysql/mariadb.conf.d/ /etc/mysql/mysql.conf.d/ 2>/dev/null | tail -n 1 | cut -d= -f2- | tr -d " \\t\\r\\n" || true); fi',
+      'DATADIR="${LIVE_DIR:-${CFG_DIR:-/var/lib/mysql}}"',
+      'DATADIR="${DATADIR%/}"',
+      '[ -z "$DATADIR" ] && DATADIR="/var/lib/mysql"',
+      'SIZE_BYTES=0',
+      "if [ -d \"$DATADIR\" ]; then SIZE_BYTES=$(du -sb \"$DATADIR\" 2>/dev/null | awk '{print $1}' || echo 0); fi",
+      'AA_ACTIVE=0',
+      'if command -v aa-enabled >/dev/null 2>&1 && aa-enabled >/dev/null 2>&1; then AA_ACTIVE=1; fi',
+      'echo "installed=$INST"',
+      'echo "serviceUnit=${UNIT:-mariadb}"',
+      'echo "active=$ACTIVE"',
+      'echo "version=$VER"',
+      'echo "datadir=$DATADIR"',
+      'echo "sizeBytes=$SIZE_BYTES"',
+      'echo "confDir=$CONF_DIR"',
+      'echo "hasCustomConfig=$([ -n "$CUSTOM_CONF" ] && echo 1 || echo 0)"',
+      'echo "hasSystemdMountGuard=$MOUNT_GUARD"',
+      'echo "appArmorActive=$AA_ACTIVE"',
+    ].join('\n');
+
+    const result = await sshPool.exec(req.params.id, cmd, 15000);
+    const kv: Record<string, string> = {};
+    for (const line of result.stdout.split(/\r?\n/)) {
+      const idx = line.indexOf('=');
+      if (idx > 0) kv[line.slice(0, idx).trim()] = line.slice(idx + 1).trim();
+    }
+
+    const datadir = (kv.datadir || '/var/lib/mysql').replace(/\/+$/, '') || '/var/lib/mysql';
+    res.json({
+      installed: kv.installed === '1',
+      serviceUnit: kv.serviceUnit || 'mariadb',
+      active: kv.active || 'inactive',
+      version: kv.version || '',
+      datadir,
+      sizeBytes: Number(kv.sizeBytes) || 0,
+      onExternal: datadir.startsWith('/mnt/'),
+      confDir: kv.confDir || '',
+      hasCustomConfig: kv.hasCustomConfig === '1',
+      hasSystemdMountGuard: kv.hasSystemdMountGuard === '1',
+      appArmorActive: kv.appArmorActive === '1',
+    });
+  } catch (err) {
+    res.status(502).json({
+      error: err instanceof Error ? err.message : 'Gagal membaca status penyimpanan database',
+    });
+  }
+});
+
+// 12) Migrate MariaDB / MySQL datadir to external SD Card / USB mount
+router.post('/:id/storage/database/migrate', async (req, res) => {
+  try {
+    const targetMount = assertValidMountPoint(String(req.body?.targetMount || ''));
+    const subdir = assertValidStorageSubdir(String(req.body?.subdir || 'mysql').trim() || 'mysql');
+    const destPath = path.posix.join(targetMount, subdir);
+
+    const qMount = shellQuote(targetMount);
+    const qDest = shellQuote(destPath);
+
+    const script = [
+      'set -euo pipefail',
+      `if ! mountpoint -q ${qMount}; then echo "ERR:Target ${targetMount} belum ter-mount"; exit 10; fi`,
+      'UNIT=""',
+      'if systemctl list-unit-files mariadb.service >/dev/null 2>&1 && [ "$(systemctl list-unit-files mariadb.service --no-legend 2>/dev/null | wc -l)" -gt 0 ]; then UNIT="mariadb"; elif systemctl list-unit-files mysql.service >/dev/null 2>&1 && [ "$(systemctl list-unit-files mysql.service --no-legend 2>/dev/null | wc -l)" -gt 0 ]; then UNIT="mysql"; fi',
+      'if [ -z "$UNIT" ]; then echo "ERR:Service MariaDB/MySQL tidak ditemukan"; exit 11; fi',
+      'CONF_DIR=""',
+      'if [ -d /etc/mysql/mariadb.conf.d ]; then CONF_DIR="/etc/mysql/mariadb.conf.d"; elif [ -d /etc/mysql/mysql.conf.d ]; then CONF_DIR="/etc/mysql/mysql.conf.d"; fi',
+      'if [ -z "$CONF_DIR" ]; then echo "ERR:Direktori konfigurasi /etc/mysql/*.conf.d tidak ditemukan"; exit 12; fi',
+      'OLD_DIR=""',
+      'if systemctl is-active -q "$UNIT"; then',
+      "  OLD_DIR=$(mariadb -N -B -e \"SHOW VARIABLES LIKE 'datadir';\" 2>/dev/null | awk '{print $2}' || mysql -N -B -e \"SHOW VARIABLES LIKE 'datadir';\" 2>/dev/null | awk '{print $2}' || true)",
+      'fi',
+      'if [ -z "$OLD_DIR" ] && [ -f "$CONF_DIR/99-mylight-datadir.cnf" ]; then OLD_DIR=$(grep -E "^[[:space:]]*datadir[[:space:]]*=" "$CONF_DIR/99-mylight-datadir.cnf" 2>/dev/null | tail -n 1 | cut -d= -f2- | tr -d " \\t\\r\\n" || true); fi',
+      'if [ -z "$OLD_DIR" ]; then OLD_DIR="/var/lib/mysql"; fi',
+      'OLD_DIR="${OLD_DIR%/}"',
+      `if [ "$OLD_DIR" = ${qDest} ]; then echo "ERR:Database sudah berada di ${destPath}"; exit 13; fi`,
+      'if [ ! -d "$OLD_DIR" ]; then echo "ERR:Direktori datadir lama ($OLD_DIR) tidak ditemukan"; exit 14; fi',
+      "SRC_KB=$(du -sk \"$OLD_DIR\" | awk '{print $1}')",
+      `AVAIL_KB=$(df -Pk ${qMount} | tail -n 1 | awk '{print $4}')`,
+      'NEED_KB=$((SRC_KB + 102400))',
+      'if [ "$AVAIL_KB" -lt "$NEED_KB" ]; then echo "ERR:Ruang kosong di disk eksternal tidak cukup (butuh minimal $((NEED_KB/1024)) MB)"; exit 15; fi',
+      'CFG_FILE="$CONF_DIR/99-mylight-datadir.cnf"',
+      'CFG_BAK="/tmp/mylight-db-datadir.cnf.bak"',
+      'rm -f "$CFG_BAK"',
+      'if [ -f "$CFG_FILE" ]; then cp -a "$CFG_FILE" "$CFG_BAK"; fi',
+      'GUARD_DIR="/etc/systemd/system/${UNIT}.service.d"',
+      'GUARD_FILE="$GUARD_DIR/mylight-mounts.conf"',
+      'GUARD_BAK="/tmp/mylight-db-mounts.conf.bak"',
+      'rm -f "$GUARD_BAK"',
+      'if [ -f "$GUARD_FILE" ]; then cp -a "$GUARD_FILE" "$GUARD_BAK"; fi',
+      'echo "STOPPING:$UNIT"',
+      'systemctl stop "$UNIT"',
+      'SRC_COUNT=$(find "$OLD_DIR" -mindepth 1 | wc -l)',
+      `mkdir -p ${qDest}`,
+      'if command -v rsync >/dev/null 2>&1; then',
+      `  rsync -aHAX --delete "$OLD_DIR"/ ${qDest}/ 2>&1`,
+      'else',
+      `  cp -a "$OLD_DIR"/. ${qDest}/ 2>&1`,
+      'fi',
+      `if id mysql >/dev/null 2>&1; then chown -R mysql:mysql ${qDest}; fi`,
+      `DST_COUNT=$(find ${qDest} -mindepth 1 | wc -l)`,
+      'echo "COPY_COUNTS:$SRC_COUNT:$DST_COUNT"',
+      'if [ "$DST_COUNT" -lt "$SRC_COUNT" ]; then',
+      '  systemctl start "$UNIT" || true',
+      '  echo "ERR:Jumlah file hasil salin lebih sedikit dari sumber"',
+      '  exit 16',
+      'fi',
+      'revert_db() {',
+      '  if [ -f "$CFG_BAK" ]; then mv -f "$CFG_BAK" "$CFG_FILE"; else rm -f "$CFG_FILE"; fi',
+      '  if [ -f "$GUARD_BAK" ]; then mv -f "$GUARD_BAK" "$GUARD_FILE"; else rm -f "$GUARD_FILE"; fi',
+      '  rmdir "$GUARD_DIR" 2>/dev/null || true',
+      '  systemctl daemon-reload',
+      '  systemctl start "$UNIT" || true',
+      '}',
+      'printf "[mysqld]\\ndatadir = %s\\n" ' + qDest + ' > "$CFG_FILE"',
+      'mkdir -p "$GUARD_DIR"',
+      'printf "[Unit]\\nRequiresMountsFor=%s\\n" ' + qMount + ' > "$GUARD_FILE"',
+      'systemctl daemon-reload',
+      'if ! systemctl start "$UNIT"; then',
+      '  JOURNAL=$(journalctl -u "$UNIT" -n 20 --no-pager 2>/dev/null || true)',
+      '  revert_db',
+      '  echo "ERR:Gagal menyalakan $UNIT di lokasi baru (sudah di-rollback ke $OLD_DIR): $JOURNAL"',
+      '  exit 17',
+      'fi',
+      'sleep 1',
+      'if ! systemctl is-active -q "$UNIT"; then',
+      '  JOURNAL=$(journalctl -u "$UNIT" -n 20 --no-pager 2>/dev/null || true)',
+      '  revert_db',
+      '  echo "ERR:$UNIT tidak aktif setelah start (sudah di-rollback ke $OLD_DIR): $JOURNAL"',
+      '  exit 18',
+      'fi',
+      "NEW_DIR=$(mariadb -N -B -e \"SHOW VARIABLES LIKE 'datadir';\" 2>/dev/null | awk '{print $2}' || mysql -N -B -e \"SHOW VARIABLES LIKE 'datadir';\" 2>/dev/null | awk '{print $2}' || true)",
+      'NEW_DIR="${NEW_DIR%/}"',
+      `if [ "$NEW_DIR" != ${qDest} ]; then`,
+      '  revert_db',
+      `  echo "ERR:datadir aktif ($NEW_DIR) tidak sesuai target (${destPath}), sudah di-rollback"`,
+      '  exit 19',
+      'fi',
+      'rm -f "$CFG_BAK" "$GUARD_BAK"',
+      'OLD_REMOVED=0',
+      'case "$OLD_DIR" in',
+      '  ""|"/"|"/var"|"/var/lib"|"/mnt"|"/etc"|"/usr"|"/root"|"/home") ;;',
+      '  *)',
+      `    if [ "$OLD_DIR" != ${qDest} ] && [ -d "$OLD_DIR" ]; then rm -rf "$OLD_DIR"; OLD_REMOVED=1; fi`,
+      '    ;;',
+      'esac',
+      'echo "RESULT_UNIT:$UNIT"',
+      'echo "RESULT_OLD:$OLD_DIR"',
+      'echo "RESULT_NEW:$NEW_DIR"',
+      'echo "RESULT_REMOVED:$OLD_REMOVED"',
+    ].join('\n');
+
+    const result = await sshPool.exec(req.params.id, script, 180000);
+    if (result.code !== 0) {
+      res.status(400).json({
+        error: `Gagal migrasi database ke ${destPath}:\n${result.stdout}\n${result.stderr}`.trim(),
+      });
+      return;
+    }
+
+    const serviceUnit = (result.stdout.match(/RESULT_UNIT:([^\r\n]*)/)?.[1] || 'mariadb').trim();
+    const oldDatadir = (result.stdout.match(/RESULT_OLD:([^\r\n]*)/)?.[1] || '/var/lib/mysql').trim();
+    const newDatadir = (result.stdout.match(/RESULT_NEW:([^\r\n]*)/)?.[1] || destPath).trim();
+    const oldRemoved = result.stdout.includes('RESULT_REMOVED:1');
+
+    invalidateStorageCache(req.params.id);
+    res.json({
+      ok: true,
+      serviceUnit,
+      oldDatadir,
+      newDatadir,
+      oldRemoved,
+      message: oldRemoved
+        ? `Database (${serviceUnit}) berhasil dipindahkan ke ${newDatadir}. Data lama di ${oldDatadir} otomatis dihapus.`
+        : `Database (${serviceUnit}) berhasil dipindahkan ke ${newDatadir}.`,
+    });
+  } catch (err) {
+    res.status(400).json({
+      error: err instanceof Error ? err.message : 'Gagal migrasi penyimpanan database',
+    });
+  }
+});
+
+// 13) Rollback MariaDB / MySQL datadir back to internal eMMC (/var/lib/mysql)
+router.post('/:id/storage/database/rollback', async (req, res) => {
+  try {
+    const script = [
+      'set -euo pipefail',
+      'UNIT=""',
+      'if systemctl list-unit-files mariadb.service >/dev/null 2>&1 && [ "$(systemctl list-unit-files mariadb.service --no-legend 2>/dev/null | wc -l)" -gt 0 ]; then UNIT="mariadb"; elif systemctl list-unit-files mysql.service >/dev/null 2>&1 && [ "$(systemctl list-unit-files mysql.service --no-legend 2>/dev/null | wc -l)" -gt 0 ]; then UNIT="mysql"; fi',
+      'if [ -z "$UNIT" ]; then echo "ERR:Service MariaDB/MySQL tidak ditemukan"; exit 11; fi',
+      'CONF_DIR=""',
+      'if [ -d /etc/mysql/mariadb.conf.d ]; then CONF_DIR="/etc/mysql/mariadb.conf.d"; elif [ -d /etc/mysql/mysql.conf.d ]; then CONF_DIR="/etc/mysql/mysql.conf.d"; fi',
+      'if [ -z "$CONF_DIR" ]; then echo "ERR:Direktori konfigurasi /etc/mysql/*.conf.d tidak ditemukan"; exit 12; fi',
+      'OLD_DIR=""',
+      'if systemctl is-active -q "$UNIT"; then',
+      "  OLD_DIR=$(mariadb -N -B -e \"SHOW VARIABLES LIKE 'datadir';\" 2>/dev/null | awk '{print $2}' || mysql -N -B -e \"SHOW VARIABLES LIKE 'datadir';\" 2>/dev/null | awk '{print $2}' || true)",
+      'fi',
+      'if [ -z "$OLD_DIR" ] && [ -f "$CONF_DIR/99-mylight-datadir.cnf" ]; then OLD_DIR=$(grep -E "^[[:space:]]*datadir[[:space:]]*=" "$CONF_DIR/99-mylight-datadir.cnf" 2>/dev/null | tail -n 1 | cut -d= -f2- | tr -d " \\t\\r\\n" || true); fi',
+      'OLD_DIR="${OLD_DIR%/}"',
+      'if [ -z "$OLD_DIR" ] || [ "$OLD_DIR" = "/var/lib/mysql" ]; then echo "ERR:Database sudah berada di /var/lib/mysql"; exit 13; fi',
+      'if [ ! -d "$OLD_DIR" ]; then echo "ERR:Direktori datadir saat ini ($OLD_DIR) tidak ditemukan"; exit 14; fi',
+      "SRC_KB=$(du -sk \"$OLD_DIR\" | awk '{print $1}')",
+      "AVAIL_KB=$(df -Pk /var/lib | tail -n 1 | awk '{print $4}')",
+      'NEED_KB=$((SRC_KB + 102400))',
+      'if [ "$AVAIL_KB" -lt "$NEED_KB" ]; then echo "ERR:Ruang kosong di eMMC (/var/lib) tidak cukup (butuh minimal $((NEED_KB/1024)) MB)"; exit 15; fi',
+      'CFG_FILE="$CONF_DIR/99-mylight-datadir.cnf"',
+      'CFG_BAK="/tmp/mylight-db-datadir.cnf.bak"',
+      'rm -f "$CFG_BAK"',
+      'if [ -f "$CFG_FILE" ]; then cp -a "$CFG_FILE" "$CFG_BAK"; fi',
+      'GUARD_DIR="/etc/systemd/system/${UNIT}.service.d"',
+      'GUARD_FILE="$GUARD_DIR/mylight-mounts.conf"',
+      'GUARD_BAK="/tmp/mylight-db-mounts.conf.bak"',
+      'rm -f "$GUARD_BAK"',
+      'if [ -f "$GUARD_FILE" ]; then cp -a "$GUARD_FILE" "$GUARD_BAK"; fi',
+      'systemctl stop "$UNIT"',
+      'SRC_COUNT=$(find "$OLD_DIR" -mindepth 1 | wc -l)',
+      'mkdir -p /var/lib/mysql',
+      'if command -v rsync >/dev/null 2>&1; then',
+      '  rsync -aHAX --delete "$OLD_DIR"/ /var/lib/mysql/ 2>&1',
+      'else',
+      '  cp -a "$OLD_DIR"/. /var/lib/mysql/ 2>&1',
+      'fi',
+      'if id mysql >/dev/null 2>&1; then chown -R mysql:mysql /var/lib/mysql; fi',
+      'DST_COUNT=$(find /var/lib/mysql -mindepth 1 | wc -l)',
+      'if [ "$DST_COUNT" -lt "$SRC_COUNT" ]; then',
+      '  systemctl start "$UNIT" || true',
+      '  echo "ERR:Jumlah file hasil salin lebih sedikit dari sumber"',
+      '  exit 16',
+      'fi',
+      'revert_db() {',
+      '  if [ -f "$CFG_BAK" ]; then mv -f "$CFG_BAK" "$CFG_FILE"; fi',
+      '  if [ -f "$GUARD_BAK" ]; then mv -f "$GUARD_BAK" "$GUARD_FILE"; fi',
+      '  systemctl daemon-reload',
+      '  systemctl start "$UNIT" || true',
+      '}',
+      'rm -f "$CFG_FILE" "$GUARD_FILE"',
+      'rmdir "$GUARD_DIR" 2>/dev/null || true',
+      'systemctl daemon-reload',
+      'if ! systemctl start "$UNIT"; then revert_db; echo "ERR:Gagal menyalakan $UNIT di /var/lib/mysql"; exit 17; fi',
+      'sleep 1',
+      'if ! systemctl is-active -q "$UNIT"; then revert_db; echo "ERR:$UNIT tidak aktif setelah rollback"; exit 18; fi',
+      "NEW_DIR=$(mariadb -N -B -e \"SHOW VARIABLES LIKE 'datadir';\" 2>/dev/null | awk '{print $2}' || mysql -N -B -e \"SHOW VARIABLES LIKE 'datadir';\" 2>/dev/null | awk '{print $2}' || true)",
+      'NEW_DIR="${NEW_DIR%/}"',
+      'if [ "$NEW_DIR" != "/var/lib/mysql" ]; then revert_db; echo "ERR:datadir aktif ($NEW_DIR) bukan /var/lib/mysql"; exit 19; fi',
+      'rm -f "$CFG_BAK" "$GUARD_BAK"',
+      'OLD_REMOVED=0',
+      'case "$OLD_DIR" in',
+      '  /mnt/*/*) rm -rf "$OLD_DIR"; OLD_REMOVED=1 ;;',
+      'esac',
+      'echo "RESULT_UNIT:$UNIT"',
+      'echo "RESULT_OLD:$OLD_DIR"',
+      'echo "RESULT_NEW:$NEW_DIR"',
+      'echo "RESULT_REMOVED:$OLD_REMOVED"',
+    ].join('\n');
+
+    const result = await sshPool.exec(req.params.id, script, 180000);
+    if (result.code !== 0) {
+      res.status(400).json({
+        error: `Gagal rollback database ke /var/lib/mysql:\n${result.stdout}\n${result.stderr}`.trim(),
+      });
+      return;
+    }
+
+    const serviceUnit = (result.stdout.match(/RESULT_UNIT:([^\r\n]*)/)?.[1] || 'mariadb').trim();
+    const oldDatadir = (result.stdout.match(/RESULT_OLD:([^\r\n]*)/)?.[1] || '').trim();
+    const oldRemoved = result.stdout.includes('RESULT_REMOVED:1');
+
+    invalidateStorageCache(req.params.id);
+    res.json({
+      ok: true,
+      serviceUnit,
+      oldDatadir,
+      newDatadir: '/var/lib/mysql',
+      oldRemoved,
+      message: oldRemoved
+        ? `Database (${serviceUnit}) berhasil dikembalikan ke /var/lib/mysql. Data lama di ${oldDatadir} otomatis dihapus.`
+        : `Database (${serviceUnit}) berhasil dikembalikan ke /var/lib/mysql.`,
+    });
+  } catch (err) {
+    res.status(400).json({
+      error: err instanceof Error ? err.message : 'Gagal rollback database ke eMMC',
+    });
   }
 });
 

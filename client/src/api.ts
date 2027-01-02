@@ -562,7 +562,7 @@ export const api = {
       mode: MigrationMode;
       sourcePath: string;
       destPath: string;
-      backupPath: string;
+      backupPath: string | null;
       siteName: string | null;
       nginxReloaded: boolean;
       message: string;
@@ -583,6 +583,33 @@ export const api = {
       `/api/devices/${encodeURIComponent(id)}/storage/web/backup`,
       { method: 'DELETE', body: JSON.stringify(payload) }
     ),
+  getDatabaseStorageStatus: (id: string) =>
+    request<import('./types').DatabaseStorageStatus>(
+      `/api/devices/${encodeURIComponent(id)}/storage/database/status`
+    ),
+  migrateDatabaseStorage: (id: string, payload: { targetMount: string; subdir?: string }) =>
+    request<{
+      ok: true;
+      serviceUnit: string;
+      oldDatadir: string;
+      newDatadir: string;
+      oldRemoved: boolean;
+      message: string;
+    }>(`/api/devices/${encodeURIComponent(id)}/storage/database/migrate`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  rollbackDatabaseStorage: (id: string) =>
+    request<{
+      ok: true;
+      serviceUnit: string;
+      oldDatadir: string;
+      newDatadir: string;
+      oldRemoved: boolean;
+      message: string;
+    }>(`/api/devices/${encodeURIComponent(id)}/storage/database/rollback`, {
+      method: 'POST',
+    }),
   // GitHub Deploy Manager
   listDeployments: (id: string) =>
     request<{ deployments: DeploymentItem[] }>(
@@ -645,6 +672,8 @@ export const api = {
       rcloneInstalled: boolean;
       rcloneRemotes: string[];
       mounts: Array<{ mountPoint: string; fstype: string; source: string }>;
+      databases: string[];
+      sourcePaths: string[];
     }>(`/api/devices/${encodeURIComponent(id)}/backups/targets`),
   listBackups: (id: string) =>
     request<{ backups: BackupConfig[] }>(`/api/devices/${encodeURIComponent(id)}/backups`),
@@ -1598,6 +1627,85 @@ export const api = {
     request<TelegramBootStatusResponse>('/api/panel/telegram-notify/logout', {
       method: 'POST',
     }),
+  // Google Drive Cloud Backup Plugin
+  getGdriveStatus: (id: string) =>
+    request<import('./types').GdrivePluginStatus>(
+      `/api/devices/${encodeURIComponent(id)}/plugins/gdrive/status`
+    ),
+  installGdriveRclone: (id: string) =>
+    request<{ ok: true; output: string }>(
+      `/api/devices/${encodeURIComponent(id)}/plugins/gdrive/install-rclone`,
+      { method: 'POST' }
+    ),
+  saveGdriveOauthConfig: (
+    id: string,
+    payload: {
+      clientId?: string;
+      clientSecret?: string;
+      clearCredentials?: boolean;
+      defaultFolder?: string;
+      defaultRemote?: string;
+    }
+  ) =>
+    request<{ ok: true }>(
+      `/api/devices/${encodeURIComponent(id)}/plugins/gdrive/oauth-config`,
+      { method: 'POST', body: JSON.stringify(payload) }
+    ),
+  startGdriveOauth: (id: string, remoteName: string) =>
+    request<{ ok: true; state: string; redirectUri: string; authUrl: string }>(
+      `/api/devices/${encodeURIComponent(id)}/plugins/gdrive/oauth/start`,
+      { method: 'POST', body: JSON.stringify({ remoteName }) }
+    ),
+  pollGdriveOauthSession: (id: string, state: string) =>
+    request<{
+      status: 'pending' | 'done' | 'error' | 'expired';
+      remoteName?: string;
+      email?: string | null;
+      error?: string | null;
+    }>(
+      `/api/devices/${encodeURIComponent(id)}/plugins/gdrive/oauth/session/${encodeURIComponent(state)}`
+    ),
+  startGdriveRcloneLogin: (id: string, remoteName: string) =>
+    request<{
+      ok: true;
+      remoteName: string;
+      localAuthUrl: string | null;
+      googleAuthUrl: string | null;
+    }>(`/api/devices/${encodeURIComponent(id)}/plugins/gdrive/rclone-login/start`, {
+      method: 'POST',
+      body: JSON.stringify({ remoteName }),
+    }),
+  completeGdriveRcloneLogin: (id: string, payload: { remoteName: string; callbackUrl: string }) =>
+    request<{ ok: true; remoteName: string; quota: import('./types').GdriveQuota | null }>(
+      `/api/devices/${encodeURIComponent(id)}/plugins/gdrive/rclone-login/complete`,
+      { method: 'POST', body: JSON.stringify(payload) }
+    ),
+  pollGdriveRcloneLogin: (id: string) =>
+    request<{
+      status: 'pending' | 'done' | 'error';
+      remoteName?: string;
+      quota?: import('./types').GdriveQuota | null;
+      error?: string;
+    }>(`/api/devices/${encodeURIComponent(id)}/plugins/gdrive/rclone-login/poll`),
+  cancelGdriveRcloneLogin: (id: string) =>
+    request<{ ok: true }>(
+      `/api/devices/${encodeURIComponent(id)}/plugins/gdrive/rclone-login/cancel`,
+      { method: 'POST' }
+    ),
+  testGdriveRemote: (id: string, remote: string) =>
+    request<{ ok: true; remoteName: string; quota: import('./types').GdriveQuota | null }>(
+      `/api/devices/${encodeURIComponent(id)}/plugins/gdrive/remotes/${encodeURIComponent(remote)}/test`,
+      { method: 'POST' }
+    ),
+  listGdriveFiles: (id: string, remote: string, folder: string) =>
+    request<{ target: string; files: import('./types').GdriveFileItem[] }>(
+      `/api/devices/${encodeURIComponent(id)}/plugins/gdrive/remotes/${encodeURIComponent(remote)}/files?folder=${encodeURIComponent(folder)}`
+    ),
+  deleteGdriveRemote: (id: string, remote: string) =>
+    request<{ ok: true; deleted: string }>(
+      `/api/devices/${encodeURIComponent(id)}/plugins/gdrive/remotes/${encodeURIComponent(remote)}`,
+      { method: 'DELETE' }
+    ),
 };
 
 export function buildWsUrl(params: Record<string, string | number>): string {

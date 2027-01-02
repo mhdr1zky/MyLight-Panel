@@ -27,7 +27,9 @@ export function BackupsAlertsPage({ deviceId, onNotify }: BackupsAlertsPageProps
     rcloneInstalled: boolean;
     rcloneRemotes: string[];
     mounts: Array<{ mountPoint: string; fstype: string; source: string }>;
-  }>({ rcloneInstalled: false, rcloneRemotes: [], mounts: [] });
+    databases: string[];
+    sourcePaths: string[];
+  }>({ rcloneInstalled: false, rcloneRemotes: [], mounts: [], databases: [], sourcePaths: [] });
   const [alertCfg, setAlertCfg] = useState<AlertConfig | null>(null);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
@@ -37,9 +39,12 @@ export function BackupsAlertsPage({ deviceId, onNotify }: BackupsAlertsPageProps
   const [bkpName, setBkpName] = useState('Backup Harian STB');
   const [bkpSchedule, setBkpSchedule] = useState<'daily' | 'weekly'>('daily');
   const [bkpHour, setBkpHour] = useState(2);
+  const [bkpIncludeDbs, setBkpIncludeDbs] = useState(true);
   const [bkpDbs, setBkpDbs] = useState('');
+  const [bkpSources, setBkpSources] = useState('');
+  const [bkpExcludes, setBkpExcludes] = useState('node_modules, .git, *.log');
   const [bkpNginx, setBkpNginx] = useState(true);
-  const [bkpEnv, setBkpEnv] = useState('/var/www/saham/.env\n/var/www/html/umpeg/.env');
+  const [bkpEnv, setBkpEnv] = useState('');
   const [bkpMount, setBkpMount] = useState('');
   const [bkpRclone, setBkpRclone] = useState('');
   const [bkpKeep, setBkpKeep] = useState(7);
@@ -58,6 +63,8 @@ export function BackupsAlertsPage({ deviceId, onNotify }: BackupsAlertsPageProps
           rcloneInstalled: false,
           rcloneRemotes: [],
           mounts: [],
+          databases: [],
+          sourcePaths: [],
         })),
         api.getAlertConfig(deviceId),
       ]);
@@ -66,7 +73,7 @@ export function BackupsAlertsPage({ deviceId, onNotify }: BackupsAlertsPageProps
       setAlertCfg(aRes);
       setWatchedText(aRes.watchedServices.join('\n'));
       if (!bkpMount && tRes.mounts[0]) setBkpMount(tRes.mounts[0].mountPoint);
-      if (!bkpRclone && tRes.rcloneRemotes[0]) setBkpRclone(`${tRes.rcloneRemotes[0]}stb-backups`);
+      if (!bkpRclone && tRes.rcloneRemotes[0]) setBkpRclone(`${tRes.rcloneRemotes[0]}MyLight-Backups`);
     } catch (err) {
       onNotify('error', err instanceof Error ? err.message : 'Gagal memuat Backups & Alerts');
     } finally {
@@ -88,7 +95,16 @@ export function BackupsAlertsPage({ deviceId, onNotify }: BackupsAlertsPageProps
         schedule: bkpSchedule,
         hour: bkpHour,
         minute: 0,
+        includeDatabases: bkpIncludeDbs,
         databases: bkpDbs
+          .split(',')
+          .map((s) => s.trim())
+          .filter(Boolean),
+        includeSourcePaths: bkpSources
+          .split(/\r?\n/)
+          .map((s) => s.trim())
+          .filter(Boolean),
+        excludePatterns: bkpExcludes
           .split(',')
           .map((s) => s.trim())
           .filter(Boolean),
@@ -258,11 +274,27 @@ export function BackupsAlertsPage({ deviceId, onNotify }: BackupsAlertsPageProps
                         {b.enabled ? `${b.schedule} @ ${String(b.hour).padStart(2, '0')}:00` : 'Paused'}
                       </span>
                     </div>
-                    <div className="mt-1 space-x-3 font-mono text-[11px] text-slate-400">
-                      <span>DB: {b.databases.length ? b.databases.join(', ') : 'Semua Non-Sistem'}</span>
+                    <div className="mt-1 flex flex-wrap gap-x-3 gap-y-0.5 font-mono text-[11px] text-slate-400">
+                      <span>
+                        DB:{' '}
+                        {b.includeDatabases === false
+                          ? 'Skip'
+                          : b.databases.length
+                            ? b.databases.join(', ')
+                            : 'Semua Non-Sistem'}
+                      </span>
+                      {b.includeSourcePaths?.length > 0 && (
+                        <span>Source: {b.includeSourcePaths.length} folder</span>
+                      )}
                       {b.targetLocalMount && <span>USB: {b.targetLocalMount}/{b.targetLocalSubdir}</span>}
                       {b.rcloneRemote && <span>Cloud: {b.rcloneRemote}</span>}
+                      <span>Keep: {b.keepLast}</span>
                     </div>
+                    {b.includeSourcePaths?.length > 0 && (
+                      <div className="mt-1 font-mono text-[10px] text-slate-500">
+                        {b.includeSourcePaths.join(' • ')}
+                      </div>
+                    )}
                     {b.history[0] && (
                       <div className="mt-1.5 text-[11px] text-slate-500">
                         Terakhir: {b.history[0].ok ? '✅' : '❌'} {b.history[0].fileName} (
@@ -271,6 +303,24 @@ export function BackupsAlertsPage({ deviceId, onNotify }: BackupsAlertsPageProps
                     )}
                   </div>
                   <div className="flex items-center gap-1.5">
+                    <button
+                      onClick={async () => {
+                        setBusy(true);
+                        try {
+                          await api.updateBackup(deviceId, b.id, { enabled: !b.enabled });
+                          onNotify('success', b.enabled ? 'Jadwal dijeda' : 'Jadwal diaktifkan');
+                          await loadAll();
+                        } catch (err) {
+                          onNotify('error', err instanceof Error ? err.message : 'Gagal ubah status');
+                        } finally {
+                          setBusy(false);
+                        }
+                      }}
+                      disabled={busy}
+                      className="rounded-lg border border-slate-700 bg-slate-800 px-2.5 py-1.5 text-[11px] font-medium text-slate-200 hover:bg-slate-700 disabled:opacity-50"
+                    >
+                      {b.enabled ? 'Pause' : 'Aktifkan'}
+                    </button>
                     <button
                       onClick={() => void handleRunBackup(b.id)}
                       disabled={busy}
@@ -551,29 +601,126 @@ export function BackupsAlertsPage({ deviceId, onNotify }: BackupsAlertsPageProps
                 className="rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-2 text-xs text-slate-100"
               />
             </div>
-            <input
-              value={bkpDbs}
-              onChange={(e) => setBkpDbs(e.target.value)}
-              placeholder="Database (pisah koma, kosong = semua non-sistem)"
-              className="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 font-mono text-xs text-slate-100"
-            />
+            <div className="space-y-2 rounded-xl border border-slate-800 bg-slate-900/40 p-3">
+              <label className="flex items-center gap-2 text-xs font-semibold text-slate-200">
+                <input
+                  type="checkbox"
+                  checked={bkpIncludeDbs}
+                  onChange={(e) => setBkpIncludeDbs(e.target.checked)}
+                  className="accent-cyan-500"
+                />
+                Backup Database (MariaDB / MySQL)
+              </label>
+              {bkpIncludeDbs && (
+                <>
+                  <input
+                    value={bkpDbs}
+                    onChange={(e) => setBkpDbs(e.target.value)}
+                    placeholder="Nama DB (pisah koma, kosong = semua non-sistem)"
+                    className="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 font-mono text-xs text-slate-100"
+                  />
+                  {targets.databases.length > 0 && (
+                    <div className="flex flex-wrap gap-1.5">
+                      {targets.databases.map((db) => (
+                        <button
+                          key={db}
+                          type="button"
+                          onClick={() => {
+                            const cur = bkpDbs
+                              .split(',')
+                              .map((s) => s.trim())
+                              .filter(Boolean);
+                            if (!cur.includes(db)) setBkpDbs([...cur, db].join(', '));
+                          }}
+                          className="rounded-md border border-slate-700 bg-slate-800/80 px-2 py-0.5 font-mono text-[10px] text-cyan-300 hover:bg-slate-700"
+                        >
+                          + {db}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </>
+              )}
+            </div>
+
+            <div className="space-y-2 rounded-xl border border-slate-800 bg-slate-900/40 p-3">
+              <div className="text-xs font-semibold text-slate-200">
+                Backup Source Code / Folder Web (1 path per baris)
+              </div>
+              <textarea
+                rows={3}
+                value={bkpSources}
+                onChange={(e) => setBkpSources(e.target.value)}
+                placeholder="/mnt/stb-data/www/umpeg&#10;/var/www/saham"
+                className="w-full rounded-lg border border-slate-700 bg-slate-900 p-2 font-mono text-xs text-slate-100"
+              />
+              {targets.sourcePaths.length > 0 && (
+                <div className="flex flex-wrap gap-1.5">
+                  {targets.sourcePaths.map((sp) => (
+                    <button
+                      key={sp}
+                      type="button"
+                      onClick={() => {
+                        const cur = bkpSources
+                          .split(/\r?\n/)
+                          .map((s) => s.trim())
+                          .filter(Boolean);
+                        if (!cur.includes(sp)) setBkpSources([...cur, sp].join('\n'));
+                      }}
+                      className="rounded-md border border-slate-700 bg-slate-800/80 px-2 py-0.5 font-mono text-[10px] text-emerald-300 hover:bg-slate-700"
+                    >
+                      + {sp}
+                    </button>
+                  ))}
+                </div>
+              )}
+              <input
+                value={bkpExcludes}
+                onChange={(e) => setBkpExcludes(e.target.value)}
+                placeholder="Exclude pola (pisah koma): node_modules, .git, *.log"
+                className="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 font-mono text-[11px] text-slate-200"
+              />
+            </div>
+
+            <div className="space-y-2">
+              <label className="block text-[11px] text-slate-400">
+                Tujuan Cloud (Google Drive / rclone remote)
+              </label>
+              {targets.rcloneRemotes.length > 0 && (
+                <select
+                  value=""
+                  onChange={(e) => {
+                    if (e.target.value) setBkpRclone(`${e.target.value}MyLight-Backups`);
+                  }}
+                  className="w-full rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-2 text-xs text-slate-200"
+                >
+                  <option value="">-- Pilih cepat remote rclone --</option>
+                  {targets.rcloneRemotes.map((rem) => (
+                    <option key={rem} value={rem}>
+                      {rem}MyLight-Backups
+                    </option>
+                  ))}
+                </select>
+              )}
+              <input
+                value={bkpRclone}
+                onChange={(e) => setBkpRclone(e.target.value)}
+                placeholder="rclone remote opsional, mis. gdrive:MyLight-Backups"
+                className="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 font-mono text-xs text-slate-100"
+              />
+            </div>
+
             <input
               value={bkpMount}
               onChange={(e) => setBkpMount(e.target.value)}
-              placeholder="Mount USB opsional, mis. /mnt/usb-web"
-              className="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 font-mono text-xs text-slate-100"
-            />
-            <input
-              value={bkpRclone}
-              onChange={(e) => setBkpRclone(e.target.value)}
-              placeholder="rclone remote opsional, mis. gdrive:stb-backups"
+              placeholder="Mount USB/SD Card opsional, mis. /mnt/stb-data"
               className="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 font-mono text-xs text-slate-100"
             />
             <textarea
               rows={2}
               value={bkpEnv}
               onChange={(e) => setBkpEnv(e.target.value)}
-              placeholder="Path file .env (1 per baris)"
+              placeholder="Path file .env tambahan (opsional, 1 per baris)"
               className="w-full rounded-lg border border-slate-700 bg-slate-900 p-2 font-mono text-xs text-slate-100"
             />
             <label className="flex items-center gap-2 text-xs text-slate-300">

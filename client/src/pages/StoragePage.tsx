@@ -4,6 +4,7 @@ import {
   ArrowRight,
   CheckCircle2,
   Copy,
+  Database,
   FolderOpen,
   FolderPlus,
   HardDrive,
@@ -21,6 +22,7 @@ import { api, formatBytes } from '../api';
 import type {
   BlockDevice,
   BlockPartition,
+  DatabaseStorageStatus,
   MigrationMode,
   StorageDisksResponse,
   WebRootCandidate,
@@ -32,7 +34,7 @@ interface StoragePageProps {
   onOpenFilesPath?: (path: string) => void;
 }
 
-type SubTab = 'disks' | 'web' | 'tools';
+type SubTab = 'disks' | 'web' | 'db' | 'tools';
 
 export function StoragePage({ deviceId, onNotify, onOpenFilesPath }: StoragePageProps) {
   const [tab, setTab] = useState<SubTab>('disks');
@@ -89,20 +91,30 @@ export function StoragePage({ deviceId, onNotify, onOpenFilesPath }: StoragePage
   } | null>(null);
   const [deleteBackupConfirm, setDeleteBackupConfirm] = useState('');
 
+  // Database storage migration
+  const [dbStatus, setDbStatus] = useState<DatabaseStorageStatus | null>(null);
+  const [dbMount, setDbMount] = useState('');
+  const [dbSubdir, setDbSubdir] = useState('mysql');
+
   const loadAll = useCallback(async (forceRefresh = false) => {
     setLoading(true);
     try {
-      const [disksRes, candRes] = await Promise.all([
+      const [disksRes, candRes, dbRes] = await Promise.all([
         api.listStorageDisks(deviceId, forceRefresh),
         api.listWebRootCandidates(deviceId),
+        api.getDatabaseStorageStatus(deviceId).catch(() => null),
       ]);
       setDiskData(disksRes);
       setCandidates(candRes.candidates);
+      setDbStatus(dbRes);
       const firstMount = disksRes.mountedExternal[0]?.mountPoint || '';
       setPrepMount((cur) =>
         disksRes.mountedExternal.some((m) => m.mountPoint === cur) ? cur : firstMount
       );
       setMigMount((cur) =>
+        disksRes.mountedExternal.some((m) => m.mountPoint === cur) ? cur : firstMount
+      );
+      setDbMount((cur) =>
         disksRes.mountedExternal.some((m) => m.mountPoint === cur) ? cur : firstMount
       );
     } catch (err) {
@@ -111,6 +123,53 @@ export function StoragePage({ deviceId, onNotify, onOpenFilesPath }: StoragePage
       setLoading(false);
     }
   }, [deviceId, onNotify]);
+
+  const handleMigrateDatabase = async () => {
+    if (!dbMount) {
+      onNotify('error', 'Pilih mount point disk eksternal terlebih dahulu');
+      return;
+    }
+    if (
+      !window.confirm(
+        `Pindahkan database (${dbStatus?.serviceUnit || 'mariadb'}) dari ${dbStatus?.datadir || '/var/lib/mysql'} ke ${dbMount}/${dbSubdir.trim() || 'mysql'}?\n\nDatabase akan berhenti sementara saat penyalinan. Jika verifikasi berhasil, folder lama otomatis dihapus.`
+      )
+    ) {
+      return;
+    }
+    setBusy(true);
+    try {
+      const res = await api.migrateDatabaseStorage(deviceId, {
+        targetMount: dbMount,
+        subdir: dbSubdir.trim() || 'mysql',
+      });
+      onNotify('success', res.message);
+      await loadAll(true);
+    } catch (err) {
+      onNotify('error', err instanceof Error ? err.message : 'Gagal migrasi database');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleRollbackDatabase = async () => {
+    if (
+      !window.confirm(
+        `Kembalikan database (${dbStatus?.serviceUnit || 'mariadb'}) ke eMMC internal (/var/lib/mysql)?\n\nDatabase akan berhenti sementara saat penyalinan. Jika berhasil, folder lama di SD card/USB otomatis dihapus.`
+      )
+    ) {
+      return;
+    }
+    setBusy(true);
+    try {
+      const res = await api.rollbackDatabaseStorage(deviceId);
+      onNotify('success', res.message);
+      await loadAll(true);
+    } catch (err) {
+      onNotify('error', err instanceof Error ? err.message : 'Gagal rollback database ke eMMC');
+    } finally {
+      setBusy(false);
+    }
+  };
 
   useEffect(() => {
     void loadAll();
@@ -461,6 +520,7 @@ export function StoragePage({ deviceId, onNotify, onOpenFilesPath }: StoragePage
         {[
           { id: 'disks' as SubTab, label: 'Disk & Partisi', icon: HardDrive },
           { id: 'web' as SubTab, label: 'Alokasi & Migrasi Web', icon: FolderPlus },
+          { id: 'db' as SubTab, label: 'Migrasi Database', icon: Database },
           {
             id: 'tools' as SubTab,
             label: `Diagnostik Tool${missingPkgs.length > 0 ? ` (${missingPkgs.length})` : ''}`,
@@ -966,7 +1026,196 @@ export function StoragePage({ deviceId, onNotify, onOpenFilesPath }: StoragePage
         </div>
       )}
 
-      {/* Tab 3: Tool Diagnostics */}
+      {/* Tab 3: Database Storage Migration */}
+      {tab === 'db' && (
+        <div className="space-y-4">
+          <div className="rounded-2xl border border-slate-800/90 bg-[#0f172a] p-5">
+            <div className="flex flex-wrap items-start justify-between gap-3">
+              <div>
+                <h2 className="flex items-center gap-2 text-sm font-bold text-slate-100">
+                  <Database className="h-4 w-4 text-cyan-400" />
+                  Penyimpanan Database (MariaDB / MySQL)
+                </h2>
+                <p className="mt-1 text-xs text-slate-400">
+                  Pindahkan <code>datadir</code> database ke SD Card / USB eksternal lengkap dengan
+                  systemd mount guard (<code>RequiresMountsFor</code>) dan rollback otomatis jika
+                  gagal start.
+                </p>
+              </div>
+              {dbStatus?.installed && (
+                <span
+                  className={`rounded-full px-2.5 py-1 text-[11px] font-semibold ${
+                    dbStatus.onExternal
+                      ? 'border border-emerald-500/30 bg-emerald-500/10 text-emerald-300'
+                      : 'border border-amber-500/30 bg-amber-500/10 text-amber-300'
+                  }`}
+                >
+                  {dbStatus.onExternal ? 'Eksternal (SD/USB)' : 'eMMC Internal'}
+                </span>
+              )}
+            </div>
+
+            {!dbStatus ? (
+              <div className="mt-4 rounded-xl border border-slate-800 bg-slate-900/60 p-4 text-xs text-slate-400">
+                Memuat status database...
+              </div>
+            ) : !dbStatus.installed ? (
+              <div className="mt-4 rounded-xl border border-dashed border-slate-700 bg-slate-900/40 p-5 text-center text-xs text-slate-400">
+                MariaDB / MySQL belum terpasang di STB ini.
+              </div>
+            ) : (
+              <div className="mt-4 space-y-4">
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-4">
+                  <div className="rounded-xl border border-slate-800 bg-slate-900/60 p-3">
+                    <div className="text-[10px] uppercase tracking-wider text-slate-500">
+                      Service
+                    </div>
+                    <div className="mt-1 flex items-center gap-1.5 text-xs font-semibold text-slate-100">
+                      <span
+                        className={`h-2 w-2 rounded-full ${
+                          dbStatus.active === 'active' ? 'bg-emerald-400' : 'bg-rose-400'
+                        }`}
+                      />
+                      {dbStatus.serviceUnit} ({dbStatus.active})
+                    </div>
+                  </div>
+                  <div className="rounded-xl border border-slate-800 bg-slate-900/60 p-3 sm:col-span-2">
+                    <div className="text-[10px] uppercase tracking-wider text-slate-500">
+                      datadir Aktif
+                    </div>
+                    <div className="mt-1 truncate font-mono text-xs font-semibold text-cyan-300">
+                      {dbStatus.datadir}
+                    </div>
+                  </div>
+                  <div className="rounded-xl border border-slate-800 bg-slate-900/60 p-3">
+                    <div className="text-[10px] uppercase tracking-wider text-slate-500">
+                      Ukuran Data
+                    </div>
+                    <div className="mt-1 text-xs font-semibold text-slate-100">
+                      {formatBytes(dbStatus.sizeBytes)}
+                    </div>
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap gap-2 text-[11px]">
+                  <span
+                    className={`rounded-lg border px-2.5 py-1 ${
+                      dbStatus.hasSystemdMountGuard
+                        ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-300'
+                        : 'border-slate-700 bg-slate-900 text-slate-400'
+                    }`}
+                  >
+                    Mount Guard (RequiresMountsFor):{' '}
+                    {dbStatus.hasSystemdMountGuard ? 'Aktif' : 'Belum ada'}
+                  </span>
+                  <span
+                    className={`rounded-lg border px-2.5 py-1 ${
+                      dbStatus.hasCustomConfig
+                        ? 'border-cyan-500/30 bg-cyan-500/10 text-cyan-300'
+                        : 'border-slate-700 bg-slate-900 text-slate-400'
+                    }`}
+                  >
+                    Drop-in Config: {dbStatus.hasCustomConfig ? '99-mylight-datadir.cnf' : 'Default'}
+                  </span>
+                  {dbStatus.version && (
+                    <span className="truncate rounded-lg border border-slate-800 bg-slate-900/80 px-2.5 py-1 text-slate-400">
+                      {dbStatus.version}
+                    </span>
+                  )}
+                </div>
+
+                {dbStatus.appArmorActive && (
+                  <div className="flex items-start gap-2 rounded-xl border border-amber-500/30 bg-amber-500/10 p-3 text-xs text-amber-200">
+                    <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-400" />
+                    <span>
+                      AppArmor terdeteksi aktif. Pastikan profil <code>mysqld</code> mengizinkan
+                      akses ke <code>/mnt/*</code> sebelum memindahkan database.
+                    </span>
+                  </div>
+                )}
+
+                <div className="rounded-xl border border-slate-800 bg-slate-900/50 p-4">
+                  <div className="text-xs font-semibold text-slate-200">
+                    {dbStatus.onExternal
+                      ? 'Pindahkan ke Lokasi Eksternal Lain atau Kembalikan ke eMMC'
+                      : 'Pindahkan Database ke SD Card / USB'}
+                  </div>
+                  <p className="mt-1 text-[11px] text-slate-400">
+                    Database akan dihentikan beberapa detik saat proses salin &amp; verifikasi.
+                    Folder lama otomatis dihapus hanya setelah <code>{dbStatus.serviceUnit}</code>{' '}
+                    terverifikasi aktif di lokasi baru. Disarankan aktifkan backup berkala ke Google
+                    Drive karena SD card lebih sensitif terhadap penulisan intensif.
+                  </p>
+
+                  {(diskData?.mountedExternal.length || 0) === 0 ? (
+                    <div className="mt-3 rounded-lg border border-dashed border-slate-700 p-3 text-xs text-slate-400">
+                      Belum ada SD card / USB yang ter-mount di <code>/mnt/*</code>. Mount dulu di
+                      tab <strong>Disk &amp; Partisi</strong>.
+                    </div>
+                  ) : (
+                    <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-3">
+                      <div>
+                        <label className="mb-1 block text-[11px] text-slate-400">
+                          Disk Eksternal Tujuan
+                        </label>
+                        <select
+                          value={dbMount}
+                          onChange={(e) => setDbMount(e.target.value)}
+                          className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-slate-100"
+                        >
+                          {(diskData?.mountedExternal || []).map((m) => (
+                            <option key={m.mountPoint} value={m.mountPoint}>
+                              {m.mountPoint} (sisa {formatBytes(m.availBytes)})
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                      <div>
+                        <label className="mb-1 block text-[11px] text-slate-400">Subfolder</label>
+                        <input
+                          value={dbSubdir}
+                          onChange={(e) => setDbSubdir(e.target.value)}
+                          placeholder="mysql"
+                          className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 font-mono text-xs text-slate-100"
+                        />
+                      </div>
+                      <div className="flex items-end">
+                        <button
+                          onClick={() => void handleMigrateDatabase()}
+                          disabled={busy || !dbMount || dbStatus.datadir === `${dbMount}/${dbSubdir.trim() || 'mysql'}`}
+                          className="inline-flex w-full items-center justify-center gap-1.5 rounded-lg bg-cyan-600 px-3.5 py-2 text-xs font-semibold text-white transition hover:bg-cyan-500 disabled:opacity-50"
+                        >
+                          <ArrowRight className="h-3.5 w-3.5" />
+                          Migrasi Database ke Eksternal
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
+                  {dbStatus.onExternal && (
+                    <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-slate-800 pt-3">
+                      <span className="text-[11px] text-slate-400">
+                        Ingin memindahkan kembali database ke eMMC internal (
+                        <code>/var/lib/mysql</code>)?
+                      </span>
+                      <button
+                        onClick={() => void handleRollbackDatabase()}
+                        disabled={busy}
+                        className="inline-flex items-center gap-1.5 rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-1.5 text-xs font-semibold text-amber-200 hover:bg-amber-500/20 disabled:opacity-50"
+                      >
+                        <RotateCcw className="h-3.5 w-3.5" />
+                        Kembalikan ke eMMC (/var/lib/mysql)
+                      </button>
+                    </div>
+                  )}
+                </div>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Tab 4: Tool Diagnostics */}
       {tab === 'tools' && (
         <div className="space-y-4">
           <div className="rounded-2xl border border-slate-800/90 bg-[#0f172a] p-5">
@@ -1275,7 +1524,7 @@ export function StoragePage({ deviceId, onNotify, onOpenFilesPath }: StoragePage
                       <strong className="text-slate-100">Update Nginx root (Direkomendasikan)</strong>
                       <br />
                       Backup config <code>.bak</code>, ganti directive <code>root</code>, validasi{' '}
-                      <code>nginx -t</code>, reload Nginx. Folder lama disimpan sebagai backup.
+                      <code>nginx -t</code>, reload Nginx, lalu otomatis hapus folder lama di eMMC.
                     </span>
                   </label>
                 )}
@@ -1289,8 +1538,8 @@ export function StoragePage({ deviceId, onNotify, onOpenFilesPath }: StoragePage
                   <span>
                     <strong className="text-slate-100">Symlink Mode</strong>
                     <br />
-                    Salin file, rename folder lama ke <code>.bak-migrated-*</code>, lalu buat
-                    symlink ke disk eksternal (cocok jika path di-hardcode di PHP/cron).
+                    Salin file, buat symlink ke disk eksternal, lalu otomatis hapus folder lama di
+                    eMMC (cocok jika path di-hardcode di PHP/cron).
                   </span>
                 </label>
               </div>

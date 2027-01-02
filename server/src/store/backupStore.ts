@@ -25,7 +25,10 @@ export interface BackupConfig {
   schedule: 'daily' | 'weekly';
   hour: number; // 0..23
   minute: number; // 0..59
+  includeDatabases: boolean;
   databases: string[]; // empty = all non-system DBs
+  includeSourcePaths: string[]; // e.g. ['/mnt/stb-data/www/umpeg', '/var/www/saham']
+  excludePatterns: string[]; // e.g. ['node_modules', '.git', '*.log']
   includeNginx: boolean;
   includeEnvPaths: string[];
   targetLocalMount?: string; // e.g. /mnt/usb-web
@@ -39,6 +42,46 @@ export interface BackupConfig {
   updatedAt: string;
 }
 
+const DEFAULT_EXCLUDES = ['node_modules', '.git', '*.log'];
+const PROTECTED_SOURCE_ROOTS = new Set(['/', '/bin', '/boot', '/dev', '/etc', '/lib', '/lib64', '/mnt', '/proc', '/root', '/run', '/sbin', '/sys', '/tmp', '/usr', '/var']);
+const EXCLUDE_PATTERN_RE = /^[a-zA-Z0-9._/*-]+$/;
+
+function sanitizeSourcePaths(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return [];
+  const out: string[] = [];
+  for (const item of raw) {
+    const clean = String(item || '').trim().replace(/\/+$/, '');
+    if (!clean || !clean.startsWith('/') || clean.includes('..') || /[\x00-\x1f\x7f]/.test(clean)) {
+      continue;
+    }
+    if (PROTECTED_SOURCE_ROOTS.has(clean)) continue;
+    if (!out.includes(clean)) out.push(clean);
+    if (out.length >= 20) break;
+  }
+  return out;
+}
+
+function sanitizeExcludePatterns(raw: unknown, fallback: string[]): string[] {
+  if (!Array.isArray(raw)) return fallback;
+  const out: string[] = [];
+  for (const item of raw) {
+    const clean = String(item || '').trim();
+    if (!clean || !EXCLUDE_PATTERN_RE.test(clean) || clean.includes('..')) continue;
+    if (!out.includes(clean)) out.push(clean);
+    if (out.length >= 20) break;
+  }
+  return out;
+}
+
+function normalizeStored(b: BackupConfig): BackupConfig {
+  return {
+    ...b,
+    includeDatabases: b.includeDatabases !== false,
+    includeSourcePaths: Array.isArray(b.includeSourcePaths) ? b.includeSourcePaths : [],
+    excludePatterns: Array.isArray(b.excludePatterns) ? b.excludePatterns : [...DEFAULT_EXCLUDES],
+  };
+}
+
 const BACKUP_FILE = path.join(DATA_DIR, 'backups.json');
 const MAX_HISTORY = 20;
 
@@ -46,7 +89,7 @@ const backupsCache = createJsonFileCache<BackupConfig[]>(BACKUP_FILE, () => []);
 
 function readAll(): BackupConfig[] {
   const parsed = backupsCache.read();
-  return Array.isArray(parsed) ? parsed : [];
+  return Array.isArray(parsed) ? parsed.map(normalizeStored) : [];
 }
 
 function writeAll(items: BackupConfig[]): void {
@@ -90,7 +133,10 @@ export const backupStore = {
       schedule: input.schedule === 'weekly' ? 'weekly' : 'daily',
       hour: Math.max(0, Math.min(23, Math.floor(Number(input.hour ?? 2)))),
       minute: Math.max(0, Math.min(59, Math.floor(Number(input.minute ?? 0)))),
+      includeDatabases: input.includeDatabases !== false,
       databases,
+      includeSourcePaths: sanitizeSourcePaths(input.includeSourcePaths),
+      excludePatterns: sanitizeExcludePatterns(input.excludePatterns, [...DEFAULT_EXCLUDES]),
       includeNginx: input.includeNginx !== false,
       includeEnvPaths: Array.isArray(input.includeEnvPaths)
         ? input.includeEnvPaths
@@ -132,9 +178,21 @@ export const backupStore = {
         patch.minute !== undefined
           ? Math.max(0, Math.min(59, Math.floor(Number(patch.minute))))
           : cur.minute,
+      includeDatabases:
+        patch.includeDatabases !== undefined
+          ? Boolean(patch.includeDatabases)
+          : cur.includeDatabases !== false,
       databases: Array.isArray(patch.databases)
         ? patch.databases.map((d) => assertValidDbName(String(d)))
         : cur.databases,
+      includeSourcePaths:
+        patch.includeSourcePaths !== undefined
+          ? sanitizeSourcePaths(patch.includeSourcePaths)
+          : cur.includeSourcePaths,
+      excludePatterns:
+        patch.excludePatterns !== undefined
+          ? sanitizeExcludePatterns(patch.excludePatterns, [...DEFAULT_EXCLUDES])
+          : cur.excludePatterns,
       includeNginx:
         patch.includeNginx !== undefined ? Boolean(patch.includeNginx) : cur.includeNginx,
       includeEnvPaths: Array.isArray(patch.includeEnvPaths)

@@ -51,6 +51,16 @@ export const PLUGIN_REGISTRY: PluginDefinition[] = [
     requirements: ['samba', 'systemd'],
   },
   {
+    id: 'gdrive-backup',
+    name: 'Google Drive Cloud Backup',
+    shortName: 'Google Drive',
+    version: '1.0.0',
+    category: 'storage',
+    description:
+      'Hubungkan akun Google Drive dengan Login Web (rclone tanpa setup atau OAuth 2.0 langsung), cek kuota, jelajahi file backup, dan jadwalkan backup berkala database + source code.',
+    requirements: ['rclone (bisa install 1-klik)', 'Akun Google', 'Koneksi internet'],
+  },
+  {
     id: 'wifi-nmcli',
     name: 'WiFi Manager (nmcli)',
     shortName: 'WiFi Control',

@@ -35,6 +35,9 @@ const CloudflareTunnelModal = lazy(() =>
 const FluffyChatModal = lazy(() =>
   import('../components/FluffyChatModal').then((m) => ({ default: m.FluffyChatModal }))
 );
+const GdrivePluginModal = lazy(() =>
+  import('../components/GdrivePluginModal').then((m) => ({ default: m.GdrivePluginModal }))
+);
 import type {
   AaPanelLiveProbe,
   BluetoothLiveProbe,
@@ -45,6 +48,7 @@ import type {
   DockerConfig,
   DockerLiveProbe,
   FluffyChatLiveProbe,
+  GdriveLiveProbe,
   PluginHostPreflight,
   PluginItem,
   SambaLiveProbe,
@@ -155,6 +159,10 @@ function isFluffyChatLive(live: PluginItem['live']): live is FluffyChatLiveProbe
   return Boolean(live && 'fluffychatInstalled' in live);
 }
 
+function isGdriveLive(live: PluginItem['live']): live is GdriveLiveProbe {
+  return Boolean(live && 'rcloneInstalled' in live);
+}
+
 function isTelegramNotifyLive(live: PluginItem['live']): live is TelegramNotifyLiveProbe {
   return Boolean(live && 'monitorRunning' in live);
 }
@@ -228,6 +236,8 @@ export function PluginsPage({
   const [cloudflareOpen, setCloudflareOpen] = useState(false);
   // FluffyChat modal state
   const [fluffychatOpen, setFluffychatOpen] = useState(false);
+  // Google Drive Backup modal state
+  const [gdriveOpen, setGdriveOpen] = useState(false);
   // Telegram Notify modal state
   const [telegramOpen, setTelegramOpen] = useState(false);
   const [shareName, setShareName] = useState('');
@@ -321,6 +331,8 @@ export function PluginsPage({
       setCloudflareOpen(true);
     } else if (target.id === 'fluffychat') {
       setFluffychatOpen(true);
+    } else if (target.id === 'gdrive-backup') {
+      setGdriveOpen(true);
     } else if (target.id === 'telegram-notify') {
       setTelegramOpen(true);
     } else if (target.id === 'casaos' || target.id === 'docker') {
@@ -1053,6 +1065,8 @@ export function PluginsPage({
               : null;
           const fcLive =
             plugin.id === 'fluffychat' && isFluffyChatLive(plugin.live) ? plugin.live : null;
+          const gdriveLive =
+            plugin.id === 'gdrive-backup' && isGdriveLive(plugin.live) ? plugin.live : null;
           const tgLive =
             plugin.id === 'telegram-notify' && isTelegramNotifyLive(plugin.live)
               ? plugin.live
@@ -1071,6 +1085,8 @@ export function PluginsPage({
               ? Cloud
               : plugin.id === 'fluffychat'
               ? MessageCircle
+              : plugin.id === 'gdrive-backup'
+              ? Cloud
               : plugin.id === 'samba-nas'
               ? HardDrive
               : plugin.id === 'wifi-nmcli'
@@ -1323,6 +1339,34 @@ export function PluginsPage({
                   </div>
                 )}
 
+                {gdriveLive && (
+                  <div className="mt-3 flex flex-wrap items-center gap-1.5">
+                    <span
+                      className={`rounded-lg border px-2 py-0.5 text-[10px] font-medium ${
+                        gdriveLive.rcloneInstalled
+                          ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-300'
+                          : 'border-amber-500/30 bg-amber-500/10 text-amber-300'
+                      }`}
+                    >
+                      rclone: {gdriveLive.rcloneInstalled ? 'OK' : 'Belum ada'}
+                    </span>
+                    <span
+                      className={`rounded-lg border px-2 py-0.5 text-[10px] font-medium ${
+                        gdriveLive.remoteCount > 0
+                          ? 'border-sky-500/30 bg-sky-500/10 text-sky-300'
+                          : 'border-slate-700/80 bg-slate-900/80 text-slate-400'
+                      }`}
+                    >
+                      {gdriveLive.remoteCount} Akun Drive
+                    </span>
+                    {gdriveLive.backupJobCount > 0 && (
+                      <span className="rounded-lg border border-cyan-500/30 bg-cyan-500/10 px-2 py-0.5 text-[10px] font-medium text-cyan-300">
+                        {gdriveLive.backupJobCount} Jadwal Backup
+                      </span>
+                    )}
+                  </div>
+                )}
+
                 {/* Live status pills for Cloudflare Tunnel Controller */}
                 {cfLive && (
                   <div className="mt-3 flex flex-wrap items-center gap-1.5">
@@ -1525,6 +1569,16 @@ export function PluginsPage({
                       >
                         <MessageCircle className="h-3.5 w-3.5" />
                         Kelola FluffyChat
+                      </button>
+                    )}
+                    {plugin.id === 'gdrive-backup' && (
+                      <button
+                        onClick={() => setGdriveOpen(true)}
+                        disabled={busyId !== null}
+                        className="inline-flex items-center gap-1.5 rounded-lg border border-sky-500/40 bg-sky-500/10 px-3 py-1.5 text-xs font-semibold text-sky-200 transition hover:bg-sky-500/20 disabled:opacity-60"
+                      >
+                        <Cloud className="h-3.5 w-3.5" />
+                        Kelola Google Drive
                       </button>
                     )}
                     {plugin.id === 'telegram-notify' && (
@@ -2645,6 +2699,11 @@ export function PluginsPage({
                       <div>Nginx: <strong className={preflight.nginxInstalled ? 'text-emerald-300' : 'text-amber-300'}>{preflight.nginxInstalled ? 'Terpasang' : 'Disarankan aktif'}</strong></div>
                       <div>Status: <strong className="text-slate-200">{preflight.services.nginx}</strong></div>
                     </>
+                  ) : installTarget.id === 'gdrive-backup' ? (
+                    <>
+                      <div>Mesin: <strong className="text-sky-300">rclone (install otomatis jika belum ada)</strong></div>
+                      <div>Fitur: <strong className="text-slate-200">Login Web + Backup DB &amp; Source</strong></div>
+                    </>
                   ) : installTarget.id === 'tunnel-helper' ? (
                     <>
                       <div>Tailscale: <strong className={preflight.tailscaleInstalled ? 'text-emerald-300' : 'text-amber-300'}>{preflight.tailscaleInstalled ? 'Terpasang' : 'Belum ada'}</strong></div>
@@ -3158,6 +3217,18 @@ export function PluginsPage({
               setFluffychatOpen(false);
               setCloudflareOpen(true);
             }}
+          />
+        </Suspense>
+      )}
+
+      {/* Google Drive Cloud Backup Modal */}
+      {gdriveOpen && (
+        <Suspense fallback={null}>
+          <GdrivePluginModal
+            deviceId={deviceId}
+            onClose={() => setGdriveOpen(false)}
+            onNotify={onNotify}
+            onChanged={() => void loadPlugins()}
           />
         </Suspense>
       )}

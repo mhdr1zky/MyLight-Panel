@@ -465,6 +465,20 @@ export interface WebRootCandidate {
 
 export type MigrationMode = 'nginx_root' | 'symlink';
 
+export interface DatabaseStorageStatus {
+  installed: boolean;
+  serviceUnit: string;
+  active: string;
+  version: string;
+  datadir: string;
+  sizeBytes: number;
+  onExternal: boolean;
+  confDir: string;
+  hasCustomConfig: boolean;
+  hasSystemdMountGuard: boolean;
+  appArmorActive: boolean;
+}
+
 export type GitAuthMode = 'none' | 'pat' | 'ssh_key';
 export type DeployStatus = 'uninitialized' | 'synced' | 'update_available' | 'deploying' | 'failed';
 
@@ -568,7 +582,10 @@ export interface BackupConfig {
   schedule: 'daily' | 'weekly';
   hour: number;
   minute: number;
+  includeDatabases: boolean;
   databases: string[];
+  includeSourcePaths: string[];
+  excludePatterns: string[];
   includeNginx: boolean;
   includeEnvPaths: string[];
   targetLocalMount?: string;
@@ -906,6 +923,57 @@ export interface FluffyChatLiveProbe {
   warnings: string[];
 }
 
+export interface GdriveLiveProbe {
+  rcloneInstalled: boolean;
+  rcloneVersion: string;
+  remotes: string[];
+  remoteCount: number;
+  backupJobCount: number;
+  warnings: string[];
+}
+
+export interface GdriveRemoteInfo {
+  name: string;
+  email: string | null;
+  connectedAt: string | null;
+  authMode: 'rclone_web' | 'oauth_direct' | 'detected';
+}
+
+export interface GdriveQuota {
+  total: number;
+  used: number;
+  free: number;
+  trashed: number;
+}
+
+export interface GdriveFileItem {
+  name: string;
+  sizeBytes: number;
+  modTime: string;
+  isDir: boolean;
+  mimeType: string;
+}
+
+export interface GdrivePluginStatus {
+  rcloneInstalled: boolean;
+  rcloneVersion: string;
+  remotes: GdriveRemoteInfo[];
+  oauth: {
+    clientId: string;
+    hasClientId: boolean;
+    hasClientSecret: boolean;
+    usingEnvCredentials: boolean;
+    redirectUri: string;
+  };
+  defaultRemote: string;
+  defaultFolder: string;
+  rcloneAuthSession: {
+    running: boolean;
+    remoteName: string | null;
+  };
+  backups: BackupConfig[];
+}
+
 export interface CloudflarePublicAuth {
   connected: boolean;
   tokenLabel: string | null;
@@ -1144,6 +1212,7 @@ export interface PluginItem {
     | TunnelLiveProbe
     | CloudflareTunnelLiveProbe
     | FluffyChatLiveProbe
+    | GdriveLiveProbe
     | SambaLiveProbe
     | WifiLiveProbe
     | BluetoothLiveProbe
