@@ -14,10 +14,118 @@ const METRICS_INTERVAL_MS =
     ? Math.max(1500, Math.min(60000, Math.floor(rawInterval)))
     : 2500;
 
+interface MetricsRoom {
+  subscribers: Set<WebSocket>;
+  timer: NodeJS.Timeout | null;
+  busy: boolean;
+  lastPayload: string | null;
+  lastAt: number;
+}
+
+const metricsRooms = new Map<string, MetricsRoom>();
+
 function safeSend(ws: WebSocket, payload: unknown): void {
   if (ws.readyState === WebSocket.OPEN) {
     ws.send(JSON.stringify(payload));
   }
+}
+
+function broadcastRaw(room: MetricsRoom, serialized: string): void {
+  for (const client of room.subscribers) {
+    if (client.readyState === WebSocket.OPEN) {
+      client.send(serialized);
+    }
+  }
+}
+
+function subscribeMetrics(ws: WebSocket, deviceId: string): void {
+  const pinnedCheck = deviceStore.getPinnedServices(deviceId);
+  if (pinnedCheck === null) {
+    safeSend(ws, { type: 'error', message: 'Server profile tidak ditemukan' });
+    ws.close();
+    return;
+  }
+
+  let room = metricsRooms.get(deviceId);
+  const isNewRoom = !room;
+
+  if (!room) {
+    room = {
+      subscribers: new Set<WebSocket>(),
+      timer: null,
+      busy: false,
+      lastPayload: null,
+      lastAt: 0,
+    };
+    metricsRooms.set(deviceId, room);
+  }
+
+  room.subscribers.add(ws);
+
+  // Immediately serve fresh snapshot if available so joining clients don't wait a full tick
+  if (room.lastPayload && Date.now() - room.lastAt < METRICS_INTERVAL_MS) {
+    if (ws.readyState === WebSocket.OPEN) {
+      ws.send(room.lastPayload);
+    }
+  }
+
+  const activeRoom = room;
+  const runTick = async () => {
+    if (activeRoom.busy || activeRoom.subscribers.size === 0) return;
+    activeRoom.busy = true;
+    try {
+      const pinnedServices = deviceStore.getPinnedServices(deviceId);
+      if (pinnedServices === null) {
+        const errPayload = JSON.stringify({
+          type: 'error',
+          message: 'Server profile tidak ditemukan',
+        });
+        broadcastRaw(activeRoom, errPayload);
+        for (const client of activeRoom.subscribers) {
+          client.close();
+        }
+        return;
+      }
+      const metrics = await collectMetrics(deviceId, pinnedServices);
+      if (activeRoom.subscribers.size > 0) {
+        const serialized = JSON.stringify({ type: 'metrics', data: metrics });
+        activeRoom.lastPayload = serialized;
+        activeRoom.lastAt = Date.now();
+        broadcastRaw(activeRoom, serialized);
+      }
+    } catch (err) {
+      if (activeRoom.subscribers.size > 0) {
+        const errPayload = JSON.stringify({
+          type: 'error',
+          message: err instanceof Error ? err.message : 'Gagal membaca metrik STB',
+        });
+        broadcastRaw(activeRoom, errPayload);
+      }
+    } finally {
+      activeRoom.busy = false;
+    }
+  };
+
+  if (isNewRoom) {
+    void runTick();
+    activeRoom.timer = setInterval(() => {
+      void runTick();
+    }, METRICS_INTERVAL_MS);
+    activeRoom.timer.unref?.();
+  }
+
+  ws.on('close', () => {
+    const current = metricsRooms.get(deviceId);
+    if (!current) return;
+    current.subscribers.delete(ws);
+    if (current.subscribers.size === 0) {
+      if (current.timer) {
+        clearInterval(current.timer);
+        current.timer = null;
+      }
+      metricsRooms.delete(deviceId);
+    }
+  });
 }
 
 export function attachWebSocketServer(server: HttpServer): void {
@@ -59,44 +167,7 @@ export function attachWebSocketServer(server: HttpServer): void {
     }
 
     if (type === 'metrics') {
-      let stopped = false;
-      let busy = false;
-
-      const tick = async () => {
-        if (stopped || busy || ws.readyState !== WebSocket.OPEN) return;
-        busy = true;
-        try {
-          const profile = deviceStore.getById(deviceId);
-          if (!profile) {
-            safeSend(ws, { type: 'error', message: 'Server profile tidak ditemukan' });
-            ws.close();
-            return;
-          }
-          const metrics = await collectMetrics(deviceId, profile.pinnedServices);
-          if (!stopped) {
-            safeSend(ws, { type: 'metrics', data: metrics });
-          }
-        } catch (err) {
-          if (!stopped) {
-            safeSend(ws, {
-              type: 'error',
-              message: err instanceof Error ? err.message : 'Gagal membaca metrik STB',
-            });
-          }
-        } finally {
-          busy = false;
-        }
-      };
-
-      void tick();
-      const timer = setInterval(() => {
-        void tick();
-      }, METRICS_INTERVAL_MS);
-
-      ws.on('close', () => {
-        stopped = true;
-        clearInterval(timer);
-      });
+      subscribeMetrics(ws, deviceId);
       return;
     }
 

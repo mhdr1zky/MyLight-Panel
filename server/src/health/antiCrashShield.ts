@@ -388,14 +388,15 @@ EOF
 sysctl -p /etc/sysctl.d/99-afs-anticrash.conf >/dev/null 2>&1 || true
 ACTIONS+=("Sysctl anti-crash diterapkan (kernel.panic=10, panic_on_oops=1, swappiness=20)")
 
-# 2) Persistent journald (max 30M)
+# 2) Volatile journald (RAM-only, max 16M) to protect eMMC/SD card from wear
 cat > /etc/systemd/journald.conf.d/99-afs-persistent.conf <<'EOF'
 [Journal]
-Storage=persistent
-SystemMaxUse=30M
+Storage=volatile
+RuntimeMaxUse=16M
+RuntimeMaxFileSize=4M
 EOF
 chmod 0644 /etc/systemd/journald.conf.d/99-afs-persistent.conf
-ACTIONS+=("Persistent journald aktif (maks 30M)")
+ACTIONS+=("Journald mode volatile aktif di RAM (maks 16M, ramah eMMC/SD card)")
 
 # 3) Protect ssh.service from OOM killer
 cat > /etc/systemd/system/ssh.service.d/99-afs-oom-protect.conf <<'EOF'
@@ -441,6 +442,10 @@ if timeout --kill-after=10 "$TIMEOUT_SEC" git -C "$REPO_DIR" pull --ff-only >>"$
 fi
 RC=$?
 echo "[$(date -u +%FT%TZ)] WARN: git pull gagal/timeout (rc=$RC) di $REPO_DIR" >>"$LOG_FILE"
+# Auto-trim log > 256 KB agar eMMC/SD card & /var/log ZRAM tidak penuh
+if [[ -f "$LOG_FILE" ]] && [[ "$(wc -c < "$LOG_FILE" 2>/dev/null || echo 0)" -gt 262144 ]]; then
+  tail -n 200 "$LOG_FILE" > "\${LOG_FILE}.tmp" 2>/dev/null && mv -f "\${LOG_FILE}.tmp" "$LOG_FILE" || true
+fi
 if [[ "$NON_BLOCKING" == "--non-blocking" ]]; then
   exit 0
 fi
@@ -724,6 +729,10 @@ fi
 
 log_event() {
   printf '[%s] health-guard: %s\\n' "$(date -Is)" "$1" >> "$LOG"
+  # Auto-trim log > 256 KB agar ramah eMMC/SD card & /var/log ZRAM
+  if [[ -f "$LOG" ]] && [[ "$(wc -c < "$LOG" 2>/dev/null || echo 0)" -gt 262144 ]]; then
+    tail -n 200 "$LOG" > "\${LOG}.tmp" 2>/dev/null && mv -f "\${LOG}.tmp" "$LOG" || true
+  fi
 }
 
 bump_cut() {
@@ -1023,7 +1032,43 @@ print("___ML_AC_END___")
 PYEOF
 `;
 
-export async function getAntiCrashStatus(deviceId: string): Promise<AntiCrashShieldStatus> {
+const STATUS_CACHE_TTL_MS = 60_000;
+const statusCache = new Map<string, { expiresAt: number; data: AntiCrashShieldStatus }>();
+const statusInFlight = new Map<string, Promise<AntiCrashShieldStatus>>();
+
+export function invalidateAntiCrashCache(deviceId: string): void {
+  statusCache.delete(deviceId);
+}
+
+export async function getAntiCrashStatus(
+  deviceId: string,
+  force = false
+): Promise<AntiCrashShieldStatus> {
+  const now = Date.now();
+  if (!force) {
+    const cached = statusCache.get(deviceId);
+    if (cached && cached.expiresAt > now) {
+      return cached.data;
+    }
+    const existing = statusInFlight.get(deviceId);
+    if (existing) return existing;
+  }
+
+  const p = fetchAntiCrashStatusUncached(deviceId)
+    .then((data) => {
+      statusCache.set(deviceId, { expiresAt: Date.now() + STATUS_CACHE_TTL_MS, data });
+      return data;
+    })
+    .finally(() => {
+      statusInFlight.delete(deviceId);
+    });
+  if (!force) {
+    statusInFlight.set(deviceId, p);
+  }
+  return p;
+}
+
+async function fetchAntiCrashStatusUncached(deviceId: string): Promise<AntiCrashShieldStatus> {
   const res = await runBashScript(deviceId, STATUS_SCRIPT, [], 20000);
   if (res.code !== 0) {
     throw new Error(res.stderr.trim() || `Gagal memeriksa status Anti-Crash Shield (exit ${res.code})`);
@@ -1169,7 +1214,8 @@ export async function installAntiCrashShield(
     throw new Error(res.stderr.trim() || `Gagal memasang Anti-Crash Shield (exit ${res.code})`);
   }
   const parsed = extractJsonBlock(res.stdout);
-  const status = await getAntiCrashStatus(deviceId);
+  invalidateAntiCrashCache(deviceId);
+  const status = await getAntiCrashStatus(deviceId, true);
   return {
     ok: true,
     actions: Array.isArray(parsed.actions) ? parsed.actions.map((a) => String(a)) : [],
@@ -1189,7 +1235,8 @@ export async function resetAntiCrashSafeMode(
     throw new Error(res.stderr.trim() || `Gagal mereset Safe Mode (exit ${res.code})`);
   }
   const parsed = extractJsonBlock(res.stdout);
-  const status = await getAntiCrashStatus(deviceId);
+  invalidateAntiCrashCache(deviceId);
+  const status = await getAntiCrashStatus(deviceId, true);
   return {
     ok: true,
     message: String(parsed.message || 'Auto Safe Mode berhasil direset.'),
@@ -1206,7 +1253,8 @@ export async function uninstallAntiCrashShield(
     throw new Error(res.stderr.trim() || `Gagal mencopot Anti-Crash Shield (exit ${res.code})`);
   }
   const parsed = extractJsonBlock(res.stdout);
-  const status = await getAntiCrashStatus(deviceId);
+  invalidateAntiCrashCache(deviceId);
+  const status = await getAntiCrashStatus(deviceId, true);
   return {
     ok: true,
     restored: Array.isArray(parsed.restored) ? parsed.restored.map((s) => String(s)) : [],

@@ -1,6 +1,6 @@
-import fs from 'fs';
 import path from 'path';
 import { DATA_DIR } from '../utils/crypto';
+import { createJsonFileCache } from '../utils/jsonFileCache';
 import { assertValidMountPoint, assertValidServiceName } from '../utils/sanitize';
 
 export interface WebStackConfig {
@@ -112,26 +112,15 @@ export function sanitizeWifiNmcliConfig(
   };
 }
 
-function ensureDir(): void {
-  if (!fs.existsSync(DATA_DIR)) fs.mkdirSync(DATA_DIR, { recursive: true, mode: 0o700 });
-}
+const pluginsCache = createJsonFileCache<StoredPluginState[]>(PLUGINS_FILE, () => []);
 
 function readAll(): StoredPluginState[] {
-  ensureDir();
-  if (!fs.existsSync(PLUGINS_FILE)) return [];
-  try {
-    const parsed = JSON.parse(fs.readFileSync(PLUGINS_FILE, 'utf8'));
-    return Array.isArray(parsed) ? parsed : [];
-  } catch {
-    return [];
-  }
+  const parsed = pluginsCache.read();
+  return Array.isArray(parsed) ? parsed : [];
 }
 
 function writeAll(items: StoredPluginState[]): void {
-  ensureDir();
-  const tmp = `${PLUGINS_FILE}.tmp`;
-  fs.writeFileSync(tmp, JSON.stringify(items, null, 2), { mode: 0o600 });
-  fs.renameSync(tmp, PLUGINS_FILE);
+  pluginsCache.write(items);
 }
 
 function sanitizeServiceList(list: unknown, fallback: string[]): string[] {
@@ -220,7 +209,7 @@ export const pluginStore = {
   },
 
   setEnabledByPlugin(pluginId: string, enabled: boolean): void {
-    const items = readAll();
+    const items = [...readAll()];
     const now = new Date().toISOString();
     let changed = false;
     for (let i = 0; i < items.length; i++) {
@@ -237,7 +226,7 @@ export const pluginStore = {
   },
 
   upsert(state: Omit<StoredPluginState, 'installedAt' | 'updatedAt'>): StoredPluginState {
-    const items = readAll();
+    const items = [...readAll()];
     const idx = items.findIndex(
       (p) => p.deviceId === state.deviceId && p.pluginId === state.pluginId
     );

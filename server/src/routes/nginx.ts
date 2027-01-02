@@ -187,8 +187,8 @@ function buildNginxConfig(opts: {
     listen ${port};
     server_name ${safeServerName};
 ${rootComment}
-    access_log ${accessLog};
-    error_log ${errorLog};
+    access_log ${accessLog} combined buffer=32k flush=5m;
+    error_log ${errorLog} warn;
 
     location / {
         proxy_pass ${proxyUrl};
@@ -212,8 +212,8 @@ ${rootComment}
     root ${root};
     index index.php index.html index.htm;
 
-    access_log ${accessLog};
-    error_log ${errorLog};
+    access_log ${accessLog} combined buffer=32k flush=5m;
+    error_log ${errorLog} warn;
 
     location / {
         try_files $uri $uri/ /index.php?$query_string;
@@ -237,8 +237,8 @@ ${rootComment}
     root ${root};
     index index.html index.htm;
 
-    access_log ${accessLog};
-    error_log ${errorLog};
+    access_log ${accessLog} combined buffer=32k flush=5m;
+    error_log ${errorLog} warn;
 
     location / {
         try_files $uri $uri/ =404;

@@ -1,7 +1,7 @@
 import crypto from 'crypto';
-import fs from 'fs';
 import path from 'path';
 import { DATA_DIR, decryptText, encryptText } from '../utils/crypto';
+import { createJsonFileCache } from '../utils/jsonFileCache';
 import { assertValidServiceName } from '../utils/sanitize';
 
 export interface AlertEventEntry {
@@ -53,26 +53,15 @@ const ALERT_FILE = path.join(DATA_DIR, 'alerts.json');
 const MAX_EVENTS = 40;
 const DEFAULT_WATCHED = ['nginx.service', 'mariadb.service', 'php8.2-fpm.service'];
 
-function ensureDir(): void {
-  if (!fs.existsSync(DATA_DIR)) fs.mkdirSync(DATA_DIR, { recursive: true, mode: 0o700 });
-}
+const alertsCache = createJsonFileCache<StoredAlertConfig[]>(ALERT_FILE, () => []);
 
 function readAll(): StoredAlertConfig[] {
-  ensureDir();
-  if (!fs.existsSync(ALERT_FILE)) return [];
-  try {
-    const parsed = JSON.parse(fs.readFileSync(ALERT_FILE, 'utf8'));
-    return Array.isArray(parsed) ? parsed : [];
-  } catch {
-    return [];
-  }
+  const parsed = alertsCache.read();
+  return Array.isArray(parsed) ? parsed : [];
 }
 
 function writeAll(items: StoredAlertConfig[]): void {
-  ensureDir();
-  const tmp = `${ALERT_FILE}.tmp`;
-  fs.writeFileSync(tmp, JSON.stringify(items, null, 2), { mode: 0o600 });
-  fs.renameSync(tmp, ALERT_FILE);
+  alertsCache.write(items);
 }
 
 function defaultConfig(deviceId: string): StoredAlertConfig {
@@ -205,9 +194,10 @@ export const alertStore = {
       updatedAt: new Date().toISOString(),
     };
 
-    if (idx >= 0) all[idx] = updated;
-    else all.push(updated);
-    writeAll(all);
+    const nextAll = [...all];
+    if (idx >= 0) nextAll[idx] = updated;
+    else nextAll.push(updated);
+    writeAll(nextAll);
     return toPublicAlertConfig(updated);
   },
 
@@ -226,11 +216,15 @@ export const alertStore = {
       deviceId,
       ...event,
     };
-    cur.events = [entry, ...(cur.events || [])].slice(0, MAX_EVENTS);
-    if (key) cur.lastSentByKey = { ...(cur.lastSentByKey || {}), [key]: now };
-    cur.updatedAt = now;
-    if (idx >= 0) all[idx] = cur;
-    else all.push(cur);
-    writeAll(all);
+    const nextAll = [...all];
+    const nextCur: StoredAlertConfig = {
+      ...cur,
+      events: [entry, ...(cur.events || [])].slice(0, MAX_EVENTS),
+      lastSentByKey: key ? { ...(cur.lastSentByKey || {}), [key]: now } : cur.lastSentByKey || {},
+      updatedAt: now,
+    };
+    if (idx >= 0) nextAll[idx] = nextCur;
+    else nextAll.push(nextCur);
+    writeAll(nextAll);
   },
 };

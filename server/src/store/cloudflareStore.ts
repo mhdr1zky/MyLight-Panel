@@ -1,6 +1,6 @@
-import fs from 'fs';
 import path from 'path';
 import { DATA_DIR, decryptText, encryptText } from '../utils/crypto';
+import { createJsonFileCache } from '../utils/jsonFileCache';
 
 export interface StoredCloudflareAuth {
   deviceId: string;
@@ -27,28 +27,15 @@ export interface PublicCloudflareAuth {
 
 const STORE_FILE = path.join(DATA_DIR, 'cloudflare.json');
 
-function ensureDir(): void {
-  if (!fs.existsSync(DATA_DIR)) {
-    fs.mkdirSync(DATA_DIR, { recursive: true, mode: 0o700 });
-  }
-}
+const cloudflareCache = createJsonFileCache<StoredCloudflareAuth[]>(STORE_FILE, () => []);
 
 function readAll(): StoredCloudflareAuth[] {
-  ensureDir();
-  if (!fs.existsSync(STORE_FILE)) return [];
-  try {
-    const parsed = JSON.parse(fs.readFileSync(STORE_FILE, 'utf8'));
-    return Array.isArray(parsed) ? parsed : [];
-  } catch {
-    return [];
-  }
+  const parsed = cloudflareCache.read();
+  return Array.isArray(parsed) ? parsed : [];
 }
 
 function writeAll(items: StoredCloudflareAuth[]): void {
-  ensureDir();
-  const tmp = `${STORE_FILE}.tmp`;
-  fs.writeFileSync(tmp, JSON.stringify(items, null, 2), { mode: 0o600 });
-  fs.renameSync(tmp, STORE_FILE);
+  cloudflareCache.write(items);
 }
 
 function maskToken(token: string): string {
@@ -112,7 +99,7 @@ export const cloudflareStore = {
       selectedTunnelName?: string;
     }
   ): StoredCloudflareAuth {
-    const items = readAll();
+    const items = [...readAll()];
     const idx = items.findIndex((x) => x.deviceId === deviceId);
     const existing = idx >= 0 ? items[idx] : null;
     const now = new Date().toISOString();
@@ -141,7 +128,7 @@ export const cloudflareStore = {
   },
 
   clearApiAuth(deviceId: string): void {
-    const items = readAll();
+    const items = [...readAll()];
     const idx = items.findIndex((x) => x.deviceId === deviceId);
     if (idx < 0) return;
     items[idx] = {

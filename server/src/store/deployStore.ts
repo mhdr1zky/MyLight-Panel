@@ -1,5 +1,4 @@
 import crypto from 'crypto';
-import fs from 'fs';
 import path from 'path';
 import type {
   DeployHistoryEntry,
@@ -9,6 +8,7 @@ import type {
   StoredDeployment,
 } from '../types';
 import { DATA_DIR, decryptText, encryptText } from '../utils/crypto';
+import { createJsonFileCache } from '../utils/jsonFileCache';
 import {
   assertSafeWebSourcePath,
   assertValidChownUser,
@@ -57,29 +57,15 @@ export interface UpdateDeploymentInput {
   autoDeploy?: boolean;
 }
 
-function ensureDir(): void {
-  if (!fs.existsSync(DATA_DIR)) {
-    fs.mkdirSync(DATA_DIR, { recursive: true, mode: 0o700 });
-  }
-}
+const deploysCache = createJsonFileCache<StoredDeployment[]>(DEPLOY_FILE, () => []);
 
 function readAll(): StoredDeployment[] {
-  ensureDir();
-  if (!fs.existsSync(DEPLOY_FILE)) return [];
-  try {
-    const raw = fs.readFileSync(DEPLOY_FILE, 'utf8');
-    const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? parsed : [];
-  } catch {
-    return [];
-  }
+  const parsed = deploysCache.read();
+  return Array.isArray(parsed) ? parsed : [];
 }
 
 function writeAll(items: StoredDeployment[]): void {
-  ensureDir();
-  const tmpFile = `${DEPLOY_FILE}.tmp`;
-  fs.writeFileSync(tmpFile, JSON.stringify(items, null, 2), { mode: 0o600 });
-  fs.renameSync(tmpFile, DEPLOY_FILE);
+  deploysCache.write(items);
 }
 
 function normalizeCommands(cmds: unknown): string[] {
@@ -201,9 +187,8 @@ export const deployStore = {
       updatedAt: now,
     };
 
-    const all = readAll();
-    all.push(record);
-    writeAll(all);
+    const nextAll = [...readAll(), record];
+    writeAll(nextAll);
     return toPublicDeployment(record);
   },
 
@@ -273,8 +258,9 @@ export const deployStore = {
       updatedAt: new Date().toISOString(),
     };
 
-    all[idx] = updated;
-    writeAll(all);
+    const nextAll = [...all];
+    nextAll[idx] = updated;
+    writeAll(nextAll);
     return toPublicDeployment(updated);
   },
 
@@ -306,8 +292,9 @@ export const deployStore = {
       history: nextHistory,
       updatedAt: new Date().toISOString(),
     };
-    all[idx] = updated;
-    writeAll(all);
+    const nextAll = [...all];
+    nextAll[idx] = updated;
+    writeAll(nextAll);
     return updated;
   },
 

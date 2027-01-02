@@ -153,10 +153,30 @@ async function watchdogTick(): Promise<void> {
   }
 }
 
-export function startWatchdog(): void {
+export function stopWatchdog(): void {
+  if (timer) {
+    clearInterval(timer);
+    timer = null;
+  }
+}
+
+export function syncWatchdogSchedule(): void {
+  if (process.env.DISABLE_WATCHDOG === '1') {
+    stopWatchdog();
+    return;
+  }
+  const hasEnabled = alertStore.listAllRaw().some((a) => a.enabled);
+  if (!hasEnabled) {
+    stopWatchdog();
+    return;
+  }
   if (timer) return;
   timer = setInterval(() => {
     void watchdogTick();
   }, 30_000);
   timer.unref?.();
+}
+
+export function startWatchdog(): void {
+  syncWatchdogSchedule();
 }

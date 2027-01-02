@@ -1,5 +1,4 @@
 import crypto from 'crypto';
-import fs from 'fs';
 import path from 'path';
 import type {
   ConnectionStatus,
@@ -10,6 +9,7 @@ import type {
   StoredDeviceProfile,
 } from '../types';
 import { DATA_DIR, decryptText, encryptText } from '../utils/crypto';
+import { createJsonFileCache } from '../utils/jsonFileCache';
 import {
   assertValidHost,
   assertValidPort,
@@ -32,31 +32,15 @@ export const DEFAULT_PINNED_SERVICES = [
   'vnstat.service',
 ];
 
-function ensureDir(): void {
-  if (!fs.existsSync(DATA_DIR)) {
-    fs.mkdirSync(DATA_DIR, { recursive: true, mode: 0o700 });
-  }
-}
+const devicesCache = createJsonFileCache<StoredDeviceProfile[]>(DEVICES_FILE, () => []);
 
 function readAllStored(): StoredDeviceProfile[] {
-  ensureDir();
-  if (!fs.existsSync(DEVICES_FILE)) {
-    return [];
-  }
-  try {
-    const raw = fs.readFileSync(DEVICES_FILE, 'utf8');
-    const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? parsed : [];
-  } catch {
-    return [];
-  }
+  const parsed = devicesCache.read();
+  return Array.isArray(parsed) ? parsed : [];
 }
 
 function writeAllStored(devices: StoredDeviceProfile[]): void {
-  ensureDir();
-  const tmpFile = `${DEVICES_FILE}.tmp`;
-  fs.writeFileSync(tmpFile, JSON.stringify(devices, null, 2), { mode: 0o600 });
-  fs.renameSync(tmpFile, DEVICES_FILE);
+  devicesCache.write(devices);
 }
 
 function toPublic(
@@ -83,6 +67,25 @@ function toPublic(
 export const deviceStore = {
   listPublic(statusFn: (id: string) => ConnectionStatus): PublicDeviceProfile[] {
     return readAllStored().map((d) => toPublic(d, statusFn));
+  },
+
+  getPinnedServices(id: string): string[] | null {
+    const found = readAllStored().find((d) => d.id === id);
+    if (!found) return null;
+    return found.pinnedServices ?? DEFAULT_PINNED_SERVICES;
+  },
+
+  getConnectionMeta(
+    id: string
+  ): { host: string; port: number; username: string; useSudo: boolean } | null {
+    const found = readAllStored().find((d) => d.id === id);
+    if (!found) return null;
+    return {
+      host: found.host,
+      port: found.port,
+      username: found.username,
+      useSudo: Boolean(found.useSudo),
+    };
   },
 
   getById(id: string): DecryptedDeviceProfile | null {
@@ -140,9 +143,8 @@ export const deviceStore = {
       updatedAt: now,
     };
 
-    const all = readAllStored();
-    all.push(record);
-    writeAllStored(all);
+    const nextAll = [...readAllStored(), record];
+    writeAllStored(nextAll);
     return toPublic(record, statusFn);
   },
 
@@ -194,8 +196,9 @@ export const deviceStore = {
       updatedAt: new Date().toISOString(),
     };
 
-    all[idx] = updated;
-    writeAllStored(all);
+    const nextAll = [...all];
+    nextAll[idx] = updated;
+    writeAllStored(nextAll);
     return toPublic(updated, statusFn);
   },
 

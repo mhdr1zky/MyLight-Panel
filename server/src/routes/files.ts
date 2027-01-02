@@ -1,4 +1,5 @@
 import path from 'path';
+import { Transform } from 'stream';
 import { Router } from 'express';
 import type { SFTPWrapper } from 'ssh2';
 import { sshPool } from '../ssh/sshPool';
@@ -10,6 +11,7 @@ import {
 
 const router = Router();
 const MAX_EDIT_BYTES = 2 * 1024 * 1024; // 2 MB inline editor limit
+const MAX_UPLOAD_BYTES = 15 * 1024 * 1024; // 15 MB upload limit
 
 function withSftp<T>(deviceId: string, fn: (sftp: SFTPWrapper) => Promise<T>): Promise<T> {
   return new Promise((resolve, reject) => {
@@ -175,6 +177,84 @@ router.get('/:id/files/download', async (req, res) => {
     });
   } catch (err) {
     res.status(400).json({ error: err instanceof Error ? err.message : 'Gagal mengunduh file' });
+  }
+});
+
+// Upload file via raw binary stream (zero base64/JSON RAM spike on STB)
+router.post('/:id/files/upload-stream', async (req, res) => {
+  try {
+    const targetDir = assertSafeUnixPath(String(req.query.dir || '/'));
+    const name = String(req.query.name || '').trim();
+    if (!name || name.includes('/') || name.includes('\\') || name === '.' || name === '..') {
+      res.status(400).json({ error: 'Nama file upload tidak valid' });
+      return;
+    }
+
+    const contentLength = Number(req.headers['content-length'] || 0);
+    if (contentLength > MAX_UPLOAD_BYTES) {
+      res.status(413).json({ error: 'Ukuran file melebihi batas maksimal 15 MB' });
+      return;
+    }
+    if (req.readableEnded) {
+      res.status(400).json({ error: 'Stream upload kosong atau sudah dibaca' });
+      return;
+    }
+
+    const fullPath = joinPosix(targetDir, name);
+    let totalBytes = 0;
+
+    await withSftp(req.params.id, (sftp) =>
+      new Promise<void>((resolve, reject) => {
+        let settled = false;
+        const done = (err?: Error) => {
+          if (settled) return;
+          settled = true;
+          if (err) reject(err);
+          else resolve();
+        };
+
+        const limiter = new Transform({
+          transform(chunk: Buffer, _enc, cb) {
+            totalBytes += chunk.length;
+            if (totalBytes > MAX_UPLOAD_BYTES) {
+              cb(new Error('Ukuran file melebihi batas maksimal 15 MB'));
+              return;
+            }
+            cb(null, chunk);
+          },
+        });
+
+        const out = sftp.createWriteStream(fullPath);
+
+        const abortWrite = (err: Error) => {
+          req.unpipe(limiter);
+          limiter.destroy();
+          out.destroy();
+          try {
+            sftp.unlink(fullPath, () => undefined);
+          } catch {
+            // ignore cleanup errors
+          }
+          done(err);
+        };
+
+        req.on('error', abortWrite);
+        limiter.on('error', abortWrite);
+        out.on('error', abortWrite);
+        out.on('close', () => done());
+        out.on('finish', () => done());
+
+        req.pipe(limiter).pipe(out);
+      })
+    );
+
+    res.status(201).json({ ok: true, path: fullPath, sizeBytes: totalBytes });
+  } catch (err) {
+    const message = err instanceof Error ? err.message : 'Gagal upload file';
+    const status = /melebihi batas/i.test(message) ? 413 : 400;
+    if (!res.headersSent) {
+      res.status(status).json({ error: message });
+    }
   }
 });
 

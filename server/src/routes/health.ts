@@ -201,7 +201,8 @@ router.get('/:id/health/tunnels', async (req, res) => {
 // 4) Anti-Crash Shield (Boot Guard + Staggered Boot + Cgroup Throttle + Live Circuit Breaker)
 router.get('/:id/health/anticrash', async (req, res) => {
   try {
-    const status = await getAntiCrashStatus(req.params.id);
+    const force = req.query.refresh === '1' || req.query.refresh === 'true';
+    const status = await getAntiCrashStatus(req.params.id, force);
     res.json(status);
   } catch (err) {
     res

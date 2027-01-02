@@ -1,6 +1,6 @@
-import fs from 'fs';
 import path from 'path';
 import { DATA_DIR, decryptText, encryptText } from '../utils/crypto';
+import { createJsonFileCache } from '../utils/jsonFileCache';
 
 export type TelegramBootReason = 'boot' | 'reconnect' | 'ip_change' | 'manual';
 
@@ -29,12 +29,6 @@ export interface StoredTelegramBootConfig {
 
 const STORE_FILE = path.join(DATA_DIR, 'telegram-boot-notify.json');
 
-function ensureDir(): void {
-  if (!fs.existsSync(DATA_DIR)) {
-    fs.mkdirSync(DATA_DIR, { recursive: true, mode: 0o700 });
-  }
-}
-
 function defaultConfig(): StoredTelegramBootConfig {
   return {
     enabled: false,
@@ -44,40 +38,30 @@ function defaultConfig(): StoredTelegramBootConfig {
   };
 }
 
+const telegramBootCache = createJsonFileCache<StoredTelegramBootConfig | null>(
+  STORE_FILE,
+  () => null,
+  { chmodAfterWrite: true }
+);
+
 function readConfig(): StoredTelegramBootConfig {
-  ensureDir();
-  if (!fs.existsSync(STORE_FILE)) {
-    return defaultConfig();
-  }
-  try {
-    const parsed = JSON.parse(fs.readFileSync(STORE_FILE, 'utf8'));
-    if (!parsed || typeof parsed !== 'object') return defaultConfig();
-    return {
-      ...defaultConfig(),
-      ...parsed,
-      enabled: Boolean(parsed.enabled),
-      notifyOnIpChange:
-        parsed.notifyOnIpChange !== undefined ? Boolean(parsed.notifyOnIpChange) : true,
-    };
-  } catch {
-    return defaultConfig();
-  }
+  const parsed = telegramBootCache.read();
+  if (!parsed || typeof parsed !== 'object') return defaultConfig();
+  return {
+    ...defaultConfig(),
+    ...parsed,
+    enabled: Boolean(parsed.enabled),
+    notifyOnIpChange:
+      parsed.notifyOnIpChange !== undefined ? Boolean(parsed.notifyOnIpChange) : true,
+  };
 }
 
 function writeConfig(cfg: StoredTelegramBootConfig): StoredTelegramBootConfig {
-  ensureDir();
   const next: StoredTelegramBootConfig = {
     ...cfg,
     updatedAt: new Date().toISOString(),
   };
-  const tmp = `${STORE_FILE}.tmp`;
-  fs.writeFileSync(tmp, JSON.stringify(next, null, 2), { mode: 0o600 });
-  fs.renameSync(tmp, STORE_FILE);
-  try {
-    fs.chmodSync(STORE_FILE, 0o600);
-  } catch {
-    // ignore chmod failures on Windows
-  }
+  telegramBootCache.write(next);
   return next;
 }
 

@@ -6,14 +6,20 @@ Wants=network-online.target
 [Service]
 Type=simple
 WorkingDirectory=/opt/mylight-panel/server
+Environment=NODE_OPTIONS=--max-old-space-size=160
+Environment=UV_THREADPOOL_SIZE=2
 EnvironmentFile=-/opt/mylight-panel/.env
 ExecStart=/usr/bin/node /opt/mylight-panel/server/dist/index.js
 Restart=always
 RestartSec=5
+MemoryHigh=192M
 MemoryMax=256M
+Nice=5
 NoNewPrivileges=true
 StandardOutput=journal
 StandardError=journal
+LogRateLimitIntervalSec=30s
+LogRateLimitBurst=50
 
 [Install]
 WantedBy=multi-user.target

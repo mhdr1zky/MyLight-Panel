@@ -6,6 +6,7 @@ export const DATA_DIR = path.resolve(__dirname, '..', '..', 'data');
 const MASTER_KEY_PATH = path.join(DATA_DIR, '.master.key');
 
 let cachedKey: Buffer | null = null;
+let cachedSigningKey: Buffer | null = null;
 
 function ensureDataDir(): void {
   if (!fs.existsSync(DATA_DIR)) {
@@ -34,7 +35,9 @@ function getMasterKey(): Buffer {
 }
 
 export function getSigningKey(): Buffer {
-  return crypto.createHmac('sha256', getMasterKey()).update('mylight-panel-session-v1').digest();
+  if (cachedSigningKey) return cachedSigningKey;
+  cachedSigningKey = crypto.createHmac('sha256', getMasterKey()).update('mylight-panel-session-v1').digest();
+  return cachedSigningKey;
 }
 
 export function encryptText(plain: string): string {

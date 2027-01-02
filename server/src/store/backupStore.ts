@@ -1,7 +1,7 @@
 import crypto from 'crypto';
-import fs from 'fs';
 import path from 'path';
 import { DATA_DIR } from '../utils/crypto';
+import { createJsonFileCache } from '../utils/jsonFileCache';
 import { assertValidDbName, assertValidMountPoint } from '../utils/sanitize';
 
 export interface BackupRunEntry {
@@ -42,26 +42,15 @@ export interface BackupConfig {
 const BACKUP_FILE = path.join(DATA_DIR, 'backups.json');
 const MAX_HISTORY = 20;
 
-function ensureDir(): void {
-  if (!fs.existsSync(DATA_DIR)) fs.mkdirSync(DATA_DIR, { recursive: true, mode: 0o700 });
-}
+const backupsCache = createJsonFileCache<BackupConfig[]>(BACKUP_FILE, () => []);
 
 function readAll(): BackupConfig[] {
-  ensureDir();
-  if (!fs.existsSync(BACKUP_FILE)) return [];
-  try {
-    const parsed = JSON.parse(fs.readFileSync(BACKUP_FILE, 'utf8'));
-    return Array.isArray(parsed) ? parsed : [];
-  } catch {
-    return [];
-  }
+  const parsed = backupsCache.read();
+  return Array.isArray(parsed) ? parsed : [];
 }
 
 function writeAll(items: BackupConfig[]): void {
-  ensureDir();
-  const tmp = `${BACKUP_FILE}.tmp`;
-  fs.writeFileSync(tmp, JSON.stringify(items, null, 2), { mode: 0o600 });
-  fs.renameSync(tmp, BACKUP_FILE);
+  backupsCache.write(items);
 }
 
 export const backupStore = {
@@ -118,9 +107,8 @@ export const backupStore = {
       updatedAt: now,
     };
 
-    const all = readAll();
-    all.push(record);
-    writeAll(all);
+    const nextAll = [...readAll(), record];
+    writeAll(nextAll);
     return record;
   },
 
@@ -176,8 +164,9 @@ export const backupStore = {
       updatedAt: new Date().toISOString(),
     };
 
-    all[idx] = updated;
-    writeAll(all);
+    const nextAll = [...all];
+    nextAll[idx] = updated;
+    writeAll(nextAll);
     return updated;
   },
 
@@ -185,11 +174,16 @@ export const backupStore = {
     const all = readAll();
     const idx = all.findIndex((b) => b.id === id);
     if (idx === -1) return;
-    all[idx].lastRunAt = entry.timestamp;
-    all[idx].lastOk = entry.ok;
-    all[idx].history = [entry, ...(all[idx].history || [])].slice(0, MAX_HISTORY);
-    all[idx].updatedAt = new Date().toISOString();
-    writeAll(all);
+    const cur = all[idx];
+    const nextAll = [...all];
+    nextAll[idx] = {
+      ...cur,
+      lastRunAt: entry.timestamp,
+      lastOk: entry.ok,
+      history: [entry, ...(cur.history || [])].slice(0, MAX_HISTORY),
+      updatedAt: new Date().toISOString(),
+    };
+    writeAll(nextAll);
   },
 
   delete(id: string): boolean {

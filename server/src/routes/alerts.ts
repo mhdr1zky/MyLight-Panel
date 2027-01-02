@@ -1,5 +1,5 @@
 import { Router } from 'express';
-import { evaluateDeviceAlerts, sendAlertNotification } from '../alerts/watchdog';
+import { evaluateDeviceAlerts, sendAlertNotification, syncWatchdogSchedule } from '../alerts/watchdog';
 import { alertStore } from '../store/alertStore';
 
 const router = Router();
@@ -11,6 +11,7 @@ router.get('/:id/alerts', (req, res) => {
 router.put('/:id/alerts', (req, res) => {
   try {
     const saved = alertStore.save(req.params.id, req.body || {});
+    syncWatchdogSchedule();
     res.json(saved);
   } catch (err) {
     res.status(400).json({ error: err instanceof Error ? err.message : 'Gagal menyimpan pengaturan alert' });

@@ -324,14 +324,20 @@ Wants=network-online.target
 [Service]
 Type=simple
 WorkingDirectory=${APP_DIR}/server
+Environment=NODE_OPTIONS=--max-old-space-size=160
+Environment=UV_THREADPOOL_SIZE=2
 EnvironmentFile=-${APP_DIR}/.env
 ExecStart=${NODE_BIN} ${APP_DIR}/server/dist/index.js
 Restart=always
 RestartSec=5
+MemoryHigh=192M
 MemoryMax=256M
+Nice=5
 NoNewPrivileges=true
 StandardOutput=journal
 StandardError=journal
+LogRateLimitIntervalSec=30s
+LogRateLimitBurst=50
 
 [Install]
 WantedBy=multi-user.target

@@ -117,19 +117,13 @@ export function FilesPage({ deviceId, initialPath, onNotify }: FilesPageProps) {
       return;
     }
 
-    const reader = new FileReader();
-    reader.onload = async () => {
-      try {
-        const dataUrl = String(reader.result || '');
-        const base64 = dataUrl.includes(',') ? dataUrl.split(',')[1] : '';
-        await api.uploadFile(deviceId, currentPath, file.name, base64);
-        onNotify('success', `File "${file.name}" berhasil di-upload`);
-        await loadDir(currentPath);
-      } catch (err) {
-        onNotify('error', err instanceof Error ? err.message : 'Gagal upload file');
-      }
-    };
-    reader.readAsDataURL(file);
+    try {
+      await api.uploadFileStream(deviceId, currentPath, file);
+      onNotify('success', `File "${file.name}" berhasil di-upload`);
+      await loadDir(currentPath);
+    } catch (err) {
+      onNotify('error', err instanceof Error ? err.message : 'Gagal upload file');
+    }
   };
 
   const joinPath = (dir: string, name: string) =>

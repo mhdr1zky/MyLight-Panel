@@ -154,10 +154,30 @@ async function schedulerTick(): Promise<void> {
   }
 }
 
-export function startBackupScheduler(): void {
+export function stopBackupScheduler(): void {
+  if (schedulerTimer) {
+    clearInterval(schedulerTimer);
+    schedulerTimer = null;
+  }
+}
+
+export function syncBackupScheduler(): void {
+  if (process.env.DISABLE_BACKUP_SCHEDULER === '1') {
+    stopBackupScheduler();
+    return;
+  }
+  const hasEnabled = backupStore.listAll().some((b) => b.enabled);
+  if (!hasEnabled) {
+    stopBackupScheduler();
+    return;
+  }
   if (schedulerTimer) return;
   schedulerTimer = setInterval(() => {
     void schedulerTick();
   }, 60_000);
   schedulerTimer.unref?.();
+}
+
+export function startBackupScheduler(): void {
+  syncBackupScheduler();
 }

@@ -8,6 +8,7 @@ import {
   rollbackDeployment,
   runDeployment,
 } from '../deploy/deployer';
+import { syncDeployPollerSchedule } from '../deploy/poller';
 import { sshPool } from '../ssh/sshPool';
 import { deployStore, toPublicDeployment } from '../store/deployStore';
 
@@ -52,6 +53,7 @@ router.post('/:id/deploy', (req, res) => {
       autoCheckIntervalSec: req.body?.autoCheckIntervalSec,
       autoDeploy: Boolean(req.body?.autoDeploy),
     });
+    syncDeployPollerSchedule();
     res.status(201).json(created);
   } catch (err) {
     res.status(400).json({ error: err instanceof Error ? err.message : 'Gagal membuat konfigurasi deploy' });
@@ -122,6 +124,7 @@ router.put('/:id/deploy/:depId', (req, res) => {
       autoCheckIntervalSec: req.body?.autoCheckIntervalSec,
       autoDeploy: req.body?.autoDeploy,
     });
+    syncDeployPollerSchedule();
     res.json(updated);
   } catch (err) {
     res.status(400).json({ error: err instanceof Error ? err.message : 'Gagal memperbarui konfigurasi' });
@@ -137,6 +140,7 @@ router.delete('/:id/deploy/:depId', (req, res) => {
       return;
     }
     deployStore.delete(req.params.depId);
+    syncDeployPollerSchedule();
     res.json({ ok: true, id: req.params.depId });
   } catch (err) {
     res.status(400).json({ error: err instanceof Error ? err.message : 'Gagal menghapus konfigurasi' });
@@ -153,6 +157,7 @@ router.post('/:id/deploy/:depId/init', async (req, res) => {
     }
     const adoptExisting = req.body?.adoptExisting !== false;
     const entry = await initDeployment(req.params.depId, adoptExisting);
+    syncDeployPollerSchedule();
     const updated = deployStore.getRawById(req.params.depId);
     res.status(entry.ok ? 200 : 400).json({
       ok: entry.ok,

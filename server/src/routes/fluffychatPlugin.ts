@@ -2216,7 +2216,7 @@ router.put('/:id/plugins/fluffychat/backups/schedule', async (req, res) => {
         ? ''
         : `# Managed by MyLight Panel — FluffyChat Backup\n0 ${hour} * * ${
             schedule === 'weekly' ? '0' : '*'
-          } root ${BACKUP_SCRIPT} >> /var/log/mylight-fluffychat-backup.log 2>&1\n`;
+          } root sh -c '${BACKUP_SCRIPT} >> /var/log/mylight-fluffychat-backup.log 2>&1; [ $(wc -c < /var/log/mylight-fluffychat-backup.log 2>/dev/null || echo 0) -gt 262144 ] && tail -n 200 /var/log/mylight-fluffychat-backup.log > /var/log/mylight-fluffychat-backup.log.tmp && mv -f /var/log/mylight-fluffychat-backup.log.tmp /var/log/mylight-fluffychat-backup.log || true'\n`;
     const cronB64 = Buffer.from(cronContent, 'utf8').toString('base64');
 
     const cmd = [

@@ -163,6 +163,10 @@ if (fs.existsSync(clientDistPath)) {
   const indexHtmlPath = path.join(clientDistPath, 'index.html');
   let cachedIndexHtml = '';
   let cachedIndexMtimeMs = -1;
+  const indexGzipCache = new Map<string, Buffer>();
+  const MAX_GZIP_CACHE_ENTRIES = 48;
+  const MAX_GZIP_CACHE_BYTES = 4 * 1024 * 1024;
+  let gzipCacheBytes = 0;
   const gzipCache = new Map<string, { mtimeMs: number; buf: Buffer }>();
   const COMPRESSIBLE_EXTS = new Set(['.js', '.mjs', '.css', '.html', '.svg', '.json', '.txt']);
   const MIME_TYPES: Record<string, string> = {
@@ -175,24 +179,59 @@ if (fs.existsSync(clientDistPath)) {
     '.txt': 'text/plain; charset=utf-8',
   };
 
+  const setGzipCache = (key: string, entry: { mtimeMs: number; buf: Buffer }) => {
+    const prev = gzipCache.get(key);
+    if (prev) {
+      gzipCacheBytes -= prev.buf.length;
+      gzipCache.delete(key);
+    }
+    while (
+      gzipCache.size > 0 &&
+      (gzipCache.size >= MAX_GZIP_CACHE_ENTRIES ||
+        gzipCacheBytes + entry.buf.length > MAX_GZIP_CACHE_BYTES)
+    ) {
+      const oldestKey = gzipCache.keys().next().value;
+      if (oldestKey === undefined) break;
+      const oldest = gzipCache.get(oldestKey);
+      if (oldest) gzipCacheBytes -= oldest.buf.length;
+      gzipCache.delete(oldestKey);
+    }
+    if (entry.buf.length <= MAX_GZIP_CACHE_BYTES) {
+      gzipCache.set(key, entry);
+      gzipCacheBytes += entry.buf.length;
+    }
+  };
+
   const sendIndexHtml = (req: express.Request, res: express.Response) => {
     try {
       const stat = fs.statSync(indexHtmlPath);
       if (!cachedIndexHtml || cachedIndexMtimeMs !== stat.mtimeMs) {
         cachedIndexHtml = fs.readFileSync(indexHtmlPath, 'utf8');
         cachedIndexMtimeMs = stat.mtimeMs;
+        indexGzipCache.clear();
       }
       const effectiveBasePath = getEffectiveBasePath(req);
-      const html = injectBasePathIntoHtml(cachedIndexHtml, effectiveBasePath);
       res.setHeader('Cache-Control', 'no-store');
       res.type('html');
       const acceptEnc = String(req.headers['accept-encoding'] || '');
-      if (acceptEnc.includes('gzip') && html.length > 512) {
+      if (acceptEnc.includes('gzip')) {
+        let gz = indexGzipCache.get(effectiveBasePath);
+        if (!gz) {
+          const html = injectBasePathIntoHtml(cachedIndexHtml, effectiveBasePath);
+          if (html.length <= 512) {
+            res.send(html);
+            return;
+          }
+          gz = zlib.gzipSync(Buffer.from(html, 'utf8'), { level: 6 });
+          if (indexGzipCache.size > 16) indexGzipCache.clear();
+          indexGzipCache.set(effectiveBasePath, gz);
+        }
         res.setHeader('Content-Encoding', 'gzip');
         res.setHeader('Vary', 'Accept-Encoding');
-        res.send(zlib.gzipSync(Buffer.from(html, 'utf8'), { level: 6 }));
+        res.send(gz);
         return;
       }
+      const html = injectBasePathIntoHtml(cachedIndexHtml, effectiveBasePath);
       res.send(html);
     } catch {
       res.status(500).send('Failed to load index.html');
@@ -231,9 +270,8 @@ if (fs.existsSync(clientDistPath)) {
       try {
         const raw = fs.readFileSync(filePath);
         const gz = zlib.gzipSync(raw, { level: 6 });
-        if (gzipCache.size > 128) gzipCache.clear();
         cached = { mtimeMs: stat.mtimeMs, buf: gz };
-        gzipCache.set(filePath, cached);
+        setGzipCache(filePath, cached);
       } catch {
         return next();
       }

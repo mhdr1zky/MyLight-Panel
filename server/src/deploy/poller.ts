@@ -32,13 +32,28 @@ async function pollTick(): Promise<void> {
   }
 }
 
-export function startDeployPoller(): void {
+export function syncDeployPollerSchedule(): void {
+  if (process.env.DISABLE_DEPLOY_POLLER === '1') {
+    stopDeployPoller();
+    return;
+  }
+  const hasEnabled = deployStore
+    .listAllRaw()
+    .some((d) => d.autoCheckEnabled && d.status !== 'uninitialized');
+  if (!hasEnabled) {
+    stopDeployPoller();
+    return;
+  }
   if (timer) return;
   // Poll check every 60 seconds; each deployment honors its own autoCheckIntervalSec
   timer = setInterval(() => {
     void pollTick();
   }, 60_000);
   timer.unref?.();
+}
+
+export function startDeployPoller(): void {
+  syncDeployPollerSchedule();
 }
 
 export function stopDeployPoller(): void {

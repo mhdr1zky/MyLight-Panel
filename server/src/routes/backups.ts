@@ -1,5 +1,5 @@
 import { Router } from 'express';
-import { runBackupJob } from '../backups/runner';
+import { runBackupJob, syncBackupScheduler } from '../backups/runner';
 import { sshPool } from '../ssh/sshPool';
 import { backupStore } from '../store/backupStore';
 
@@ -55,6 +55,7 @@ router.post('/:id/backups', (req, res) => {
       deviceId: req.params.id,
       name: String(req.body?.name || 'Backup Harian'),
     });
+    syncBackupScheduler();
     res.status(201).json(created);
   } catch (err) {
     res.status(400).json({ error: err instanceof Error ? err.message : 'Gagal menyimpan backup config' });
@@ -70,6 +71,7 @@ router.put('/:id/backups/:bkpId', (req, res) => {
       return;
     }
     const updated = backupStore.update(req.params.bkpId, req.body || {});
+    syncBackupScheduler();
     res.json(updated);
   } catch (err) {
     res.status(400).json({ error: err instanceof Error ? err.message : 'Gagal memperbarui backup config' });
@@ -84,6 +86,7 @@ router.delete('/:id/backups/:bkpId', (req, res) => {
     return;
   }
   backupStore.delete(req.params.bkpId);
+  syncBackupScheduler();
   res.json({ ok: true });
 });
 

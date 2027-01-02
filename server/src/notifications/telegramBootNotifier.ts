@@ -29,6 +29,12 @@ const PUBLIC_IP_ENDPOINTS = [
 ];
 
 const IP_CACHE_TTL_MS = 15_000;
+const TAILSCALE_CACHE_TTL_MS = 5 * 60_000;
+const rawTgInterval = Number(process.env.TELEGRAM_IP_CHECK_INTERVAL_MS);
+const STEADY_INTERVAL_MS =
+  Number.isFinite(rawTgInterval) && rawTgInterval > 0
+    ? Math.max(60_000, Math.floor(rawTgInterval))
+    : 180_000;
 const LOGIN_TTL_MS = 5 * 60_000;
 
 export interface ServerIpsStatus extends TelegramBootIpsSnapshot {
@@ -114,6 +120,15 @@ interface TelegramUpdateItem {
 }
 
 let cachedIps: { expiresAt: number; data: ServerIpsStatus } | null = null;
+let cachedTailscaleAccess: {
+  key: string;
+  expiresAt: number;
+  data: {
+    tailscaleDns: string | null;
+    tailscaleHttpsUrls: string[];
+    publicHttpsUrls: string[];
+  };
+} | null = null;
 let pendingLogin: PendingLoginSession | null = null;
 
 // Runtime boot & connectivity monitor state
@@ -203,12 +218,19 @@ async function detectTailscaleAccessUrls(
   basePath: string,
   gateCode: string,
   localIps: string[],
-  tailscaleIps: string[]
+  tailscaleIps: string[],
+  force = false
 ): Promise<{
   tailscaleDns: string | null;
   tailscaleHttpsUrls: string[];
   publicHttpsUrls: string[];
 }> {
+  const cacheKey = `${port}|${basePath}|${gateCode}|${[...localIps].sort().join(',')}|${[...tailscaleIps].sort().join(',')}`;
+  const now = Date.now();
+  if (!force && cachedTailscaleAccess && cachedTailscaleAccess.key === cacheKey && cachedTailscaleAccess.expiresAt > now) {
+    return cachedTailscaleAccess.data;
+  }
+
   let tailscaleDns: string | null = null;
   const tailscaleSet = new Set<string>();
   const publicSet = new Set<string>();
@@ -269,11 +291,17 @@ async function detectTailscaleAccessUrls(
     // tailscale serve not available or empty
   }
 
-  return {
+  const result = {
     tailscaleDns,
     tailscaleHttpsUrls: Array.from(tailscaleSet),
     publicHttpsUrls: Array.from(publicSet),
   };
+  cachedTailscaleAccess = {
+    key: cacheKey,
+    expiresAt: Date.now() + TAILSCALE_CACHE_TTL_MS,
+    data: result,
+  };
+  return result;
 }
 
 function detectCloudflaredPublicUrls(
@@ -435,7 +463,7 @@ async function checkTelegramReachable(): Promise<boolean> {
   }
 }
 
-export async function collectServerIps(force = false): Promise<ServerIpsStatus> {
+export async function collectServerIps(force = false, forceTailscale = force): Promise<ServerIpsStatus> {
   const now = Date.now();
   if (!force && cachedIps && cachedIps.expiresAt > now) {
     return cachedIps.data;
@@ -445,7 +473,7 @@ export async function collectServerIps(force = false): Promise<ServerIpsStatus> 
   const { port, gateCode, basePath } = getPanelPortAndHost();
   const [publicIp, tsInfo] = await Promise.all([
     fetchPublicIp(),
-    detectTailscaleAccessUrls(port, basePath, gateCode, local, tailscale),
+    detectTailscaleAccessUrls(port, basePath, gateCode, local, tailscale, forceTailscale),
   ]);
   const cfPublicUrls = detectCloudflaredPublicUrls(port, basePath, gateCode, local, tailscale);
   const publicHttpsUrls = Array.from(new Set([...tsInfo.publicHttpsUrls, ...cfPublicUrls]));
@@ -942,6 +970,7 @@ export function stopTelegramBootNotifier(): void {
   }
   monitorStarted = false;
   cachedIps = null;
+  cachedTailscaleAccess = null;
   pendingLogin = null;
   bootRetryCount = 0;
 }
@@ -960,7 +989,7 @@ function scheduleNextTick(delayMs: number): void {
 async function monitorTick(): Promise<void> {
   if (monitorTicking) return;
   monitorTicking = true;
-  let nextDelayMs = 60_000;
+  let nextDelayMs = STEADY_INTERVAL_MS;
   let shouldContinue = false;
 
   try {
@@ -972,7 +1001,7 @@ async function monitorTick(): Promise<void> {
     }
 
     shouldContinue = true;
-    const ips = await collectServerIps(true);
+    const ips = await collectServerIps(true, !bootNotified);
 
     if (!bootNotified) {
       if (ips.internetOnline) {
@@ -983,7 +1012,7 @@ async function monitorTick(): Promise<void> {
           lastKnownSignature = ipSignature(ips);
           bootRetryCount = 0;
           console.log('[MyLight Panel] Telegram boot IP notification sent.');
-          nextDelayMs = 60_000;
+          nextDelayMs = STEADY_INTERVAL_MS;
         } catch (err) {
           bootRetryCount += 1;
           const msg = err instanceof Error ? err.message : 'Gagal kirim notifikasi boot';
@@ -1014,7 +1043,7 @@ async function monitorTick(): Promise<void> {
         const msg = err instanceof Error ? err.message : 'Gagal kirim notifikasi reconnect';
         telegramBootStore.recordError(msg);
       }
-      nextDelayMs = 60_000;
+      nextDelayMs = STEADY_INTERVAL_MS;
       return;
     }
 
@@ -1031,7 +1060,7 @@ async function monitorTick(): Promise<void> {
     }
 
     wasOnline = true;
-    nextDelayMs = 60_000;
+    nextDelayMs = STEADY_INTERVAL_MS;
   } finally {
     monitorTicking = false;
     if (shouldContinue && monitorStarted) {

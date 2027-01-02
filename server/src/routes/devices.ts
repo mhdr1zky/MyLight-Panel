@@ -1,4 +1,6 @@
 import { Router } from 'express';
+import { invalidateAntiCrashCache } from '../health/antiCrashShield';
+import { clearMetricsCache } from '../metrics/collector';
 import { deviceStore } from '../store/deviceStore';
 import { sshPool } from '../ssh/sshPool';
 import { getLocalServerInfo, registerLocalDevice } from '../utils/localServer';
@@ -148,6 +150,8 @@ router.put('/:id', (req, res) => {
     const { name, host, port, username, useSudo, authType, secret, passphrase, group, notes, pinnedServices } =
       req.body ?? {};
     sshPool.disconnect(req.params.id);
+    clearMetricsCache(req.params.id);
+    invalidateAntiCrashCache(req.params.id);
     const updated = deviceStore.update(
       req.params.id,
       {
@@ -188,6 +192,8 @@ router.put('/:id/pinned-services', (req, res) => {
 
 router.delete('/:id', (req, res) => {
   sshPool.disconnect(req.params.id);
+  clearMetricsCache(req.params.id);
+  invalidateAntiCrashCache(req.params.id);
   const removed = deviceStore.delete(req.params.id);
   if (!removed) {
     res.status(404).json({ error: 'Server tidak ditemukan' });

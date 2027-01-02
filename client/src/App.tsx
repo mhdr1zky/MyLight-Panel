@@ -337,13 +337,22 @@ export default function App() {
     let disposed = false;
     let ws: WebSocket | null = null;
     let retryTimer: number | null = null;
+    let hideTimer: number | null = null;
     let attempt = 0;
     const BACKOFF_MS = [2000, 4000, 8000, 15000];
+    const HIDE_PAUSE_MS = 10_000;
 
     const clearRetry = () => {
       if (retryTimer !== null) {
         window.clearTimeout(retryTimer);
         retryTimer = null;
+      }
+    };
+
+    const clearHideTimer = () => {
+      if (hideTimer !== null) {
+        window.clearTimeout(hideTimer);
+        hideTimer = null;
       }
     };
 
@@ -430,16 +439,32 @@ export default function App() {
     };
 
     const handleVisibility = () => {
-      if (document.visibilityState === 'visible') {
-        if (!ws || ws.readyState === WebSocket.CLOSED || ws.readyState === WebSocket.CLOSING) {
-          attempt = 0;
-          scheduleReconnect(true);
-        }
+      if (document.visibilityState === 'hidden') {
+        clearRetry();
+        clearHideTimer();
+        // Hemat CPU/RAM STB: tutup WS metrik otomatis jika tab disembunyikan > 10 detik
+        hideTimer = window.setTimeout(() => {
+          hideTimer = null;
+          if (disposed || document.visibilityState !== 'hidden') return;
+          if (ws) {
+            const s = ws;
+            ws = null;
+            s.close();
+          }
+          setWsState('disconnected');
+        }, HIDE_PAUSE_MS);
+        return;
+      }
+      clearHideTimer();
+      if (!ws || ws.readyState === WebSocket.CLOSED || ws.readyState === WebSocket.CLOSING) {
+        attempt = 0;
+        scheduleReconnect(true);
       }
     };
 
     const handleOnline = () => {
       attempt = 0;
+      if (document.visibilityState !== 'visible') return;
       if (!ws || ws.readyState === WebSocket.CLOSED || ws.readyState === WebSocket.CLOSING) {
         scheduleReconnect(true);
       }
@@ -447,11 +472,14 @@ export default function App() {
 
     document.addEventListener('visibilitychange', handleVisibility);
     window.addEventListener('online', handleOnline);
-    connect();
+    if (document.visibilityState === 'visible') {
+      connect();
+    }
 
     return () => {
       disposed = true;
       clearRetry();
+      clearHideTimer();
       document.removeEventListener('visibilitychange', handleVisibility);
       window.removeEventListener('online', handleOnline);
       if (ws) {

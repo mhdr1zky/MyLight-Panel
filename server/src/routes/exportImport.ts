@@ -2,6 +2,9 @@ import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
 import { Router } from 'express';
+import { syncWatchdogSchedule } from '../alerts/watchdog';
+import { syncBackupScheduler } from '../backups/runner';
+import { syncDeployPollerSchedule } from '../deploy/poller';
 import { DATA_DIR } from '../utils/crypto';
 
 const router = Router();
@@ -90,6 +93,9 @@ router.post('/import', (req, res) => {
       }
     }
 
+    syncWatchdogSchedule();
+    syncDeployPollerSchedule();
+    syncBackupScheduler();
     res.json({ ok: true, restored });
   } catch {
     res.status(400).json({ error: 'Gagal dekripsi file export (passphrase salah atau file rusak)' });
