@@ -129,7 +129,7 @@ if [ -n "$LOCAL_REPO" ]; then
   fi
 elif [ -d "${APP_DIR}/.git" ]; then
   echo "    Memperbarui repo existing di ${APP_DIR}..."
-  git -C "$APP_DIR" pull --ff-only
+  git -C "$APP_DIR" -c pack.threads=1 -c pack.windowMemory=16m -c pack.deltaCacheSize=16m -c core.preloadindex=false pull --ff-only
 elif [ "$PREBUILT" -eq 1 ] && [ -f "${APP_DIR}/server/dist/index.js" ]; then
   echo "    Menggunakan file prebuilt di ${APP_DIR}."
 else
@@ -139,7 +139,7 @@ else
     echo "    Pindahkan/hapus dulu atau set MYLIGHT_APP_DIR ke folder lain." >&2
     exit 1
   fi
-  git clone --depth=1 "$REPO_URL" "$APP_DIR"
+  git -c pack.threads=1 -c pack.windowMemory=16m -c pack.deltaCacheSize=16m clone --depth=1 "$REPO_URL" "$APP_DIR"
 fi
 
 # 6. Install dependensi & build
@@ -153,18 +153,32 @@ fi
 
 if [ "$PREBUILT" -eq 1 ] && [ -f "${APP_DIR}/server/dist/index.js" ] && [ -d "${APP_DIR}/client/dist" ]; then
   echo "    Mode prebuilt aktif: hanya memasang paket produksi server..."
-  npm --prefix "${APP_DIR}/server" install --omit=dev --no-audit --no-fund
+  UV_THREADPOOL_SIZE=1 npm_config_progress=false npm_config_maxsockets=1 NODE_OPTIONS="--max-old-space-size=256" npm --prefix "${APP_DIR}/server" install --omit=dev --no-audit --no-fund --prefer-offline
 else
   echo "    Memasang paket root, server, dan client (mohon tunggu 1-3 menit)..."
-  npm install --no-audit --no-fund
-  npm --prefix server install --no-audit --no-fund
-  npm --prefix client install --no-audit --no-fund
+  if [ "$TOTAL_RAM_MB" -gt 0 ] && [ "$TOTAL_RAM_MB" -lt 2200 ]; then
+    UV_THREADPOOL_SIZE=1 npm_config_progress=false npm_config_maxsockets=1 NODE_OPTIONS="--max-old-space-size=256" npm install --no-audit --no-fund --prefer-offline
+    UV_THREADPOOL_SIZE=1 npm_config_progress=false npm_config_maxsockets=1 NODE_OPTIONS="--max-old-space-size=256" npm --prefix server install --no-audit --no-fund --prefer-offline
+    UV_THREADPOOL_SIZE=1 npm_config_progress=false npm_config_maxsockets=1 NODE_OPTIONS="--max-old-space-size=256" npm --prefix client install --no-audit --no-fund --prefer-offline
+  else
+    npm install --no-audit --no-fund
+    npm --prefix server install --no-audit --no-fund
+    npm --prefix client install --no-audit --no-fund
+  fi
 
   echo "    Mem-build server & tampilan web..."
-  if [ "$TOTAL_RAM_MB" -gt 0 ] && [ "$TOTAL_RAM_MB" -lt 1800 ]; then
-    echo "    [Info] RAM terdeteksi ${TOTAL_RAM_MB} MB — memakai batas memori aman saat build."
-    echo "           Jika build gagal kehabisan RAM, aktifkan swap atau gunakan deploy/install-prebuilt.sh."
-    NODE_OPTIONS="--max-old-space-size=768" npm run build
+  if [ "$TOTAL_RAM_MB" -gt 0 ] && [ "$TOTAL_RAM_MB" -lt 2200 ]; then
+    HEAP_MB=512
+    if [ "$TOTAL_RAM_MB" -lt 1200 ]; then
+      HEAP_MB=384
+    elif [ "$TOTAL_RAM_MB" -ge 1800 ]; then
+      HEAP_MB=640
+    fi
+    echo "    [Anti-OOM] RAM terdeteksi ${TOTAL_RAM_MB} MB — batas heap ${HEAP_MB} MB & build bertahap."
+    echo "               Jika build gagal kehabisan RAM, aktifkan swap atau gunakan deploy/install-prebuilt.sh."
+    UV_THREADPOOL_SIZE=1 NODE_OPTIONS="--max-old-space-size=${HEAP_MB}" npm --prefix server run build
+    sync && [ -w /proc/sys/vm/drop_caches ] && echo 3 > /proc/sys/vm/drop_caches 2>/dev/null || true
+    UV_THREADPOOL_SIZE=1 NODE_OPTIONS="--max-old-space-size=${HEAP_MB}" npm --prefix client run build
   else
     npm run build
   fi

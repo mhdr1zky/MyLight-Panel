@@ -3,6 +3,9 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import { execFile } from 'child_process';
+import { Readable } from 'stream';
+import { pipeline } from 'stream/promises';
+import type { ReadableStream as WebReadableStream } from 'stream/web';
 import { promisify } from 'util';
 import { DATA_DIR } from './utils/crypto';
 
@@ -363,17 +366,24 @@ async function downloadToFile(url: string, destPath: string): Promise<void> {
     if (!res.ok) {
       throw new Error(`Gagal mengunduh file rilis (HTTP ${res.status})`);
     }
-    const arrayBuf = await res.arrayBuffer();
-    fs.writeFileSync(destPath, Buffer.from(arrayBuf));
+    if (!res.body) {
+      throw new Error('Respons unduhan kosong dari server rilis.');
+    }
+    const readable = Readable.fromWeb(res.body as unknown as WebReadableStream<Uint8Array>);
+    await pipeline(readable, fs.createWriteStream(destPath));
   } finally {
     clearTimeout(timer);
   }
 }
 
-function sha256File(filePath: string): string {
-  const hash = crypto.createHash('sha256');
-  hash.update(fs.readFileSync(filePath));
-  return hash.digest('hex').toLowerCase();
+async function sha256File(filePath: string): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const hash = crypto.createHash('sha256');
+    const stream = fs.createReadStream(filePath);
+    stream.on('data', (chunk) => hash.update(chunk));
+    stream.on('end', () => resolve(hash.digest('hex').toLowerCase()));
+    stream.on('error', reject);
+  });
 }
 
 function copyIfExists(src: string, dst: string): void {
@@ -453,7 +463,7 @@ export async function applyUpdate(opts?: { trigger?: 'manual' | 'auto' }): Promi
       const sumPath = path.join(tmpDir, CHECKSUM_NAME);
       await downloadToFile(check.checksumUrl, sumPath);
       const expected = fs.readFileSync(sumPath, 'utf8').trim().split(/\s+/)[0]?.toLowerCase() || '';
-      const actual = sha256File(tarPath);
+      const actual = await sha256File(tarPath);
       if (!expected || expected !== actual) {
         throw new Error('Verifikasi SHA-256 gagal! File unduhan tidak cocok atau rusak.');
       }
@@ -482,7 +492,7 @@ export async function applyUpdate(opts?: { trigger?: 'manual' | 'auto' }): Promi
       if (!fs.existsSync(curLockPath)) {
         lockChanged = true;
       } else {
-        lockChanged = sha256File(curLockPath) !== sha256File(newLockPath);
+        lockChanged = (await sha256File(curLockPath)) !== (await sha256File(newLockPath));
       }
     }
 
@@ -535,12 +545,32 @@ export async function applyUpdate(opts?: { trigger?: 'manual' | 'auto' }): Promi
     }
 
     if (lockChanged) {
-      currentMessage = 'Memperbarui dependensi produksi server...';
+      currentMessage = 'Memperbarui dependensi produksi server (mode hemat RAM)...';
       const npmCmd = process.platform === 'win32' ? 'npm.cmd' : 'npm';
+      const totalRamMb = Math.floor(os.totalmem() / (1024 * 1024));
+      const lowMem = totalRamMb > 0 && totalRamMb < 2200;
       await execFileAsync(
         npmCmd,
-        ['--prefix', path.join(APP_ROOT, 'server'), 'install', '--omit=dev', '--no-audit', '--no-fund'],
-        { timeout: 180000 }
+        [
+          '--prefix',
+          path.join(APP_ROOT, 'server'),
+          'install',
+          '--omit=dev',
+          '--no-audit',
+          '--no-fund',
+          '--prefer-offline',
+          '--maxsockets=1',
+        ],
+        {
+          timeout: 180000,
+          env: {
+            ...process.env,
+            UV_THREADPOOL_SIZE: '1',
+            npm_config_progress: 'false',
+            npm_config_maxsockets: '1',
+            NODE_OPTIONS: lowMem ? '--max-old-space-size=160' : process.env.NODE_OPTIONS || '',
+          },
+        }
       );
     }
 
