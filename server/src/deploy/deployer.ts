@@ -209,6 +209,34 @@ function buildGitPrefix(dep: StoredDeployment, token?: string): { prefix: string
   return { prefix, secretList };
 }
 
+function buildMountGuardLines(targetPath: string): string[] {
+  const qTarget = shellQuote(targetPath);
+  return [
+    `ML_CHECK_PATH=${qTarget}`,
+    `if [ -L ${qTarget} ]; then ML_CHECK_PATH="$(readlink -m ${qTarget} 2>/dev/null || readlink ${qTarget} 2>/dev/null || echo ${qTarget})"; fi`,
+    'case "$ML_CHECK_PATH" in',
+    '  /mnt/*)',
+    '    ML_MNT_ROOT="/mnt/$(printf \'%s\' "${ML_CHECK_PATH#/mnt/}" | cut -d/ -f1)"',
+    '    if ! mountpoint -q "$ML_MNT_ROOT" 2>/dev/null; then',
+    '      echo "ERR_EXT_UNMOUNTED:Penyimpanan eksternal $ML_MNT_ROOT belum ter-mount. Operasi Git dibatalkan agar tidak menulis ke eMMC."',
+    '      exit 12',
+    '    fi',
+    '    ;;',
+    'esac',
+  ];
+}
+
+function buildSafeDirLines(targetPath: string): string[] {
+  const qTarget = shellQuote(targetPath);
+  return [
+    `git config --global --add safe.directory ${qTarget} 2>/dev/null || true`,
+    `if [ -L ${qTarget} ]; then`,
+    `  ML_REAL_DIR="$(readlink -f ${qTarget} 2>/dev/null || true)"`,
+    '  if [ -n "$ML_REAL_DIR" ]; then git config --global --add safe.directory "$ML_REAL_DIR" 2>/dev/null || true; fi',
+    'fi',
+  ];
+}
+
 function buildHistoryEntry(opts: {
   trigger: DeployHistoryEntry['trigger'];
   prevSha: string;
@@ -244,6 +272,8 @@ export async function checkDeploymentUpdates(depId: string): Promise<{
   const qBranch = shellQuote(dep.branch);
 
   const cmd = [
+    ...buildMountGuardLines(dep.targetPath),
+    ...buildSafeDirLines(dep.targetPath),
     `if [ -d ${qTarget}/.git ]; then`,
     '  echo "IS_GIT:1"',
     `  echo "LOCAL_SHA:$(git -C ${qTarget} rev-parse HEAD 2>/dev/null || echo '')"`,
@@ -260,6 +290,27 @@ export async function checkDeploymentUpdates(depId: string): Promise<{
 
   const res = await sshPool.exec(dep.deviceId, cmd, CHECK_SSH_TIMEOUT_MS);
   const cleanOut = redactSecrets(`${res.stdout}\n${res.stderr}`, secretList);
+  const now = new Date().toISOString();
+
+  if (/ERR_EXT_UNMOUNTED:/.test(cleanOut)) {
+    const errMsg =
+      cleanOut.match(/ERR_EXT_UNMOUNTED:([^\r\n]+)/)?.[1]?.trim() ||
+      'Penyimpanan eksternal belum ter-mount.';
+    deployStore.patchRuntime(dep.id, {
+      lastCheckedAt: now,
+      lastError: errMsg.slice(0, 500),
+      status: 'failed',
+    });
+    return {
+      status: 'failed',
+      localSha: dep.lastLocalSha || '',
+      remoteSha: dep.lastRemoteSha || '',
+      commitMessage: dep.lastCommitMsg || '',
+      hasUpdate: false,
+      error: errMsg,
+    };
+  }
+
   const isGit = /IS_GIT:1/.test(cleanOut);
   const localSha = (cleanOut.match(/LOCAL_SHA:([a-fA-F0-9]*)/)?.[1] || '').trim();
   const localMsg = (cleanOut.match(/LOCAL_MSG:([^\r\n]*)/)?.[1] || '').trim();
@@ -267,8 +318,6 @@ export async function checkDeploymentUpdates(depId: string): Promise<{
   const remoteSection = cleanOut.split('===REMOTE===')[1] || '';
   const shaMatch = remoteSection.match(/([a-fA-F0-9]{40})\s+refs\/heads\//);
   const remoteSha = shaMatch?.[1] || '';
-
-  const now = new Date().toISOString();
 
   if (!remoteSha) {
     const errMsg = remoteSection.trim() || 'Gagal membaca commit terbaru dari GitHub';
@@ -395,6 +444,7 @@ export async function initDeployment(
   const scriptLines = [
     'set -e',
     'echo "STEP:prepare"',
+    ...buildMountGuardLines(dep.targetPath),
     `mkdir -p ${shellQuote(parentDir)}`,
     `if [ -d ${qTarget}/.git ]; then`,
     '  echo "ALREADY_GIT_REPO"',
@@ -417,7 +467,7 @@ export async function initDeployment(
     `  rm -rf ${qTarget}`,
     `  ${cloneTargetCmd} 2>&1 || { rm -rf ${qTarget}; exit 1; }`,
     'fi',
-    `git config --global --add safe.directory ${qTarget} 2>/dev/null || true`,
+    ...buildSafeDirLines(dep.targetPath),
     `cd ${qTarget}`,
     'export COMPOSER_ALLOW_SUPERUSER=1',
     postCmdLines.length > 0 ? 'echo "STEP:post"' : 'true',
@@ -577,8 +627,9 @@ export async function runDeployment(
   const scriptLines = [
     'set -e',
     'echo "STEP:prepare"',
+    ...buildMountGuardLines(dep.targetPath),
     `if [ ! -d ${qTarget}/.git ]; then echo "NOT_A_GIT_REPO"; exit 10; fi`,
-    `git config --global --add safe.directory ${qTarget} 2>/dev/null || true`,
+    ...buildSafeDirLines(dep.targetPath),
     `cd ${qTarget}`,
     dep.authMode === 'ssh_key' ? `git -C ${qTarget} remote set-url origin ${qRepo} 2>/dev/null || true` : 'true',
     'PREV_SHA=$(git rev-parse HEAD 2>/dev/null || echo "")',
@@ -727,7 +778,9 @@ export async function rollbackDeployment(
   const scriptLines = [
     'set -e',
     'echo "STEP:prepare"',
+    ...buildMountGuardLines(dep.targetPath),
     `if [ ! -d ${qTarget}/.git ]; then echo "NOT_A_GIT_REPO"; exit 10; fi`,
+    ...buildSafeDirLines(dep.targetPath),
     `cd ${qTarget}`,
     dep.authMode === 'ssh_key' ? `git -C ${qTarget} remote set-url origin ${qRepo} 2>/dev/null || true` : 'true',
     'PREV_SHA=$(git rev-parse HEAD 2>/dev/null || echo "")',
@@ -802,6 +855,8 @@ export async function rollbackDeployment(
 export async function getGitCommits(dep: StoredDeployment): Promise<GitCommitInfo[]> {
   const qTarget = shellQuote(dep.targetPath);
   const cmd = [
+    ...buildMountGuardLines(dep.targetPath),
+    ...buildSafeDirLines(dep.targetPath),
     `if [ ! -d ${qTarget}/.git ]; then exit 0; fi`,
     `git -C ${qTarget} log -n 15 --format="%H|%h|%an|%ai|%s" 2>/dev/null || true`,
   ].join('\n');

@@ -305,4 +305,43 @@ export const deployStore = {
     writeAll(filtered);
     return true;
   },
+
+  remapTargetPath(deviceId: string, oldPath: string, newPath: string): number {
+    const oldNorm = oldPath.trim().replace(/\/+$/, '');
+    const newNorm = newPath.trim().replace(/\/+$/, '');
+    if (!oldNorm || !newNorm || oldNorm === newNorm) return 0;
+
+    const escapedOld = oldNorm.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const pathBoundaryRe = new RegExp(`${escapedOld}(?=$|/|\\s|["';|&)])`, 'g');
+    const all = readAll();
+    const nextAll = [...all];
+    let updatedCount = 0;
+    const now = new Date().toISOString();
+
+    for (let i = 0; i < nextAll.length; i++) {
+      const item = nextAll[i];
+      if (item.deviceId !== deviceId) continue;
+      const curTarget = item.targetPath.trim().replace(/\/+$/, '');
+      const isMatch = curTarget === oldNorm || curTarget.startsWith(`${oldNorm}/`);
+      if (!isMatch) continue;
+
+      const nextTarget =
+        curTarget === oldNorm ? newNorm : `${newNorm}${curTarget.slice(oldNorm.length)}`;
+      const nextCommands = (item.postDeployCommands || []).map((cmd) =>
+        cmd.replace(pathBoundaryRe, newNorm)
+      );
+      nextAll[i] = {
+        ...item,
+        targetPath: nextTarget,
+        postDeployCommands: nextCommands,
+        updatedAt: now,
+      };
+      updatedCount += 1;
+    }
+
+    if (updatedCount > 0) {
+      writeAll(nextAll);
+    }
+    return updatedCount;
+  },
 };

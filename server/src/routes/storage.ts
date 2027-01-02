@@ -1,6 +1,7 @@
 import path from 'path';
 import { Router } from 'express';
 import { sshPool } from '../ssh/sshPool';
+import { deployStore } from '../store/deployStore';
 import type {
   BlockDevice,
   BlockPartition,
@@ -1085,6 +1086,10 @@ router.post('/:id/storage/web/migrate', async (req, res) => {
         'set -e',
         `mv ${qSrc} ${qBak}`,
         `ln -s ${qDest} ${qSrc}`,
+        `if [ -d ${qDest}/.git ] && command -v git >/dev/null 2>&1; then`,
+        `  git config --global --add safe.directory ${qSrc} 2>/dev/null || true`,
+        `  git config --global --add safe.directory ${qDest} 2>/dev/null || true`,
+        'fi',
         'echo "SYMLINK_OK"',
       ].join('\n');
       const symRes = await sshPool.exec(req.params.id, symCmd, 15000);
@@ -1103,6 +1108,7 @@ router.post('/:id/storage/web/migrate', async (req, res) => {
         backupPath,
         siteName,
         nginxReloaded: false,
+        deployUpdatedCount: 0,
         message: `Migrasi symlink selesai. Data asli disimpan sebagai backup di ${backupPath}.`,
       });
       return;
@@ -1160,10 +1166,17 @@ router.post('/:id/storage/web/migrate', async (req, res) => {
 
     // Rename old source folder as backup so user can verify & remove manually later
     const finalCmd = [
+      `if [ -d ${qDest}/.git ] && command -v git >/dev/null 2>&1; then git config --global --add safe.directory ${qDest} 2>/dev/null || true; fi`,
       `mv ${qSrc} ${qBak} 2>/dev/null || true`,
       'systemctl reload nginx 2>&1',
     ].join('\n');
     await sshPool.exec(req.params.id, finalCmd, 12000);
+
+    const deployUpdatedCount = deployStore.remapTargetPath(req.params.id, sourcePath, destPath);
+    const deployNote =
+      deployUpdatedCount > 0
+        ? ` ${deployUpdatedCount} konfigurasi Deploy Git otomatis disesuaikan ke ${destPath}.`
+        : '';
 
     res.json({
       ok: true,
@@ -1173,7 +1186,8 @@ router.post('/:id/storage/web/migrate', async (req, res) => {
       backupPath,
       siteName,
       nginxReloaded: true,
-      message: `Migrasi Nginx selesai (${destPath}). Folder asli disimpan sebagai backup di ${backupPath}.`,
+      deployUpdatedCount,
+      message: `Migrasi Nginx selesai (${destPath}).${deployNote} Folder asli disimpan sebagai backup di ${backupPath}.`,
     });
   } catch (err) {
     res.status(400).json({ error: err instanceof Error ? err.message : 'Gagal migrasi penyimpanan web' });
@@ -1213,11 +1227,16 @@ router.post('/:id/storage/web/rollback', async (req, res) => {
     }
 
     // Restore Nginx config if siteName provided and .bak exists
+    let deployUpdatedCount = 0;
     if (siteName) {
       const availPath = `/etc/nginx/sites-available/${siteName}`;
       const bakPath = `${availPath}.bak`;
       const qAvail = shellQuote(availPath);
       const qNginxBak = shellQuote(bakPath);
+      const curCfgRes = await sshPool.exec(req.params.id, `cat ${qAvail} 2>/dev/null || true`, 8000);
+      const curRootMatch = curCfgRes.stdout.match(/^\s*root\s+([^;\s]+)\s*;/m);
+      const previousDestPath = curRootMatch ? curRootMatch[1].trim().replace(/\/+$/, '') : '';
+
       const cmd = [
         `if [ -f ${qNginxBak} ]; then`,
         `  cp -f ${qNginxBak} ${qAvail}`,
@@ -1231,9 +1250,21 @@ router.post('/:id/storage/web/rollback', async (req, res) => {
         });
         return;
       }
+
+      if (
+        previousDestPath &&
+        previousDestPath !== sourcePath &&
+        previousDestPath.startsWith('/mnt/')
+      ) {
+        deployUpdatedCount = deployStore.remapTargetPath(
+          req.params.id,
+          previousDestPath,
+          sourcePath
+        );
+      }
     }
 
-    res.json({ ok: true, sourcePath, restoredBackup: backupPath, siteName });
+    res.json({ ok: true, sourcePath, restoredBackup: backupPath, siteName, deployUpdatedCount });
   } catch (err) {
     res.status(400).json({ error: err instanceof Error ? err.message : 'Gagal melakukan rollback' });
   }
