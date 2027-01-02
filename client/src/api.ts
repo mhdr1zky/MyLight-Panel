@@ -1,6 +1,8 @@
 import type {
   AaPanelStatusResponse,
   AlertConfig,
+  AntiCrashInstallPayload,
+  AntiCrashShieldStatus,
   BackupConfig,
   BackupRunEntry,
   BatchCommandResult,
@@ -50,6 +52,8 @@ import type {
   StorageAnalysis,
   StorageDisksResponse,
   SystemMetrics,
+  TelegramBootPendingLogin,
+  TelegramBootStatusResponse,
   TestConnectionResponse,
   TunnelHelperStatus,
   UfwStatusResponse,
@@ -719,6 +723,29 @@ export const api = {
       cloudflaredStatus: string;
       enabledSites: string[];
     }>(`/api/devices/${encodeURIComponent(id)}/health/tunnels`),
+  getAntiCrashStatus: (id: string) =>
+    request<AntiCrashShieldStatus>(`/api/devices/${encodeURIComponent(id)}/health/anticrash`),
+  installAntiCrashShield: (id: string, payload?: AntiCrashInstallPayload) =>
+    request<{
+      ok: true;
+      actions: string[];
+      staggerServices: string[];
+      message: string;
+      status: AntiCrashShieldStatus;
+    }>(`/api/devices/${encodeURIComponent(id)}/health/anticrash/install`, {
+      method: 'POST',
+      body: JSON.stringify(payload || {}),
+    }),
+  resetAntiCrashSafeMode: (id: string) =>
+    request<{ ok: true; message: string; status: AntiCrashShieldStatus }>(
+      `/api/devices/${encodeURIComponent(id)}/health/anticrash/reset-safe-mode`,
+      { method: 'POST' }
+    ),
+  uninstallAntiCrashShield: (id: string, restoreServices = true) =>
+    request<{ ok: true; restored: string[]; message: string; status: AntiCrashShieldStatus }>(
+      `/api/devices/${encodeURIComponent(id)}/health/anticrash/uninstall`,
+      { method: 'POST', body: JSON.stringify({ restoreServices }) }
+    ),
   // P3: Encrypted Export / Import
   exportConfig: (passphrase: string) =>
     request<Record<string, unknown>>('/api/config/export', {
@@ -1498,6 +1525,50 @@ export const api = {
       `/api/devices/${encodeURIComponent(id)}/plugins/fluffychat/backups/${encodeURIComponent(filename)}/restore`,
       { method: 'POST' }
     ),
+  // Telegram Boot / IP Notification
+  getTelegramBootStatus: (refresh = false) =>
+    request<TelegramBootStatusResponse>(
+      `/api/panel/telegram-notify${refresh ? '?refresh=1' : ''}`
+    ),
+  updateTelegramBootSettings: (payload: {
+    enabled?: boolean;
+    notifyOnIpChange?: boolean;
+  }) =>
+    request<TelegramBootStatusResponse>('/api/panel/telegram-notify', {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    }),
+  startTelegramBootLogin: (botToken: string) =>
+    request<TelegramBootPendingLogin>('/api/panel/telegram-notify/login/start', {
+      method: 'POST',
+      body: JSON.stringify({ botToken }),
+    }),
+  pollTelegramBootLogin: (sessionId: string) =>
+    request<
+      | { status: 'expired' }
+      | { status: 'pending'; expiresAt: string }
+      | { status: 'connected'; data: TelegramBootStatusResponse }
+    >('/api/panel/telegram-notify/login/poll', {
+      method: 'POST',
+      body: JSON.stringify({ sessionId }),
+    }),
+  cancelTelegramBootLogin: () =>
+    request<{ ok: true }>('/api/panel/telegram-notify/login/cancel', {
+      method: 'POST',
+    }),
+  connectTelegramBootManual: (payload: { botToken?: string; chatId: string }) =>
+    request<TelegramBootStatusResponse>('/api/panel/telegram-notify/connect-manual', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  sendTelegramBootNow: () =>
+    request<TelegramBootStatusResponse>('/api/panel/telegram-notify/send-now', {
+      method: 'POST',
+    }),
+  logoutTelegramBoot: () =>
+    request<TelegramBootStatusResponse>('/api/panel/telegram-notify/logout', {
+      method: 'POST',
+    }),
 };
 
 export function buildWsUrl(params: Record<string, string | number>): string {

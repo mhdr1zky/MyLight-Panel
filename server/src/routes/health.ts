@@ -1,4 +1,10 @@
 import { Router } from 'express';
+import {
+  getAntiCrashStatus,
+  installAntiCrashShield,
+  resetAntiCrashSafeMode,
+  uninstallAntiCrashShield,
+} from '../health/antiCrashShield';
 import { sshPool } from '../ssh/sshPool';
 import { shellQuote } from '../utils/sanitize';
 
@@ -189,6 +195,52 @@ router.get('/:id/health/tunnels', async (req, res) => {
     });
   } catch (err) {
     res.status(502).json({ error: err instanceof Error ? err.message : 'Gagal memeriksa status HTTPS/tunnel' });
+  }
+});
+
+// 4) Anti-Crash Shield (Boot Guard + Staggered Boot + Cgroup Throttle + Live Circuit Breaker)
+router.get('/:id/health/anticrash', async (req, res) => {
+  try {
+    const status = await getAntiCrashStatus(req.params.id);
+    res.json(status);
+  } catch (err) {
+    res
+      .status(502)
+      .json({ error: err instanceof Error ? err.message : 'Gagal memeriksa status Anti-Crash Shield' });
+  }
+});
+
+router.post('/:id/health/anticrash/install', async (req, res) => {
+  try {
+    const result = await installAntiCrashShield(req.params.id, req.body || {});
+    res.json(result);
+  } catch (err) {
+    res
+      .status(400)
+      .json({ error: err instanceof Error ? err.message : 'Gagal memasang Anti-Crash Shield' });
+  }
+});
+
+router.post('/:id/health/anticrash/reset-safe-mode', async (req, res) => {
+  try {
+    const result = await resetAntiCrashSafeMode(req.params.id);
+    res.json(result);
+  } catch (err) {
+    res
+      .status(400)
+      .json({ error: err instanceof Error ? err.message : 'Gagal mereset Auto Safe Mode' });
+  }
+});
+
+router.post('/:id/health/anticrash/uninstall', async (req, res) => {
+  try {
+    const restore = req.body?.restoreServices !== false;
+    const result = await uninstallAntiCrashShield(req.params.id, restore);
+    res.json(result);
+  } catch (err) {
+    res
+      .status(400)
+      .json({ error: err instanceof Error ? err.message : 'Gagal mencopot Anti-Crash Shield' });
   }
 });
 

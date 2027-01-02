@@ -16,15 +16,19 @@ import {
   PowerOff,
   Puzzle,
   RotateCw,
+  ShieldAlert,
+  ShieldCheck,
   Square,
   Thermometer,
   Wifi,
 } from 'lucide-react';
 import { api, formatBytes } from '../api';
 import { RingGauge } from '../components/RingGauge';
+import { TelegramBootCard } from '../components/TelegramBootCard';
 
 const HomeCharts = lazy(() => import('../components/HomeCharts'));
 import type {
+  AntiCrashShieldStatus,
   MetricHistoryPoint,
   NavTab,
   PluginItem,
@@ -67,6 +71,53 @@ export function HomePage({
   const [plugins, setPlugins] = useState<PluginItem[]>([]);
   const [pluginsLoading, setPluginsLoading] = useState(false);
   const [pluginBusyId, setPluginBusyId] = useState<string | null>(null);
+  const [shield, setShield] = useState<AntiCrashShieldStatus | null>(null);
+  const [shieldBusy, setShieldBusy] = useState(false);
+
+  const loadShield = useCallback(async () => {
+    if (!deviceId) {
+      setShield(null);
+      return;
+    }
+    try {
+      const res = await api.getAntiCrashStatus(deviceId);
+      setShield(res);
+    } catch {
+      // silent fallback on home overview
+    }
+  }, [deviceId]);
+
+  useEffect(() => {
+    void loadShield();
+  }, [loadShield]);
+
+  const handleInstallShieldQuick = async () => {
+    if (!deviceId) return;
+    setShieldBusy(true);
+    try {
+      const res = await api.installAntiCrashShield(deviceId, {});
+      setShield(res.status);
+      onNotify('success', res.message || 'Anti-Crash Shield berhasil dipasang');
+    } catch (err) {
+      onNotify('error', err instanceof Error ? err.message : 'Gagal memasang Anti-Crash Shield');
+    } finally {
+      setShieldBusy(false);
+    }
+  };
+
+  const handleResetShieldSafeMode = async () => {
+    if (!deviceId) return;
+    setShieldBusy(true);
+    try {
+      const res = await api.resetAntiCrashSafeMode(deviceId);
+      setShield(res.status);
+      onNotify('success', res.message || 'Auto Safe Mode direset');
+    } catch (err) {
+      onNotify('error', err instanceof Error ? err.message : 'Gagal mereset Safe Mode');
+    } finally {
+      setShieldBusy(false);
+    }
+  };
 
   const loadPlugins = useCallback(async () => {
     if (!deviceId) {
@@ -130,19 +181,22 @@ export function HomePage({
 
   if (error && !metrics) {
     return (
-      <div className="rounded-2xl border border-rose-500/30 bg-rose-500/10 p-6 text-rose-200">
-        <h2 className="text-base font-semibold">Gagal Terhubung ke STB</h2>
-        <p className="mt-1 text-sm text-rose-300/90">{error}</p>
-        <p className="mt-3 text-xs text-slate-300">
-          Pastikan perangkat online (Tailscale/LAN aktif) dan kredensial SSH di menu{' '}
-          <button
-            onClick={() => onNavigate('settings')}
-            className="font-semibold text-cyan-300 underline"
-          >
-            Servers &amp; Settings
-          </button>{' '}
-          sudah benar.
-        </p>
+      <div className="space-y-5">
+        <div className="rounded-2xl border border-rose-500/30 bg-rose-500/10 p-6 text-rose-200">
+          <h2 className="text-base font-semibold">Gagal Terhubung ke STB</h2>
+          <p className="mt-1 text-sm text-rose-300/90">{error}</p>
+          <p className="mt-3 text-xs text-slate-300">
+            Pastikan perangkat online (Tailscale/LAN aktif) dan kredensial SSH di menu{' '}
+            <button
+              onClick={() => onNavigate('settings')}
+              className="font-semibold text-cyan-300 underline"
+            >
+              Servers &amp; Settings
+            </button>{' '}
+            sudah benar.
+          </p>
+        </div>
+        <TelegramBootCard onNotify={onNotify} />
       </div>
     );
   }
@@ -222,6 +276,88 @@ export function HomePage({
           critAt={85}
         />
       </div>
+
+      {/* Anti-Crash Shield Detection & 1-Click Recommendation Banner */}
+      {shield?.supported && (shield.safeModeActive || !shield.installed || shield.needsUpgrade) && (
+        <div
+          className={`flex flex-wrap items-center justify-between gap-3 rounded-2xl border px-4 py-3 ${
+            shield.safeModeActive
+              ? 'border-rose-500/40 bg-rose-500/10 text-rose-100'
+              : 'border-amber-500/35 bg-amber-500/10 text-amber-100'
+          }`}
+        >
+          <div className="flex min-w-0 items-start gap-3">
+            <ShieldAlert
+              className={`mt-0.5 h-5 w-5 shrink-0 ${
+                shield.safeModeActive ? 'text-rose-400' : 'text-amber-400'
+              }`}
+            />
+            <div className="min-w-0">
+              <div className="text-sm font-bold">{shield.recommendation.title}</div>
+              <p className="mt-0.5 text-xs opacity-90">{shield.recommendation.message}</p>
+            </div>
+          </div>
+          <div className="flex shrink-0 flex-wrap items-center gap-2">
+            {shield.safeModeActive ? (
+              <button
+                type="button"
+                disabled={shieldBusy}
+                onClick={() => void handleResetShieldSafeMode()}
+                className="inline-flex items-center gap-1.5 rounded-xl bg-rose-600 px-3.5 py-2 text-xs font-semibold text-white transition hover:bg-rose-500 disabled:opacity-50"
+              >
+                <ShieldCheck className="h-3.5 w-3.5" />
+                {shieldBusy ? 'Mereset...' : 'Reset Safe Mode'}
+              </button>
+            ) : (
+              <button
+                type="button"
+                disabled={shieldBusy}
+                onClick={() => void handleInstallShieldQuick()}
+                className="inline-flex items-center gap-1.5 rounded-xl bg-cyan-600 px-3.5 py-2 text-xs font-semibold text-white transition hover:bg-cyan-500 disabled:opacity-50"
+              >
+                <ShieldCheck className="h-3.5 w-3.5" />
+                {shieldBusy
+                  ? 'Memasang...'
+                  : shield.needsUpgrade
+                    ? '1-Klik Upgrade Shield'
+                    : '1-Klik Pasang Shield'}
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => onNavigate('health')}
+              className="rounded-xl border border-slate-700 bg-slate-900/80 px-3 py-2 text-xs font-semibold text-slate-200 hover:bg-slate-800"
+            >
+              Kelola
+            </button>
+          </div>
+        </div>
+      )}
+
+      {shield?.supported && shield.installed && !shield.needsUpgrade && !shield.safeModeActive && (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-emerald-500/25 bg-emerald-500/5 px-4 py-2 text-xs text-emerald-200">
+          <div className="flex items-center gap-2">
+            <ShieldCheck className="h-4 w-4 text-emerald-400" />
+            <span className="font-semibold">Anti-Crash Shield Aktif</span>
+            <span className="text-emerald-300/80">
+              · Guard: {shield.healthGuardActive}
+              {shield.healthGuardMemKb !== null ? ` (${shield.healthGuardMemKb} KB)` : ''}
+              {' · '}Auto-cut: {shield.cutCount}
+              {' · '}Gagal boot: {shield.uncleanBoots}
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={() => onNavigate('health')}
+            className="font-semibold text-cyan-300 hover:underline"
+          >
+            Detail &amp; Pengaturan
+          </button>
+        </div>
+      )}
+
+      {/* Notifikasi IP Server ke Telegram (Boot & Internet Monitor) */}
+      <TelegramBootCard onNotify={onNotify} />
 
       {/* Row 2: aaPanel Counters + Thermal & Quick Controls */}
       <div className="grid grid-cols-1 gap-4 xl:grid-cols-12">

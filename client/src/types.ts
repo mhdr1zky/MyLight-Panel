@@ -1171,3 +1171,100 @@ export interface PanelSettingsResponse {
   suggestedUrls: string[];
   ufw: UfwStatusResponse;
 }
+
+export interface AntiCrashServiceCandidate {
+  unit: string;
+  enabled: boolean;
+  active: boolean;
+}
+
+export interface AntiCrashThresholds {
+  bootDelaySec: number;
+  stepDelaySec: number;
+  minFreeMb: number;
+  maxTempC: number;
+  maxLoadInt: number;
+  maxDiskPct: number;
+  maxUncleanBoots: number;
+}
+
+export interface AntiCrashRecommendation {
+  level: 'none' | 'recommended' | 'upgrade' | 'safe_mode';
+  title: string;
+  message: string;
+}
+
+export interface AntiCrashShieldStatus {
+  supported: boolean;
+  installed: boolean;
+  needsUpgrade: boolean;
+  safeModeActive: boolean;
+  uncleanBoots: number;
+  cutCount: number;
+  healthGuardActive: string;
+  healthGuardMemKb: number | null;
+  staggerTimerEnabled: string;
+  healthyTimerEnabled: string;
+  bootGuardEnabled: string;
+  sshOomProtected: boolean;
+  kernelPanic: string;
+  staggerServices: string[];
+  detectedHeavyServices: AntiCrashServiceCandidate[];
+  thresholds: AntiCrashThresholds;
+  memTotalMb: number | null;
+  memAvailMb: number | null;
+  tempC: number | null;
+  diskUsedPct: number | null;
+  recommendation: AntiCrashRecommendation;
+  logTail: string;
+}
+
+export interface AntiCrashInstallPayload {
+  staggeredServices?: string[];
+  bootDelaySec?: number;
+  stepDelaySec?: number;
+  minFreeMb?: number;
+  maxTempC?: number;
+  maxLoadInt?: number;
+  maxDiskPct?: number;
+  maxUncleanBoots?: number;
+}
+
+export interface TelegramBootIps {
+  local: string[];
+  tailscale: string[];
+  publicIp: string | null;
+}
+
+export interface TelegramBootPendingLogin {
+  sessionId: string;
+  botUsername: string;
+  botFirstName: string;
+  pairCode: string;
+  deepLink: string;
+  expiresAt: string;
+}
+
+export interface TelegramBootStatusResponse {
+  enabled: boolean;
+  notifyOnIpChange: boolean;
+  connected: boolean;
+  hasBotToken: boolean;
+  botUsername: string;
+  botFirstName: string;
+  chatId: string;
+  accountName: string;
+  accountUsername: string;
+  connectedAt: string | null;
+  lastSentAt: string | null;
+  lastSentReason: 'boot' | 'reconnect' | 'ip_change' | 'manual' | null;
+  lastSentIps: TelegramBootIps | null;
+  lastError: string | null;
+  hostname: string;
+  internetOnline: boolean;
+  currentIps: TelegramBootIps;
+  panelUrls: string[];
+  bootNotifiedThisRun: boolean;
+  pendingLogin: TelegramBootPendingLogin | null;
+  updatedAt: string;
+}

@@ -35,10 +35,12 @@ import pluginsRouter from './routes/plugins';
 import securityRouter from './routes/security';
 import storageRouter from './routes/storage';
 import systemRouter from './routes/system';
+import telegramBootRouter from './routes/telegramBoot';
 import updatesRouter from './routes/updates';
 import { startWatchdog } from './alerts/watchdog';
 import { startBackupScheduler } from './backups/runner';
 import { startDeployPoller } from './deploy/poller';
+import { startTelegramBootNotifier } from './notifications/telegramBootNotifier';
 import { sshPool } from './ssh/sshPool';
 import { deviceStore } from './store/deviceStore';
 import { startUpdateChecker } from './updater';
@@ -154,6 +156,7 @@ app.use('/api/fleet', requireAuth, fleetRouter);
 app.use('/api/config', requireAuth, exportImportRouter);
 app.use('/api/updates', requireAuth, updatesRouter);
 app.use('/api/panel', requireAuth, panelSettingsRouter);
+app.use('/api/panel/telegram-notify', requireAuth, telegramBootRouter);
 
 const clientDistPath = path.resolve(__dirname, '..', '..', 'client', 'dist');
 if (fs.existsSync(clientDistPath)) {
@@ -342,6 +345,11 @@ server.listen(PORT, HOST, () => {
   }
   if (process.env.DISABLE_UPDATE_CHECK !== '1') {
     startUpdateChecker();
+  }
+  if (process.env.DISABLE_TELEGRAM_BOOT_NOTIFY !== '1') {
+    startTelegramBootNotifier();
+  } else {
+    console.log('[MyLight Panel] Telegram boot notifier disabled via env.');
   }
   if (process.env.DISABLE_AUTO_LOCAL_DEVICE !== '1') {
     const statusFn = (id: string) => sshPool.getStatus(id);
