@@ -492,8 +492,10 @@ export const api = {
       { method: 'POST', body: JSON.stringify({ action }) }
     ),
   // External Storage / Disk Manager & Web Migration
-  listStorageDisks: (id: string) =>
-    request<StorageDisksResponse>(`/api/devices/${encodeURIComponent(id)}/storage/disks`),
+  listStorageDisks: (id: string, refresh = false) =>
+    request<StorageDisksResponse>(
+      `/api/devices/${encodeURIComponent(id)}/storage/disks${refresh ? '?refresh=1' : ''}`
+    ),
   formatStorageDevice: (
     id: string,
     payload: { targetPath: string; scope: 'partition' | 'disk'; label?: string; confirmPath: string }

@@ -89,11 +89,11 @@ export function StoragePage({ deviceId, onNotify, onOpenFilesPath }: StoragePage
   } | null>(null);
   const [deleteBackupConfirm, setDeleteBackupConfirm] = useState('');
 
-  const loadAll = useCallback(async () => {
+  const loadAll = useCallback(async (forceRefresh = false) => {
     setLoading(true);
     try {
       const [disksRes, candRes] = await Promise.all([
-        api.listStorageDisks(deviceId),
+        api.listStorageDisks(deviceId, forceRefresh),
         api.listWebRootCandidates(deviceId),
       ]);
       setDiskData(disksRes);
@@ -343,8 +343,23 @@ export function StoragePage({ deviceId, onNotify, onOpenFilesPath }: StoragePage
     setFormatConfirm('');
   };
 
+  const openMountDisk = (disk: BlockDevice) => {
+    const slug = (disk.label || (disk.name.startsWith('mmcblk') ? 'sdcard' : 'usb-web'))
+      .toLowerCase()
+      .replace(/[^a-z0-9_-]/g, '-')
+      .slice(0, 24) || 'sdcard';
+    setMountTarget({
+      path: disk.path,
+      uuid: disk.uuid,
+      fstype: disk.fstype,
+      suggestedSlug: slug,
+    });
+    setMountSlug(slug);
+    setMountAutoFstab(true);
+  };
+
   const openMountPart = (part: BlockPartition) => {
-    const slug = (part.label || 'usb-web')
+    const slug = (part.label || (part.name.startsWith('mmcblk') ? 'sdcard' : 'usb-web'))
       .toLowerCase()
       .replace(/[^a-z0-9_-]/g, '-')
       .slice(0, 24) || 'usb-web';
@@ -365,15 +380,15 @@ export function StoragePage({ deviceId, onNotify, onOpenFilesPath }: StoragePage
         <div>
           <h1 className="flex items-center gap-2.5 text-xl font-bold text-slate-100">
             <HardDrive className="h-5 w-5 text-cyan-400" />
-            Storage &amp; Disks (USB / Eksternal)
+            Storage &amp; Disks (SD Card / USB / Eksternal)
           </h1>
           <p className="mt-1 text-xs text-slate-400">
-            Kelola flashdisk/HDD USB dengan proteksi penuh eMMC sistem, auto-mount UUID{' '}
+            Kelola SD card &amp; flashdisk/HDD USB dengan proteksi penuh eMMC sistem, auto-mount UUID{' '}
             <code className="text-cyan-300">nofail</code>, dan migrasi web root Nginx.
           </p>
         </div>
         <button
-          onClick={() => void loadAll()}
+          onClick={() => void loadAll(true)}
           disabled={loading || busy}
           className="inline-flex items-center gap-2 rounded-xl border border-slate-700/80 bg-slate-900 px-3.5 py-2 text-xs font-semibold text-slate-200 transition hover:bg-slate-800 disabled:opacity-50"
         >
@@ -415,7 +430,7 @@ export function StoragePage({ deviceId, onNotify, onOpenFilesPath }: StoragePage
 
         <div className="rounded-2xl border border-slate-800/90 bg-[#0f172a] p-4">
           <div className="flex items-center justify-between text-xs text-slate-400">
-            <span>Disk USB / Eksternal</span>
+            <span>SD Card / USB Eksternal</span>
             <Usb className="h-4 w-4 text-cyan-400" />
           </div>
           <div className="mt-2 flex items-baseline gap-2">
@@ -436,7 +451,7 @@ export function StoragePage({ deviceId, onNotify, onOpenFilesPath }: StoragePage
             {diskData?.protectedPaths.length || 0} path sistem terkunci
           </div>
           <p className="mt-1.5 text-[11px] text-slate-500">
-            <code>mmcblk*</code>, <code>/</code>, <code>/boot</code>, dan ZRAM tidak dapat diformat.
+            <code>eMMC (MMC)</code>, <code>/</code>, <code>/boot</code>, dan ZRAM tetap terkunci.
           </p>
         </div>
       </div>
@@ -525,7 +540,7 @@ export function StoragePage({ deviceId, onNotify, onOpenFilesPath }: StoragePage
                         </span>
                       ) : (
                         <span className="rounded-full bg-cyan-500/15 px-2 py-0.5 text-[10px] font-semibold text-cyan-300">
-                          USB / External
+                          {disk.name.startsWith('mmcblk') ? 'SD Card / External' : 'USB / External'}
                         </span>
                       )}
                       {disk.tran && (
@@ -553,10 +568,52 @@ export function StoragePage({ deviceId, onNotify, onOpenFilesPath }: StoragePage
               </div>
 
               {disk.partitions.length === 0 ? (
-                <div className="px-4 py-3 text-xs text-slate-400">
-                  {disk.protected
-                    ? 'Tidak ada partisi turunan yang ditampilkan.'
-                    : 'Disk belum memiliki tabel partisi. Klik "Inisialisasi Disk (GPT + ext4)" untuk menyiapkan 1 partisi penuh.'}
+                <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-3 text-xs text-slate-400">
+                  <span>
+                    {disk.protected
+                      ? 'Tidak ada partisi turunan yang ditampilkan.'
+                      : disk.fstype
+                        ? disk.mountpoints[0]
+                          ? `Filesystem ${disk.fstype} (tanpa tabel partisi) ter-mount di ${disk.mountpoints[0]}.`
+                          : `Filesystem ${disk.fstype} terdeteksi langsung di ${disk.path} (tanpa tabel partisi).`
+                        : 'Disk belum memiliki tabel partisi. Klik "Inisialisasi Disk (GPT + ext4)" untuk menyiapkan 1 partisi penuh.'}
+                  </span>
+                  {!disk.protected && disk.isExternal && disk.fstype && (
+                    <div className="flex items-center gap-1.5">
+                      {!disk.mountpoints[0] && (
+                        <button
+                          onClick={() => openMountDisk(disk)}
+                          disabled={busy}
+                          className="rounded-lg bg-cyan-600/20 px-2.5 py-1 text-[11px] font-semibold text-cyan-300 ring-1 ring-inset ring-cyan-500/30 hover:bg-cyan-600/30"
+                        >
+                          Mount
+                        </button>
+                      )}
+                      {disk.mountpoints[0]?.startsWith('/mnt/') && (
+                        <>
+                          {onOpenFilesPath && (
+                            <button
+                              onClick={() => onOpenFilesPath(disk.mountpoints[0])}
+                              className="rounded-lg border border-slate-700 bg-slate-800/80 px-2 py-1 text-[11px] text-slate-200 hover:bg-slate-700"
+                              title="Buka di Files (SFTP)"
+                            >
+                              <FolderOpen className="h-3.5 w-3.5" />
+                            </button>
+                          )}
+                          <button
+                            onClick={() => {
+                              setUnmountTarget({ mountPoint: disk.mountpoints[0], inFstab: false });
+                              setRemoveFstabOnUnmount(false);
+                            }}
+                            disabled={busy}
+                            className="rounded-lg border border-amber-500/30 bg-amber-500/10 px-2.5 py-1 text-[11px] font-semibold text-amber-300 hover:bg-amber-500/20"
+                          >
+                            Unmount
+                          </button>
+                        </>
+                      )}
+                    </div>
+                  )}
                 </div>
               ) : (
                 <div className="overflow-x-auto">

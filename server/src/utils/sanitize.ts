@@ -153,8 +153,8 @@ export function assertValidChmodMode(mode: string): string {
   return trimmed;
 }
 
-const BLOCK_DEV_RE = /^\/dev\/(sd[a-z][0-9]*|nvme[0-9]+n[0-9]+(p[0-9]+)?)$/;
-const FORBIDDEN_DEV_RE = /\/dev\/(mmcblk|zram|loop|mtdblock|ram|nbd)/;
+const BLOCK_DEV_RE = /^\/dev\/(sd[a-z][0-9]*|nvme[0-9]+n[0-9]+(p[0-9]+)?|mmcblk[0-9]+(p[0-9]+)?)$/;
+const FORBIDDEN_DEV_RE = /\/dev\/(zram|loop|mtdblock|ram|nbd|mmcblk[0-9]+(boot|rpmb))/;
 const MOUNT_POINT_RE = /^\/mnt\/([a-zA-Z0-9][a-zA-Z0-9_-]{0,47})$/;
 const FS_LABEL_RE = /^[a-zA-Z0-9_-]{1,16}$/;
 const SUBDIR_RE = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/;

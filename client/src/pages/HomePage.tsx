@@ -21,7 +21,9 @@ import {
   ShieldCheck,
   Square,
   Thermometer,
+  Usb,
   Wifi,
+  X,
 } from 'lucide-react';
 import { api, formatBytes } from '../api';
 import { RingGauge } from '../components/RingGauge';
@@ -35,6 +37,7 @@ import type {
   PluginItem,
   PowerAction,
   ServiceAction,
+  StorageDisksResponse,
   SystemMetrics,
 } from '../types';
 
@@ -75,6 +78,72 @@ export function HomePage({
   const [telegramRefreshKey, setTelegramRefreshKey] = useState(0);
   const [shield, setShield] = useState<AntiCrashShieldStatus | null>(null);
   const [shieldBusy, setShieldBusy] = useState(false);
+  const [storageInfo, setStorageInfo] = useState<StorageDisksResponse | null>(null);
+  const [dismissedStorageSig, setDismissedStorageSig] = useState<string>('');
+
+  const loadStorageInfo = useCallback(async () => {
+    if (!deviceId) {
+      setStorageInfo(null);
+      return;
+    }
+    try {
+      const res = await api.listStorageDisks(deviceId);
+      setStorageInfo(res);
+    } catch {
+      // silent fallback on home overview
+    }
+  }, [deviceId]);
+
+  useEffect(() => {
+    void loadStorageInfo();
+  }, [loadStorageInfo]);
+
+  const externalStorageNotice = useMemo(() => {
+    if (!storageInfo || !deviceId) return null;
+    const extDisks = storageInfo.devices.filter((d) => !d.protected && d.isExternal);
+    if (extDisks.length === 0) return null;
+
+    const unmounted: Array<{ path: string; fstype: string; sizeBytes: number; isSd: boolean }> = [];
+    for (const d of extDisks) {
+      const isSd = d.name.startsWith('mmcblk');
+      if (d.partitions.length === 0) {
+        if (!d.mountpoints[0]) {
+          unmounted.push({ path: d.path, fstype: d.fstype || 'raw', sizeBytes: d.sizeBytes, isSd });
+        }
+      } else {
+        for (const p of d.partitions) {
+          if (!p.protected && !p.mountpoints[0]) {
+            unmounted.push({ path: p.path, fstype: p.fstype || 'raw', sizeBytes: p.sizeBytes, isSd });
+          }
+        }
+      }
+    }
+
+    const mounted = storageInfo.mountedExternal;
+    const sig = [
+      deviceId,
+      ...unmounted.map((u) => `U:${u.path}:${u.fstype}`),
+      ...mounted.map((m) => `M:${m.path}:${m.mountPoint}`),
+    ].join('|');
+
+    if (dismissedStorageSig === sig) return null;
+    try {
+      if (sessionStorage.getItem('mylight_dismissed_storage_sig') === sig) return null;
+    } catch {
+      // ignore storage errors
+    }
+
+    return { sig, unmounted, mounted };
+  }, [storageInfo, deviceId, dismissedStorageSig]);
+
+  const dismissStorageNotice = (sig: string) => {
+    setDismissedStorageSig(sig);
+    try {
+      sessionStorage.setItem('mylight_dismissed_storage_sig', sig);
+    } catch {
+      // ignore storage errors
+    }
+  };
 
   const loadShield = useCallback(async () => {
     if (!deviceId) {
@@ -371,6 +440,83 @@ export function HomePage({
           </button>
         </div>
       )}
+
+      {/* Notifikasi Deteksi SD Card / Flashdisk Eksternal */}
+      {externalStorageNotice && externalStorageNotice.unmounted.length > 0 && (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-cyan-500/35 bg-cyan-500/10 px-4 py-3 text-cyan-100">
+          <div className="flex min-w-0 items-start gap-3">
+            <Usb className="mt-0.5 h-5 w-5 shrink-0 text-cyan-400" />
+            <div className="min-w-0">
+              <div className="text-sm font-bold">
+                {externalStorageNotice.unmounted.some((u) => u.isSd)
+                  ? 'SD Card / Penyimpanan Eksternal Terdeteksi'
+                  : 'Flashdisk / Disk USB Terdeteksi'}
+              </div>
+              <p className="mt-0.5 text-xs text-cyan-100/85">
+                {externalStorageNotice.unmounted
+                  .slice(0, 2)
+                  .map((u) => `${u.path} (${u.fstype}, ${formatBytes(u.sizeBytes)})`)
+                  .join(' · ')}
+                {' — belum di-mount. Mount ke '}
+                <code className="rounded bg-cyan-950/60 px-1 py-0.5">/mnt/*</code>
+                {' untuk menyimpan/memindah web root atau backup.'}
+              </p>
+            </div>
+          </div>
+          <div className="flex shrink-0 items-center gap-2">
+            <button
+              type="button"
+              onClick={() => onNavigate('storage')}
+              className="inline-flex items-center gap-1.5 rounded-xl bg-cyan-600 px-3.5 py-2 text-xs font-semibold text-white transition hover:bg-cyan-500"
+            >
+              <HardDrive className="h-3.5 w-3.5" />
+              Mount &amp; Kelola
+            </button>
+            <button
+              type="button"
+              onClick={() => dismissStorageNotice(externalStorageNotice.sig)}
+              title="Tutup notifikasi"
+              className="rounded-lg p-1.5 text-cyan-200/70 transition hover:bg-cyan-500/20 hover:text-cyan-100"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          </div>
+        </div>
+      )}
+
+      {externalStorageNotice &&
+        externalStorageNotice.unmounted.length === 0 &&
+        externalStorageNotice.mounted.length > 0 && (
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-cyan-500/25 bg-cyan-500/5 px-4 py-2 text-xs text-cyan-200">
+            <div className="flex min-w-0 items-center gap-2">
+              <HardDrive className="h-4 w-4 shrink-0 text-cyan-400" />
+              <span className="font-semibold">Penyimpanan Eksternal Aktif:</span>
+              <span className="truncate text-cyan-100/85">
+                {externalStorageNotice.mounted
+                  .slice(0, 2)
+                  .map((m) => `${m.mountPoint} (${m.fstype || 'disk'}, sisa ${formatBytes(m.availBytes)})`)
+                  .join(' · ')}
+              </span>
+            </div>
+            <div className="flex shrink-0 items-center gap-2">
+              <button
+                type="button"
+                onClick={() => onNavigate('storage')}
+                className="font-semibold text-cyan-300 hover:underline"
+              >
+                Pindah Web Root / Kelola
+              </button>
+              <button
+                type="button"
+                onClick={() => dismissStorageNotice(externalStorageNotice.sig)}
+                title="Tutup notifikasi"
+                className="rounded p-0.5 text-cyan-300/70 hover:bg-cyan-500/20 hover:text-cyan-100"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            </div>
+          </div>
+        )}
 
       {/* Notifikasi IP Server ke Telegram — hanya tampil di Home jika plugin terpasang */}
       {telegramPlugin?.installed && (

@@ -24,8 +24,17 @@ import {
 
 const router = Router();
 
-const INTERNAL_NAME_RE = /^(mmcblk|zram|loop|mtdblock|ram|nbd)/;
+const INTERNAL_NAME_RE = /^(zram|loop|mtdblock|ram|nbd)/;
+const MMC_NAME_RE = /^mmcblk\d+$/;
+const MMC_HW_SUBDEV_RE = /^mmcblk\d+(boot\d+|rpmb)$/;
 const SYSTEM_MOUNT_PREFIXES = ['/boot', '/var', '/usr', '/etc', '/home', '/root'];
+const STORAGE_CACHE_TTL_MS = 30_000;
+const storageCache = new Map<string, { expiresAt: number; data: StorageDisksResponse }>();
+const storageInFlight = new Map<string, Promise<StorageDisksResponse>>();
+
+export function invalidateStorageCache(deviceId: string): void {
+  storageCache.delete(deviceId);
+}
 
 const STORAGE_TOOLS: Array<{ name: string; pkg: string; required: boolean }> = [
   { name: 'lsblk', pkg: 'util-linux', required: true },
@@ -87,7 +96,39 @@ function normalizeSourceName(source: string): string {
   return source.trim().replace(/\[.*\]$/, '');
 }
 
-async function inspectStorage(deviceId: string): Promise<StorageDisksResponse> {
+function parentDiskPath(devPath: string): string {
+  if (/^\/dev\/(mmcblk|nvme)/.test(devPath)) {
+    return devPath.replace(/p\d+$/, '');
+  }
+  return devPath.replace(/\d+$/, '');
+}
+
+async function inspectStorage(deviceId: string, force = false): Promise<StorageDisksResponse> {
+  const now = Date.now();
+  if (!force) {
+    const cached = storageCache.get(deviceId);
+    if (cached && cached.expiresAt > now) {
+      return cached.data;
+    }
+    const existing = storageInFlight.get(deviceId);
+    if (existing) return existing;
+  }
+
+  const p = inspectStorageUncached(deviceId)
+    .then((data) => {
+      storageCache.set(deviceId, { expiresAt: Date.now() + STORAGE_CACHE_TTL_MS, data });
+      return data;
+    })
+    .finally(() => {
+      storageInFlight.delete(deviceId);
+    });
+  if (!force) {
+    storageInFlight.set(deviceId, p);
+  }
+  return p;
+}
+
+async function inspectStorageUncached(deviceId: string): Promise<StorageDisksResponse> {
   const toolChecks = STORAGE_TOOLS.map(
     (t) => `command -v ${t.name} >/dev/null 2>&1 && echo "${t.name}|1" || echo "${t.name}|0"`
   ).join('\n');
@@ -97,9 +138,10 @@ async function inspectStorage(deviceId: string): Promise<StorageDisksResponse> {
     'lsblk -J -b -o NAME,KNAME,PATH,TYPE,SIZE,FSTYPE,LABEL,UUID,MOUNTPOINT,MOUNTPOINTS,TRAN,RM,HOTPLUG,MODEL,VENDOR,RO,PKNAME 2>/dev/null || lsblk -J -b -o NAME,KNAME,PATH,TYPE,SIZE,FSTYPE,LABEL,UUID,MOUNTPOINT,TRAN,RM,HOTPLUG,MODEL,VENDOR,RO,PKNAME 2>/dev/null || echo \'{"blockdevices":[]}\'',
     'echo ""',
     'echo "===FINDMNT_SYS==="',
-    'findmnt -n -o SOURCE / 2>/dev/null || true',
-    'findmnt -n -o SOURCE /boot 2>/dev/null || true',
-    'findmnt -n -o SOURCE /boot/efi 2>/dev/null || true',
+    'for m in / /boot /boot/efi /var /var/log /usr /etc /home /root; do findmnt -n -o SOURCE "$m" 2>/dev/null || true; done',
+    'awk \'NR>1 && $1 ~ /^\\/dev\\// {print $1}\' /proc/swaps 2>/dev/null || true',
+    'echo "===MMC_TYPES==="',
+    'for d in /sys/block/mmcblk*; do [ -e "$d" ] || continue; b="$(basename "$d")"; t="$(cat "$d/device/type" 2>/dev/null || true)"; echo "$b|$t"; done',
     'echo "===DF==="',
     'df -P -B1 2>/dev/null | tail -n +2 || true',
     'echo "===FSTAB==="',
@@ -111,17 +153,27 @@ async function inspectStorage(deviceId: string): Promise<StorageDisksResponse> {
   const result = await sshPool.exec(deviceId, cmd, 15000);
 
   const lsblkMatch = result.stdout.match(/===LSBLK===\n([\s\S]*?)===FINDMNT_SYS===/);
-  const sysMatch = result.stdout.match(/===FINDMNT_SYS===\n([\s\S]*?)===DF===/);
+  const sysMatch = result.stdout.match(/===FINDMNT_SYS===\n([\s\S]*?)===MMC_TYPES===/);
+  const mmcTypesMatch = result.stdout.match(/===MMC_TYPES===\n([\s\S]*?)===DF===/);
   const dfMatch = result.stdout.match(/===DF===\n([\s\S]*?)===FSTAB===/);
   const fstabMatch = result.stdout.match(/===FSTAB===\n([\s\S]*?)===TOOLS===/);
   const toolsMatch = result.stdout.match(/===TOOLS===\n([\s\S]*)$/);
 
-  const protectedSources = new Set<string>(
-    (sysMatch?.[1] || '')
-      .split(/\r?\n/)
-      .map(normalizeSourceName)
-      .filter(Boolean)
-  );
+  const mmcTypeByName = new Map<string, string>();
+  for (const line of (mmcTypesMatch?.[1] || '').split(/\r?\n/)) {
+    const [b, t] = line.trim().split('|');
+    if (b) mmcTypeByName.set(b, (t || '').trim().toUpperCase());
+  }
+
+  const protectedSources = new Set<string>();
+  for (const rawSrc of (sysMatch?.[1] || '').split(/\r?\n/)) {
+    const clean = normalizeSourceName(rawSrc);
+    if (!clean) continue;
+    protectedSources.add(clean);
+    if (clean.startsWith('/dev/')) {
+      protectedSources.add(parentDiskPath(clean));
+    }
+  }
 
   const dfByMount = new Map<
     string,
@@ -193,7 +245,9 @@ async function inspectStorage(deviceId: string): Promise<StorageDisksResponse> {
     const tran = String(d?.tran || '').toLowerCase();
     const rm = toBool(d?.rm);
     const hotplug = toBool(d?.hotplug);
-    const isInternalName = INTERNAL_NAME_RE.test(name);
+    const isInternalName = INTERNAL_NAME_RE.test(name) || MMC_HW_SUBDEV_RE.test(name);
+    const isMmcDisk = MMC_NAME_RE.test(name);
+    const mmcCardType = isMmcDisk ? mmcTypeByName.get(name) || '' : '';
     const diskMounts = extractMountpoints(d);
     const rawChildren: any[] = Array.isArray(d?.children) ? d.children : [];
 
@@ -201,6 +255,8 @@ async function inspectStorage(deviceId: string): Promise<StorageDisksResponse> {
     let sysReason = '';
     if (isInternalName) {
       sysReason = `Perangkat internal sistem (${name})`;
+    } else if (isMmcDisk && mmcCardType === 'MMC') {
+      sysReason = `eMMC internal sistem (${name})`;
     } else if (protectedSources.has(devPath)) {
       sysReason = 'Digunakan oleh partisi root/boot sistem';
     } else if (diskMounts.some(isSystemMount)) {
@@ -216,9 +272,10 @@ async function inspectStorage(deviceId: string): Promise<StorageDisksResponse> {
       sysReason = 'Berisi partisi sistem (/, /boot, atau swap)';
     }
 
-    const isExternal = !isInternalName && (tran === 'usb' || rm || hotplug);
+    const isSdCard = isMmcDisk && mmcCardType !== 'MMC' && !sysReason;
+    const isExternal = !isInternalName && (tran === 'usb' || rm || hotplug || isSdCard);
     if (!sysReason && !isExternal) {
-      sysReason = 'Bukan perangkat USB/removable';
+      sysReason = 'Bukan perangkat USB/SD Card removable';
     }
 
     const diskProtected = Boolean(sysReason);
@@ -440,7 +497,8 @@ async function updateFstabEntry(
 // 1) List disks, partitions, tools, and fstab
 router.get('/:id/storage/disks', async (req, res) => {
   try {
-    const data = await inspectStorage(req.params.id);
+    const force = req.query.refresh === '1' || req.query.refresh === 'true';
+    const data = await inspectStorage(req.params.id, force);
     res.json(data);
   } catch (err) {
     res.status(502).json({ error: err instanceof Error ? err.message : 'Gagal memuat daftar disk STB' });
@@ -506,7 +564,7 @@ router.post('/:id/storage/disks/format', async (req, res) => {
         ...found.disk.partitions.flatMap((p) => p.mountpoints),
       ].filter((mp) => mp && !isSystemMount(mp));
 
-      const partPath = targetPath.includes('nvme') ? `${targetPath}p1` : `${targetPath}1`;
+      const partPath = /(nvme|mmcblk)/.test(targetPath) ? `${targetPath}p1` : `${targetPath}1`;
       const partitionCmd = hasParted
         ? `parted -s ${shellQuote(targetPath)} mklabel gpt mkpart primary ext4 0% 100%`
         : `echo 'label: gpt\n, , L' | sfdisk ${shellQuote(targetPath)}`;
@@ -538,6 +596,7 @@ router.post('/:id/storage/disks/format', async (req, res) => {
       }
 
       const uuidMatch = result.stdout.match(/RESULT_UUID:([^\r\n]*)/);
+      invalidateStorageCache(req.params.id);
       res.json({
         ok: true,
         formattedPath: partPath,
@@ -573,6 +632,7 @@ router.post('/:id/storage/disks/format', async (req, res) => {
     }
 
     const uuidMatch = result.stdout.match(/RESULT_UUID:([^\r\n]*)/);
+    invalidateStorageCache(req.params.id);
     res.json({
       ok: true,
       formattedPath: targetPath,
@@ -646,6 +706,7 @@ router.post('/:id/storage/disks/mount', async (req, res) => {
       fstabUpdated = true;
     }
 
+    invalidateStorageCache(req.params.id);
     res.json({
       ok: true,
       devicePath,
@@ -689,6 +750,7 @@ router.post('/:id/storage/disks/unmount', async (req, res) => {
       await updateFstabEntry(req.params.id, { mountPoint });
     }
 
+    invalidateStorageCache(req.params.id);
     res.json({ ok: true, mountPoint, fstabRemoved: removeFstab });
   } catch (err) {
     res.status(400).json({ error: err instanceof Error ? err.message : 'Gagal unmount' });
@@ -704,6 +766,7 @@ router.post('/:id/storage/disks/fstab', async (req, res) => {
 
     if (!enabled) {
       await updateFstabEntry(req.params.id, { uuid, mountPoint });
+      invalidateStorageCache(req.params.id);
       res.json({ ok: true, uuid, mountPoint, enabled: false });
       return;
     }
@@ -720,6 +783,7 @@ router.post('/:id/storage/disks/fstab', async (req, res) => {
         : 'defaults,nofail,x-systemd.device-timeout=10';
     const line = `UUID=${uuid} ${mountPoint} ${fstype} ${opts} 0 2`;
     await updateFstabEntry(req.params.id, { uuid, mountPoint, lineToAdd: line });
+    invalidateStorageCache(req.params.id);
     res.json({ ok: true, uuid, mountPoint, enabled: true, entry: line });
   } catch (err) {
     res.status(400).json({ error: err instanceof Error ? err.message : 'Gagal mengubah /etc/fstab' });
