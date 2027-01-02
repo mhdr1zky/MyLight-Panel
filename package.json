@@ -1,7 +1,7 @@
 {
   "name": "mylight-panel",
   "private": true,
-  "version": "1.9.8",
+  "version": "1.9.9",
   "description": "MyLight Panel — Lightweight Multi-Server & STB Remote SSH/SFTP Control Dashboard",
   "scripts": {
     "dev": "concurrently -n SERVER,CLIENT -c cyan,green \"npm --prefix server run dev\" \"npm --prefix client run dev\"",
