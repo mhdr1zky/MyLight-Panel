@@ -1115,6 +1115,8 @@ export interface TelegramNotifyLiveProbe {
   accountUsername: string;
   hostname: string;
   monitorRunning: boolean;
+  controlEnabled?: boolean;
+  botControlRunning?: boolean;
   lastSentAt: string | null;
   lastError: string | null;
   warnings: string[];
@@ -1263,9 +1265,20 @@ export interface TelegramBootPendingLogin {
   expiresAt: string;
 }
 
+export type TelegramControlLevel = 'readonly' | 'standard' | 'admin';
+
 export interface TelegramBootStatusResponse {
   enabled: boolean;
   notifyOnIpChange: boolean;
+  controlEnabled?: boolean;
+  controlLevel?: TelegramControlLevel;
+  allowShellExec?: boolean;
+  defaultDeviceId?: string;
+  botControlRunning?: boolean;
+  lastCommandAt?: string | null;
+  botLastError?: string | null;
+  panelMode?: 'hybrid' | 'telegram';
+  webRunning?: boolean;
   connected: boolean;
   hasBotToken: boolean;
   botUsername: string;

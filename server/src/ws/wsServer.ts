@@ -128,10 +128,15 @@ function subscribeMetrics(ws: WebSocket, deviceId: string): void {
   });
 }
 
-export function attachWebSocketServer(server: HttpServer): void {
+export interface WebSocketServerHandle {
+  wss: WebSocketServer;
+  closeAll: () => void;
+}
+
+export function attachWebSocketServer(server: HttpServer): WebSocketServerHandle {
   const wss = new WebSocketServer({ noServer: true });
 
-  server.on('upgrade', (req, socket, head) => {
+  const handleUpgrade = (req: import('http').IncomingMessage, socket: import('stream').Duplex, head: Buffer) => {
     try {
       const reqUrl = new URL(req.url || '/', 'http://127.0.0.1');
       const basePath = getEffectiveBasePath(req);
@@ -147,7 +152,9 @@ export function attachWebSocketServer(server: HttpServer): void {
     } catch {
       socket.destroy();
     }
-  });
+  };
+
+  server.on('upgrade', handleUpgrade);
 
   wss.on('connection', async (ws, req) => {
     if (!isRequestAuthenticated(req)) {
@@ -236,4 +243,39 @@ export function attachWebSocketServer(server: HttpServer): void {
     safeSend(ws, { type: 'error', message: `Unknown WebSocket type: ${type}` });
     ws.close();
   });
+
+  const closeAll = () => {
+    server.removeListener('upgrade', handleUpgrade);
+    for (const room of metricsRooms.values()) {
+      if (room.timer) {
+        clearInterval(room.timer);
+        room.timer = null;
+      }
+      for (const client of room.subscribers) {
+        try {
+          client.terminate();
+        } catch {
+          // ignore
+        }
+      }
+      room.subscribers.clear();
+    }
+    metricsRooms.clear();
+
+    for (const client of wss.clients) {
+      try {
+        client.terminate();
+      } catch {
+        // ignore
+      }
+    }
+
+    try {
+      wss.close();
+    } catch {
+      // ignore
+    }
+  };
+
+  return { wss, closeAll };
 }

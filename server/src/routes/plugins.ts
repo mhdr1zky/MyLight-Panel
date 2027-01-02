@@ -6,6 +6,11 @@ import {
   startTelegramBootNotifier,
   stopTelegramBootNotifier,
 } from '../notifications/telegramBootNotifier';
+import {
+  getTelegramBotRuntimeStatus,
+  stopTelegramBotController,
+  syncTelegramBotController,
+} from '../telegram/botController';
 import { getPluginDefinition, PLUGIN_REGISTRY } from '../plugins/registry';
 import { sshPool } from '../ssh/sshPool';
 import { cloudflareStore } from '../store/cloudflareStore';
@@ -864,6 +869,8 @@ router.get('/:id/plugins', async (req, res) => {
           accountUsername: tgCfg.accountUsername || '',
           hostname: os.hostname() || 'localhost',
           monitorRunning,
+          controlEnabled: Boolean(tgCfg.controlEnabled),
+          botControlRunning: getTelegramBotRuntimeStatus().running,
           lastSentAt: tgCfg.lastSentAt || null,
           lastError: tgCfg.lastError || null,
           warnings: [],
@@ -2323,8 +2330,10 @@ router.post('/:id/plugins/:pluginId/install', async (req, res) => {
       telegramBootStore.updateSettings({ enabled: enableNow });
       if (enableNow) {
         startTelegramBootNotifier();
+        syncTelegramBotController();
       } else {
         stopTelegramBootNotifier();
+        void stopTelegramBotController();
       }
       const stored = pluginStore.upsert({
         deviceId,
@@ -2883,9 +2892,11 @@ router.post('/:id/plugins/:pluginId/enable', async (req, res) => {
       const connected = telegramBootStore.isConnected(tgCfg);
       if (connected) {
         startTelegramBootNotifier();
-        logs.push('Monitor Notifikasi IP Telegram diaktifkan.');
+        syncTelegramBotController();
+        logs.push('Monitor Notifikasi IP & Bot Telegram diaktifkan.');
       } else {
         stopTelegramBootNotifier();
+        void stopTelegramBotController();
         logs.push(
           'Plugin Telegram diaktifkan. Hubungkan Bot Token dari Home/Kelola Telegram agar monitor mulai berjalan.'
         );
@@ -3034,6 +3045,7 @@ router.post('/:id/plugins/:pluginId/disable', async (req, res) => {
     if (pluginId === 'telegram-notify') {
       telegramBootStore.updateSettings({ enabled: false });
       stopTelegramBootNotifier();
+      await stopTelegramBotController();
       pluginStore.setEnabledByPlugin('telegram-notify', false);
       const updated = pluginStore.upsert({
         ...saved,
@@ -3044,7 +3056,7 @@ router.post('/:id/plugins/:pluginId/disable', async (req, res) => {
         ok: true,
         plugin: updated,
         output:
-          'Notifikasi IP Telegram dinonaktifkan — monitor & timer dihentikan penuh (tidak memakan RAM).',
+          'Notifikasi IP & Bot Kontrol Telegram dinonaktifkan — monitor, bot poller & timer dihentikan penuh (tidak memakan RAM).',
       });
       return;
     }
@@ -3236,7 +3248,8 @@ router.delete('/:id/plugins/:pluginId', async (req, res) => {
         if (!anyOtherInstalled) {
           telegramBootStore.updateSettings({ enabled: false });
           stopTelegramBootNotifier();
-          logs.push('Monitor & timer Telegram dihentikan penuh (0 beban RAM).');
+          await stopTelegramBotController();
+          logs.push('Monitor, bot poller & timer Telegram dihentikan penuh (0 beban RAM).');
         }
         logs.push('Plugin Notifikasi IP Telegram disembunyikan dari Home.');
       }

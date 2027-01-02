@@ -1,3 +1,4 @@
+import crypto from 'crypto';
 import { execFileSync, spawnSync } from 'child_process';
 import readline from 'readline';
 import {
@@ -13,11 +14,21 @@ import {
   validateGateCode,
   validateUsername,
 } from './auth';
+import {
+  telegramBootStore,
+  type TelegramControlLevel,
+} from './store/telegramBootStore';
+import {
+  telegramApiRequest,
+  type TelegramMeResponse,
+  type TelegramUpdateItem,
+} from './telegram/api';
 import { getConfiguredBasePath } from './utils/basePath';
 import {
   ENV_FILE_PATH,
   getSuggestedPanelUrls,
   readEnvSummary,
+  updateEnvValues,
   validatePortNumber,
 } from './utils/panelSettings';
 
@@ -407,6 +418,236 @@ function cmdLogs(): void {
   spawnSync('journalctl', ['-u', SERVICE_NAME, '-n', '50', '--no-pager'], { stdio: 'inherit' });
 }
 
+function printTelegramStatus(): void {
+  const cfg = telegramBootStore.getRaw();
+  const connected = telegramBootStore.isConnected(cfg);
+  const env = readEnvSummary();
+  const mode = (env.values.MYLIGHT_MODE || process.env.MYLIGHT_MODE || 'hybrid').trim().toLowerCase();
+  const svcState = getSystemdState();
+
+  console.log('');
+  console.log('================================================================');
+  console.log('   MyLight Panel — Status Bot Telegram & Mode Hemat');
+  console.log('================================================================');
+  if (svcState) {
+    console.log(`  Status Service  : ${svcState}`);
+  }
+  console.log(`  Mode Panel      : ${mode === 'telegram' ? 'telegram (Telegram-Only / Hemat RAM)' : 'hybrid (Web + Telegram)'}`);
+  console.log(`  Koneksi Bot     : ${connected ? `Terhubung (@${cfg.botUsername || '-'})` : 'Belum terhubung'}`);
+  if (connected) {
+    console.log(`  Chat ID Utama   : ${cfg.chatId}`);
+    console.log(`  Akun Terhubung  : ${cfg.accountName || '-'}${cfg.accountUsername ? ` (@${cfg.accountUsername})` : ''}`);
+  }
+  console.log(`  Notif IP Aktif  : ${cfg.enabled ? 'ON' : 'OFF'}`);
+  console.log(`  Kontrol 2-Arah  : ${cfg.controlEnabled ? 'ON' : 'OFF'}`);
+  console.log(`  Level Izin      : ${cfg.controlLevel || 'standard'}`);
+  console.log(`  Izinkan /exec   : ${cfg.allowShellExec ? 'ON (hati-hati!)' : 'OFF'}`);
+  if (cfg.lastError) {
+    console.log(`  Error Terakhir  : ${cfg.lastError}`);
+  }
+  console.log('================================================================');
+  console.log('  Perintah: sudo mylight telegram [status|pair|on|off|level|exec|mode]');
+  console.log('');
+}
+
+async function cmdTelegramPair(): Promise<void> {
+  const existing = telegramBootStore.getRaw();
+  let token = '';
+  const hasSavedToken = Boolean(existing.encryptedBotToken);
+
+  console.log('');
+  console.log('--- Pairing Bot Telegram (Tanpa Browser) ---');
+  if (hasSavedToken) {
+    const reuse = (await promptText('Gunakan Bot Token yang sudah tersimpan? [Y/n]: ')).trim().toLowerCase();
+    if (!reuse || reuse === 'y' || reuse === 'yes') {
+      token = telegramBootStore.getBotToken(existing) || '';
+    }
+  }
+  if (!token) {
+    token = (await promptText('Masukkan Bot Token dari @BotFather: ')).trim();
+  }
+  if (!/^\d+:[A-Za-z0-9_-]{20,}$/.test(token)) {
+    console.error('[!] Format Bot Token tidak valid.');
+    process.exit(1);
+  }
+
+  const me = await telegramApiRequest<TelegramMeResponse>(token, 'getMe');
+  if (!me?.username) {
+    console.error('[!] Bot Telegram tidak memiliki username valid.');
+    process.exit(1);
+  }
+
+  const initial = await telegramApiRequest<TelegramUpdateItem[]>(token, 'getUpdates', {
+    offset: -1,
+    limit: 1,
+    timeout: 0,
+  });
+  let offset =
+    Array.isArray(initial) && initial.length > 0 ? initial[initial.length - 1].update_id + 1 : 0;
+
+  const pairCode = `ml_${crypto.randomBytes(5).toString('hex')}`;
+  const deepLink = `https://t.me/${me.username}?start=${pairCode}`;
+  const createdAt = Date.now();
+  const expiresAt = createdAt + 3 * 60_000;
+
+  console.log('');
+  console.log(`[OK] Bot @${me.username} terverifikasi.`);
+  console.log(`     Buka link ini di Telegram lalu klik START:`);
+  console.log(`     ${deepLink}`);
+  console.log('     Menunggu konfirmasi /start (maks 3 menit)...');
+
+  while (Date.now() < expiresAt) {
+    const updates = await telegramApiRequest<TelegramUpdateItem[]>(token, 'getUpdates', {
+      offset,
+      limit: 20,
+      timeout: 5,
+    }).catch(() => [] as TelegramUpdateItem[]);
+
+    if (Array.isArray(updates) && updates.length > 0) {
+      offset = Math.max(...updates.map((u) => u.update_id)) + 1;
+      const expected = pairCode.toLowerCase();
+      const matched = updates.find((u) => {
+        const msg = u.message;
+        if (!msg?.text) return false;
+        const text = msg.text.trim();
+        const codeMatch = /^\/start(?:@\S+)?\s+(\S+)/i.exec(text);
+        if (codeMatch && codeMatch[1].toLowerCase() === expected) return true;
+        return (
+          msg.chat.type === 'private' &&
+          /^\/start(?:@\S+)?$/i.test(text) &&
+          typeof msg.date === 'number' &&
+          msg.date * 1000 >= createdAt - 10_000
+        );
+      });
+
+      if (matched?.message) {
+        const msg = matched.message;
+        const chatId = String(msg.chat.id);
+        const accountName =
+          [msg.from?.first_name, msg.from?.last_name].filter(Boolean).join(' ').trim() ||
+          msg.chat.title ||
+          msg.chat.username ||
+          'Telegram User';
+        const accountUsername = msg.from?.username || msg.chat.username || '';
+
+        telegramBootStore.saveConnection({
+          botToken: token,
+          botUsername: me.username,
+          botFirstName: me.first_name || me.username,
+          chatId,
+          accountName,
+          accountUsername,
+          enabled: true,
+          controlEnabled: true,
+          controlLevel: existing.controlLevel || 'standard',
+        });
+
+        await telegramApiRequest(token, 'sendMessage', {
+          chat_id: chatId,
+          text: '✅ MyLight Panel terhubung via CLI! Ketik /menu untuk mulai mengontrol server.',
+        }).catch(() => undefined);
+
+        console.log('');
+        console.log(`[OK] Berhasil terhubung ke ${accountName} (Chat ID: ${chatId}).`);
+        console.log('     Notifikasi IP & Kontrol Bot 2-Arah telah diaktifkan.');
+        restartServiceIfAvailable(true);
+        return;
+      }
+    }
+
+    await new Promise((r) => setTimeout(r, 2000));
+  }
+
+  console.error('[!] Waktu pairing habis (3 menit). Silakan jalankan ulang: sudo mylight telegram pair');
+  process.exit(1);
+}
+
+async function cmdTelegram(subCmdRaw?: string, argRaw?: string): Promise<void> {
+  const sub = (subCmdRaw || 'status').trim().toLowerCase();
+  const arg = (argRaw || '').trim().toLowerCase();
+
+  switch (sub) {
+    case 'status':
+      printTelegramStatus();
+      return;
+    case 'pair':
+    case 'login':
+      await cmdTelegramPair();
+      return;
+    case 'on': {
+      const cur = telegramBootStore.getRaw();
+      if (!telegramBootStore.isConnected(cur)) {
+        console.error('[!] Bot Telegram belum terhubung. Jalankan: sudo mylight telegram pair');
+        process.exit(1);
+      }
+      telegramBootStore.updateSettings({ enabled: true, controlEnabled: true });
+      console.log('[OK] Kontrol Bot Telegram 2-Arah diaktifkan.');
+      restartServiceIfAvailable(true);
+      return;
+    }
+    case 'off': {
+      telegramBootStore.updateSettings({ controlEnabled: false });
+      console.log('[OK] Kontrol Bot Telegram 2-Arah dinonaktifkan.');
+      restartServiceIfAvailable(true);
+      return;
+    }
+    case 'level': {
+      if (!['readonly', 'standard', 'admin'].includes(arg)) {
+        console.error('[!] Gunakan: sudo mylight telegram level <readonly|standard|admin>');
+        process.exit(1);
+      }
+      telegramBootStore.updateSettings({ controlLevel: arg as TelegramControlLevel });
+      console.log(`[OK] Level izin bot Telegram diubah ke: ${arg}`);
+      if (arg !== 'admin') {
+        console.log('     (Opsi /exec otomatis dimatikan saat level bukan admin.)');
+      }
+      restartServiceIfAvailable(true);
+      return;
+    }
+    case 'exec': {
+      if (arg !== 'on' && arg !== 'off') {
+        console.error('[!] Gunakan: sudo mylight telegram exec <on|off>');
+        process.exit(1);
+      }
+      const allow = arg === 'on';
+      const cur = telegramBootStore.getRaw();
+      if (allow && cur.controlLevel !== 'admin') {
+        console.warn('[Info] Level izin saat ini bukan "admin". Set dulu: sudo mylight telegram level admin');
+      }
+      telegramBootStore.updateSettings({ allowShellExec: allow });
+      console.log(`[OK] Perintah /exec di Telegram: ${allow ? 'ON' : 'OFF'}`);
+      restartServiceIfAvailable(true);
+      return;
+    }
+    case 'mode': {
+      if (arg !== 'hybrid' && arg !== 'telegram') {
+        console.error('[!] Gunakan: sudo mylight telegram mode <hybrid|telegram>');
+        process.exit(1);
+      }
+      if (arg === 'telegram') {
+        const cur = telegramBootStore.getRaw();
+        if (!telegramBootStore.isConnected(cur) || !cur.enabled || !cur.controlEnabled) {
+          console.error('[!] Tidak bisa beralih ke mode telegram-only sebelum bot terhubung & kontrol aktif.');
+          console.error('    Jalankan dulu: sudo mylight telegram pair && sudo mylight telegram on');
+          process.exit(1);
+        }
+      }
+      updateEnvValues({ MYLIGHT_MODE: arg });
+      console.log(`[OK] MYLIGHT_MODE diatur ke "${arg}" di ${ENV_FILE_PATH}.`);
+      if (arg === 'telegram') {
+        console.log('     Saat restart, Web UI tidak akan dimuat (hemat RAM & 0 port HTTP terbuka).');
+        console.log('     Nyalakan Web UI kapan saja lewat chat Telegram: /web on 15m');
+      }
+      restartServiceIfAvailable(true);
+      return;
+    }
+    default:
+      console.error(`[!] Subperintah telegram tidak dikenal: "${subCmdRaw}"`);
+      console.error('    Gunakan: sudo mylight telegram [status|pair|on|off|level|exec|mode]');
+      process.exit(1);
+  }
+}
+
 function printHelp(): void {
   console.log(`
 MyLight Panel CLI — Perintah Singkat Manajemen Panel
@@ -421,6 +662,7 @@ Pemakaian:
   sudo mylight restart             Restart layanan mylight-panel
   sudo mylight status              Cek status layanan mylight-panel
   sudo mylight logs                Lihat 50 baris log terakhir
+  sudo mylight telegram [cmd]      Kelola bot Telegram & mode hemat (status|pair|on|off|level|exec|mode)
   sudo mylight help                Tampilkan bantuan ini
 
 Alias:
@@ -441,13 +683,13 @@ async function runMenu(): Promise<void> {
   console.log('================================================================');
   console.log('   MyLight Panel — Menu Manajemen (CLI)');
   console.log('================================================================');
-  console.log('  (1) Reset Password Panel      (4) Kelola / Matikan Gerbang');
-  console.log('  (2) Ubah Username Panel       (5) Restart Layanan Panel');
-  console.log('  (3) Info & URL Akses Panel    (6) Cek Status & Log');
-  console.log('  (0) Keluar');
+  console.log('  (1) Reset Password Panel      (5) Restart Layanan Panel');
+  console.log('  (2) Ubah Username Panel       (6) Cek Status & Log');
+  console.log('  (3) Info & URL Akses Panel    (7) Bot Telegram & Mode Hemat');
+  console.log('  (4) Kelola / Matikan Gerbang  (0) Keluar');
   console.log('================================================================');
 
-  const choice = (await promptText('Pilih menu [0-6]: ')).trim();
+  const choice = (await promptText('Pilih menu [0-7]: ')).trim();
   switch (choice) {
     case '1':
       await cmdResetPassword();
@@ -476,6 +718,9 @@ async function runMenu(): Promise<void> {
       cmdStatus();
       console.log('');
       cmdLogs();
+      break;
+    case '7':
+      printTelegramStatus();
       break;
     case '0':
     case '':
@@ -526,6 +771,10 @@ async function main(): Promise<void> {
     case 'log':
     case 'logs':
       cmdLogs();
+      break;
+    case 'telegram':
+    case 'tg':
+      await cmdTelegram(rest[0], rest[1]);
       break;
     case 'help':
     case '-h':

@@ -112,12 +112,12 @@ export const PLUGIN_REGISTRY: PluginDefinition[] = [
   },
   {
     id: 'telegram-notify',
-    name: 'Notifikasi IP Telegram',
-    shortName: 'Telegram IP',
-    version: '1.0.0',
+    name: 'Telegram Bot & Notifikasi IP',
+    shortName: 'Telegram Bot',
+    version: '2.0.0',
     category: 'system',
     description:
-      'Hubungkan bot Telegram untuk mengirim IP server otomatis saat hidup, reconnect, atau IP berubah. Tetap tampil di Home jika terpasang; saat dinonaktifkan, monitor & timer berhenti penuh (tidak memakan RAM).',
+      'Hubungkan bot Telegram untuk mengirim IP server otomatis (boot/reconnect/IP berubah) sekaligus cek & kontrol server 2-arah secara hemat resource (termasuk mode Telegram-Only & Web On-Demand). Saat dinonaktifkan, monitor, bot poller & timer berhenti penuh (0 RAM).',
     requirements: ['Bot Token (@BotFather)', 'Koneksi internet'],
   },
 ];

@@ -3,6 +3,7 @@ import { DATA_DIR, decryptText, encryptText } from '../utils/crypto';
 import { createJsonFileCache } from '../utils/jsonFileCache';
 
 export type TelegramBootReason = 'boot' | 'reconnect' | 'ip_change' | 'manual';
+export type TelegramControlLevel = 'readonly' | 'standard' | 'admin';
 
 export interface TelegramBootIpsSnapshot {
   local: string[];
@@ -13,6 +14,11 @@ export interface TelegramBootIpsSnapshot {
 export interface StoredTelegramBootConfig {
   enabled: boolean;
   notifyOnIpChange: boolean;
+  controlEnabled?: boolean;
+  controlLevel?: TelegramControlLevel;
+  allowShellExec?: boolean;
+  allowedChatIds?: string[];
+  defaultDeviceId?: string;
   encryptedBotToken?: string;
   botUsername?: string;
   botFirstName?: string;
@@ -28,11 +34,38 @@ export interface StoredTelegramBootConfig {
 }
 
 const STORE_FILE = path.join(DATA_DIR, 'telegram-boot-notify.json');
+const VALID_CONTROL_LEVELS = new Set<TelegramControlLevel>(['readonly', 'standard', 'admin']);
+
+function normalizeControlLevel(raw: unknown): TelegramControlLevel {
+  const val = String(raw || '').trim().toLowerCase();
+  if (VALID_CONTROL_LEVELS.has(val as TelegramControlLevel)) {
+    return val as TelegramControlLevel;
+  }
+  return 'standard';
+}
+
+function normalizeChatIds(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return [];
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const item of raw) {
+    const id = String(item ?? '').trim();
+    if (!id || !/^-?\d{5,20}$/.test(id) || seen.has(id)) continue;
+    seen.add(id);
+    out.push(id);
+  }
+  return out;
+}
 
 function defaultConfig(): StoredTelegramBootConfig {
   return {
     enabled: false,
     notifyOnIpChange: true,
+    controlEnabled: false,
+    controlLevel: 'standard',
+    allowShellExec: false,
+    allowedChatIds: [],
+    defaultDeviceId: '',
     lastError: null,
     updatedAt: new Date().toISOString(),
   };
@@ -53,6 +86,11 @@ function readConfig(): StoredTelegramBootConfig {
     enabled: Boolean(parsed.enabled),
     notifyOnIpChange:
       parsed.notifyOnIpChange !== undefined ? Boolean(parsed.notifyOnIpChange) : true,
+    controlEnabled: parsed.controlEnabled !== undefined ? Boolean(parsed.controlEnabled) : false,
+    controlLevel: normalizeControlLevel(parsed.controlLevel),
+    allowShellExec: Boolean(parsed.allowShellExec),
+    allowedChatIds: normalizeChatIds(parsed.allowedChatIds),
+    defaultDeviceId: typeof parsed.defaultDeviceId === 'string' ? parsed.defaultDeviceId.trim() : '',
   };
 }
 
@@ -83,6 +121,15 @@ export const telegramBootStore = {
     return Boolean(cfg.encryptedBotToken && cfg.chatId?.trim());
   },
 
+  isChatAllowed(cfg: StoredTelegramBootConfig, chatId: string | number): boolean {
+    const target = String(chatId ?? '').trim();
+    if (!target) return false;
+    const primary = String(cfg.chatId || '').trim();
+    if (primary && target === primary) return true;
+    const extras = cfg.allowedChatIds || [];
+    return extras.includes(target);
+  },
+
   saveConnection(params: {
     botToken: string;
     botUsername: string;
@@ -92,6 +139,8 @@ export const telegramBootStore = {
     accountUsername?: string;
     enabled?: boolean;
     notifyOnIpChange?: boolean;
+    controlEnabled?: boolean;
+    controlLevel?: TelegramControlLevel;
   }): StoredTelegramBootConfig {
     const cur = readConfig();
     const now = new Date().toISOString();
@@ -100,6 +149,12 @@ export const telegramBootStore = {
       enabled: params.enabled !== undefined ? params.enabled : true,
       notifyOnIpChange:
         params.notifyOnIpChange !== undefined ? params.notifyOnIpChange : cur.notifyOnIpChange,
+      controlEnabled:
+        params.controlEnabled !== undefined ? Boolean(params.controlEnabled) : true,
+      controlLevel:
+        params.controlLevel !== undefined
+          ? normalizeControlLevel(params.controlLevel)
+          : cur.controlLevel || 'standard',
       encryptedBotToken: encryptText(params.botToken.trim()),
       botUsername: params.botUsername.trim(),
       botFirstName: params.botFirstName.trim(),
@@ -115,8 +170,22 @@ export const telegramBootStore = {
   updateSettings(input: {
     enabled?: boolean;
     notifyOnIpChange?: boolean;
+    controlEnabled?: boolean;
+    controlLevel?: TelegramControlLevel | string;
+    allowShellExec?: boolean;
+    allowedChatIds?: string[];
+    defaultDeviceId?: string;
   }): StoredTelegramBootConfig {
     const cur = readConfig();
+    const nextLevel =
+      input.controlLevel !== undefined
+        ? normalizeControlLevel(input.controlLevel)
+        : cur.controlLevel || 'standard';
+    const nextAllowShell =
+      input.allowShellExec !== undefined
+        ? Boolean(input.allowShellExec)
+        : Boolean(cur.allowShellExec);
+
     return writeConfig({
       ...cur,
       enabled: input.enabled !== undefined ? Boolean(input.enabled) : cur.enabled,
@@ -124,6 +193,20 @@ export const telegramBootStore = {
         input.notifyOnIpChange !== undefined
           ? Boolean(input.notifyOnIpChange)
           : cur.notifyOnIpChange,
+      controlEnabled:
+        input.controlEnabled !== undefined
+          ? Boolean(input.controlEnabled)
+          : Boolean(cur.controlEnabled),
+      controlLevel: nextLevel,
+      allowShellExec: nextLevel === 'admin' ? nextAllowShell : false,
+      allowedChatIds:
+        input.allowedChatIds !== undefined
+          ? normalizeChatIds(input.allowedChatIds)
+          : cur.allowedChatIds || [],
+      defaultDeviceId:
+        input.defaultDeviceId !== undefined
+          ? String(input.defaultDeviceId || '').trim()
+          : cur.defaultDeviceId || '',
     });
   },
 

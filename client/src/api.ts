@@ -54,6 +54,7 @@ import type {
   SystemMetrics,
   TelegramBootPendingLogin,
   TelegramBootStatusResponse,
+  TelegramControlLevel,
   TestConnectionResponse,
   TunnelHelperStatus,
   UfwStatusResponse,
@@ -1558,6 +1559,9 @@ export const api = {
   updateTelegramBootSettings: (payload: {
     enabled?: boolean;
     notifyOnIpChange?: boolean;
+    controlEnabled?: boolean;
+    controlLevel?: TelegramControlLevel;
+    allowShellExec?: boolean;
   }) =>
     request<TelegramBootStatusResponse>('/api/panel/telegram-notify', {
       method: 'PUT',

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import {
   Bell,
+  Bot,
   CheckCircle2,
   Copy,
   ExternalLink,
@@ -10,12 +11,18 @@ import {
   PowerOff,
   RefreshCw,
   Send,
+  ShieldAlert,
+  Terminal,
   Wifi,
   WifiOff,
   X,
 } from 'lucide-react';
 import { api } from '../api';
-import type { TelegramBootPendingLogin, TelegramBootStatusResponse } from '../types';
+import type {
+  TelegramBootPendingLogin,
+  TelegramBootStatusResponse,
+  TelegramControlLevel,
+} from '../types';
 
 interface TelegramBootCardProps {
   onNotify: (type: 'success' | 'error', msg: string) => void;
@@ -188,6 +195,62 @@ export function TelegramBootCard({
     }
   };
 
+  const handleToggleControl = async (checked: boolean) => {
+    if (!status) return;
+    setBusy(true);
+    try {
+      const next = await api.updateTelegramBootSettings({
+        controlEnabled: checked,
+        ...(checked && !status.enabled ? { enabled: true } : {}),
+      });
+      setStatus(next);
+      onStatusChange?.();
+      onNotify(
+        'success',
+        next.controlEnabled
+          ? 'Kontrol server 2-arah via Telegram diaktifkan (ketik /menu di bot)'
+          : 'Kontrol server 2-arah via Telegram dinonaktifkan'
+      );
+    } catch (err) {
+      onNotify('error', err instanceof Error ? err.message : 'Gagal mengubah kontrol bot');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleChangeControlLevel = async (level: TelegramControlLevel) => {
+    if (!status) return;
+    setBusy(true);
+    try {
+      const next = await api.updateTelegramBootSettings({ controlLevel: level });
+      setStatus(next);
+      onNotify('success', `Level izin bot diubah ke ${level.toUpperCase()}`);
+    } catch (err) {
+      onNotify('error', err instanceof Error ? err.message : 'Gagal mengubah level izin');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleToggleShellExec = async (checked: boolean) => {
+    if (!status) return;
+    setBusy(true);
+    try {
+      const next = await api.updateTelegramBootSettings({ allowShellExec: checked });
+      setStatus(next);
+      onNotify(
+        'success',
+        next.allowShellExec
+          ? 'Perintah /exec di Telegram diaktifkan (hati-hati, akses shell penuh)'
+          : 'Perintah /exec di Telegram dinonaktifkan'
+      );
+    } catch (err) {
+      onNotify('error', err instanceof Error ? err.message : 'Gagal menyimpan pengaturan /exec');
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const handleSendNow = async () => {
     setBusy(true);
     try {
@@ -263,7 +326,7 @@ export function TelegramBootCard({
             <div className="min-w-0">
               <div className="flex flex-wrap items-center gap-2">
                 <span className="text-sm font-semibold text-slate-100">
-                  Notifikasi IP Telegram
+                  Telegram Bot &amp; Notifikasi IP
                 </span>
                 <span
                   className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${
@@ -274,6 +337,11 @@ export function TelegramBootCard({
                 >
                   {status.enabled ? 'Aktif' : 'Nonaktif · Hemat RAM'}
                 </span>
+                {status.panelMode && (
+                  <span className="rounded-full bg-slate-800/90 px-2 py-0.5 text-[10px] font-medium text-slate-300">
+                    Mode: {status.panelMode === 'telegram' ? 'Telegram-Only' : 'Hybrid'}
+                  </span>
+                )}
               </div>
               <div className="mt-0.5 truncate text-[11px] text-slate-400">
                 Terhubung ke{' '}
@@ -437,6 +505,121 @@ export function TelegramBootCard({
             </div>
           )}
 
+        {/* 2-Way Telegram Bot Control Section */}
+        <div className="mt-2.5 rounded-xl border border-slate-800/80 bg-slate-950/60 px-3 py-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-2">
+              <Bot
+                className={`h-3.5 w-3.5 ${
+                  status.botControlRunning ? 'text-cyan-300' : 'text-slate-500'
+                }`}
+              />
+              <span className="text-xs font-semibold text-slate-200">
+                Kontrol Server 2-Arah (Bot Telegram)
+              </span>
+              <span
+                className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${
+                  status.botControlRunning
+                    ? 'bg-cyan-500/15 text-cyan-300'
+                    : 'bg-slate-800 text-slate-400'
+                }`}
+              >
+                {status.botControlRunning ? 'Bot Kontrol Aktif' : 'Bot Kontrol OFF'}
+              </span>
+            </div>
+
+            <label className="inline-flex cursor-pointer items-center gap-1.5 text-[11px] font-medium text-slate-200">
+              <input
+                type="checkbox"
+                disabled={busy}
+                checked={Boolean(status.controlEnabled)}
+                onChange={(e) => void handleToggleControl(e.target.checked)}
+                className="accent-cyan-500"
+              />
+              Kontrol via Telegram
+            </label>
+          </div>
+
+          {status.controlEnabled && (
+            <div className="mt-2 space-y-2 border-t border-slate-800/70 pt-2">
+              <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                <span className="text-slate-400">Level izin perintah:</span>
+                <div className="inline-flex overflow-hidden rounded-lg border border-slate-700/80 bg-slate-900">
+                  {(['readonly', 'standard', 'admin'] as TelegramControlLevel[]).map((lvl) => {
+                    const active = (status.controlLevel || 'standard') === lvl;
+                    const label =
+                      lvl === 'readonly' ? 'Read-Only' : lvl === 'standard' ? 'Standard' : 'Admin';
+                    return (
+                      <button
+                        key={lvl}
+                        type="button"
+                        disabled={busy}
+                        onClick={() => void handleChangeControlLevel(lvl)}
+                        className={`px-2.5 py-1 text-[11px] font-medium transition disabled:opacity-50 ${
+                          active
+                            ? 'bg-cyan-600 text-white'
+                            : 'text-slate-400 hover:bg-slate-800 hover:text-slate-200'
+                        }`}
+                      >
+                        {label}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {(status.controlLevel || 'standard') === 'admin' && (
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-500/25 bg-amber-500/10 px-2.5 py-1.5 text-[11px]">
+                  <span className="inline-flex items-center gap-1.5 text-amber-200">
+                    <ShieldAlert className="h-3.5 w-3.5 shrink-0" />
+                    Akses shell langsung (hanya untuk admin terpercaya)
+                  </span>
+                  <label className="inline-flex cursor-pointer items-center gap-1.5 font-medium text-amber-100">
+                    <input
+                      type="checkbox"
+                      disabled={busy}
+                      checked={Boolean(status.allowShellExec)}
+                      onChange={(e) => void handleToggleShellExec(e.target.checked)}
+                      className="accent-amber-500"
+                    />
+                    Izinkan /exec
+                  </label>
+                </div>
+              )}
+
+              <div className="flex flex-wrap items-center gap-1.5 text-[10px] text-slate-400">
+                <Terminal className="h-3 w-3 text-slate-500" />
+                <span>Perintah:</span>
+                {['/menu', '/status', '/fleet', '/services', '/docker', '/power', '/top', '/logs', '/web'].map(
+                  (cmd) => (
+                    <code
+                      key={cmd}
+                      className="rounded border border-slate-800 bg-slate-900/90 px-1.5 py-0.5 text-cyan-300"
+                    >
+                      {cmd}
+                    </code>
+                  )
+                )}
+              </div>
+
+              {(status.lastCommandAt || status.botLastError) && (
+                <div className="flex flex-wrap items-center justify-between gap-2 text-[10px]">
+                  {status.lastCommandAt ? (
+                    <span className="text-slate-500">
+                      Perintah terakhir: {new Date(status.lastCommandAt).toLocaleString('id-ID')}
+                    </span>
+                  ) : (
+                    <span />
+                  )}
+                  {status.botLastError && (
+                    <span className="text-rose-400">Bot error: {status.botLastError}</span>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+
         {(status.lastSentAt || status.lastError) && (
           <div className="mt-1.5 flex flex-wrap items-center justify-between gap-2 text-[10px]">
             {status.lastSentAt ? (
@@ -465,9 +648,11 @@ export function TelegramBootCard({
             <Send className="h-4 w-4" />
           </div>
           <div className="min-w-0">
-            <div className="text-sm font-semibold text-slate-100">Notifikasi IP Telegram</div>
+            <div className="text-sm font-semibold text-slate-100">
+              Telegram Bot &amp; Notifikasi IP
+            </div>
             <p className="text-[11px] text-slate-400">
-              Kirim IP server otomatis ke Telegram saat hidup &amp; terhubung internet.
+              Kirim IP server otomatis sekaligus cek &amp; kontrol server 2-arah dari Telegram (hemat RAM).
             </p>
           </div>
         </div>

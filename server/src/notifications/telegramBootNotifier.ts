@@ -4,15 +4,29 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import { promisify } from 'util';
-import { getActiveGateCode } from '../auth';
 import { pluginStore } from '../store/pluginStore';
 import {
   type TelegramBootIpsSnapshot,
   type TelegramBootReason,
+  type TelegramControlLevel,
   telegramBootStore,
 } from '../store/telegramBootStore';
+import {
+  telegramApiRequest,
+  type TelegramMeResponse,
+  type TelegramUpdateItem,
+} from '../telegram/api';
+import {
+  getTelegramBotRuntimeStatus,
+  pauseTelegramBotForLogin,
+  resumeTelegramBotAfterLogin,
+  stopTelegramBotController,
+  syncTelegramBotController,
+} from '../telegram/botController';
+import { DATA_DIR } from '../utils/crypto';
 import { getConfiguredBasePath, normalizeBasePath } from '../utils/basePath';
 import { getSuggestedPanelUrls } from '../utils/panelSettings';
+import { getWebServerStatus, type PanelRunMode } from '../webServerController';
 
 const execFileAsync = promisify(execFile);
 
@@ -58,6 +72,15 @@ export interface PendingLoginPublic {
 export interface TelegramBootPublicStatus {
   enabled: boolean;
   notifyOnIpChange: boolean;
+  controlEnabled: boolean;
+  controlLevel: TelegramControlLevel;
+  allowShellExec: boolean;
+  defaultDeviceId: string;
+  botControlRunning: boolean;
+  lastCommandAt: string | null;
+  botLastError: string | null;
+  panelMode: PanelRunMode;
+  webRunning: boolean;
   connected: boolean;
   hasBotToken: boolean;
   botUsername: string;
@@ -92,31 +115,6 @@ interface PendingLoginSession {
   offset: number;
   createdAt: number;
   expiresAt: number;
-}
-
-interface TelegramMeResponse {
-  id: number;
-  username?: string;
-  first_name?: string;
-}
-
-interface TelegramUpdateItem {
-  update_id: number;
-  message?: {
-    date?: number;
-    text?: string;
-    chat: {
-      id: number;
-      type?: string;
-      title?: string;
-      username?: string;
-    };
-    from?: {
-      first_name?: string;
-      last_name?: string;
-      username?: string;
-    };
-  };
 }
 
 let cachedIps: { expiresAt: number; data: ServerIpsStatus } | null = null;
@@ -162,11 +160,39 @@ function ipSignature(ips: {
   return `${local}|${tailscale}|${ips.publicIp || ''}|${tsHttps}|${pubHttps}`;
 }
 
+const AUTH_FILE_PATH = path.join(DATA_DIR, 'auth.json');
+let cachedGateMtimeMs = -1;
+let cachedGateCfg: { gateEnabled?: boolean; gateCode?: string } = {};
+
+function readActiveGateCode(): string {
+  try {
+    if (fs.existsSync(AUTH_FILE_PATH)) {
+      const stat = fs.statSync(AUTH_FILE_PATH);
+      if (cachedGateMtimeMs !== stat.mtimeMs) {
+        const parsed = JSON.parse(fs.readFileSync(AUTH_FILE_PATH, 'utf8'));
+        cachedGateCfg = parsed && typeof parsed === 'object' ? parsed : {};
+        cachedGateMtimeMs = stat.mtimeMs;
+      }
+      if (typeof cachedGateCfg.gateEnabled === 'boolean') {
+        if (!cachedGateCfg.gateEnabled) return '';
+        return String(cachedGateCfg.gateCode || '')
+          .trim()
+          .replace(/^\/+|\/+$/g, '');
+      }
+    }
+  } catch {
+    // fallback to env
+  }
+  return (process.env.MYLIGHT_GATE_CODE || process.env.MYLIGHT_ENTRY_PATH || '')
+    .trim()
+    .replace(/^\/+|\/+$/g, '');
+}
+
 function getPanelPortAndHost(): { port: number; host: string; gateCode: string; basePath: string } {
   return {
     port: Number(process.env.PORT) || 4100,
     host: process.env.HOST || '127.0.0.1',
-    gateCode: getActiveGateCode(),
+    gateCode: readActiveGateCode(),
     basePath: getConfiguredBasePath(),
   };
 }
@@ -503,7 +529,7 @@ function getPanelUrls(): string[] {
   return getSuggestedPanelUrls(port, host, gateCode, basePath);
 }
 
-function buildIpMessage(reason: TelegramBootReason, ips: ServerIpsStatus): string {
+export function buildIpMessage(reason: TelegramBootReason, ips: ServerIpsStatus): string {
   const headerMap: Record<TelegramBootReason, string> = {
     boot: '🟢 Server Hidup & Terhubung Internet',
     reconnect: '🔄 Internet Terhubung Kembali',
@@ -554,52 +580,6 @@ function buildIpMessage(reason: TelegramBootReason, ips: ServerIpsStatus): strin
   return lines.join('\n');
 }
 
-async function telegramApiRequest<T>(
-  token: string,
-  method: string,
-  body?: Record<string, unknown>,
-  timeoutMs = 10_000
-): Promise<T> {
-  const url = `https://api.telegram.org/bot${token}/${method}`;
-  let resp: Response;
-  try {
-    resp = await fetch(url, {
-      method: body ? 'POST' : 'GET',
-      headers: body ? { 'Content-Type': 'application/json' } : undefined,
-      body: body ? JSON.stringify(body) : undefined,
-      signal: AbortSignal.timeout(timeoutMs),
-    });
-  } catch (err) {
-    throw new Error(
-      `Tidak dapat terhubung ke server Telegram: ${
-        err instanceof Error ? err.message : 'jaringan error'
-      }`
-    );
-  }
-
-  const json = (await resp.json().catch(() => ({}))) as {
-    ok?: boolean;
-    result?: T;
-    description?: string;
-    error_code?: number;
-  };
-
-  if (resp.status === 409 || /webhook/i.test(json.description || '')) {
-    throw new Error(
-      'Bot sedang menggunakan webhook aktif. Nonaktifkan webhook atau buat bot baru di @BotFather.'
-    );
-  }
-
-  if (!resp.ok || !json.ok) {
-    if (resp.status === 401) {
-      throw new Error('Bot Token Telegram tidak valid. Periksa kembali token dari @BotFather.');
-    }
-    throw new Error(json.description || `Telegram API error (HTTP ${resp.status})`);
-  }
-
-  return json.result as T;
-}
-
 function getPendingPublic(): PendingLoginPublic | null {
   if (!pendingLogin) return null;
   if (Date.now() > pendingLogin.expiresAt) {
@@ -641,9 +621,21 @@ export async function getTelegramBootPublicStatus(
     ips = await collectServerIps(forceIpRefresh);
   }
 
+  const botRuntime = getTelegramBotRuntimeStatus();
+  const webStatus = getWebServerStatus();
+
   return {
     enabled: cfg.enabled,
     notifyOnIpChange: cfg.notifyOnIpChange,
+    controlEnabled: Boolean(cfg.controlEnabled),
+    controlLevel: cfg.controlLevel || 'standard',
+    allowShellExec: Boolean(cfg.allowShellExec),
+    defaultDeviceId: cfg.defaultDeviceId || '',
+    botControlRunning: botRuntime.running,
+    lastCommandAt: botRuntime.lastCommandAt,
+    botLastError: botRuntime.lastError,
+    panelMode: webStatus.mode,
+    webRunning: webStatus.running,
     connected,
     hasBotToken: Boolean(cfg.encryptedBotToken),
     botUsername: cfg.botUsername || '',
@@ -687,11 +679,20 @@ export async function startTelegramLogin(rawToken: unknown): Promise<PendingLogi
     throw new Error('Bot Telegram tidak memiliki username yang valid.');
   }
 
-  const updates = await telegramApiRequest<TelegramUpdateItem[]>(token, 'getUpdates', {
-    offset: -1,
-    limit: 1,
-    timeout: 0,
-  });
+  // Pause active bot control polling to prevent Telegram 409 Conflict during pairing
+  await pauseTelegramBotForLogin();
+
+  let updates: TelegramUpdateItem[];
+  try {
+    updates = await telegramApiRequest<TelegramUpdateItem[]>(token, 'getUpdates', {
+      offset: -1,
+      limit: 1,
+      timeout: 0,
+    });
+  } catch (err) {
+    resumeTelegramBotAfterLogin();
+    throw err;
+  }
   const lastUpdateId =
     Array.isArray(updates) && updates.length > 0
       ? updates[updates.length - 1].update_id
@@ -729,6 +730,7 @@ export async function pollTelegramLogin(
   }
   if (Date.now() > pendingLogin.expiresAt) {
     pendingLogin = null;
+    resumeTelegramBotAfterLogin();
     return { status: 'expired' };
   }
 
@@ -815,6 +817,7 @@ export async function pollTelegramLogin(
       lastKnownSignature = ipSignature(ips);
       pluginStore.setEnabledByPlugin('telegram-notify', true);
       startTelegramBootNotifier();
+      resumeTelegramBotAfterLogin();
 
       return {
         status: 'connected',
@@ -831,6 +834,7 @@ export async function pollTelegramLogin(
 
 export function cancelTelegramLogin(): void {
   pendingLogin = null;
+  resumeTelegramBotAfterLogin();
 }
 
 export async function connectTelegramManual(
@@ -883,6 +887,7 @@ export async function connectTelegramManual(
   lastKnownSignature = ipSignature(ips);
   pluginStore.setEnabledByPlugin('telegram-notify', true);
   startTelegramBootNotifier();
+  resumeTelegramBotAfterLogin();
 
   return getTelegramBootPublicStatus(false);
 }
@@ -934,6 +939,11 @@ export async function sendIpNotificationNow(): Promise<TelegramBootPublicStatus>
 export async function updateTelegramBootSettings(input: {
   enabled?: boolean;
   notifyOnIpChange?: boolean;
+  controlEnabled?: boolean;
+  controlLevel?: TelegramControlLevel | string;
+  allowShellExec?: boolean;
+  allowedChatIds?: string[];
+  defaultDeviceId?: string;
 }): Promise<TelegramBootPublicStatus> {
   const next = telegramBootStore.updateSettings(input);
   if (input.enabled !== undefined) {
@@ -944,6 +954,7 @@ export async function updateTelegramBootSettings(input: {
       stopTelegramBootNotifier();
     }
   }
+  syncTelegramBotController();
   return getTelegramBootPublicStatus(false);
 }
 
@@ -953,9 +964,11 @@ export async function disconnectTelegram(): Promise<TelegramBootPublicStatus> {
   wasOnline = null;
   lastKnownSignature = null;
   bootRetryCount = 0;
+  await stopTelegramBotController();
   telegramBootStore.disconnect();
   pluginStore.setEnabledByPlugin('telegram-notify', false);
   stopTelegramBootNotifier();
+  resumeTelegramBotAfterLogin();
   return getTelegramBootPublicStatus(false);
 }
 

@@ -29,6 +29,11 @@ router.put('/', async (req, res) => {
     const data = await updateTelegramBootSettings({
       enabled: req.body?.enabled,
       notifyOnIpChange: req.body?.notifyOnIpChange,
+      controlEnabled: req.body?.controlEnabled,
+      controlLevel: req.body?.controlLevel,
+      allowShellExec: req.body?.allowShellExec,
+      allowedChatIds: req.body?.allowedChatIds,
+      defaultDeviceId: req.body?.defaultDeviceId,
     });
     res.json(data);
   } catch (err) {
