@@ -25,6 +25,28 @@ import { assertValidMountPoint, shellQuote } from '../utils/sanitize';
 
 const router = Router();
 
+const PROBE_CACHE_TTL_MS = 15_000;
+type ProbeResult = Awaited<ReturnType<typeof probeHostUncached>>;
+const probeCache = new Map<string, { expiresAt: number; data: ProbeResult }>();
+const probeInFlight = new Map<string, Promise<ProbeResult>>();
+
+function invalidateProbeCache(deviceId: string): void {
+  probeCache.delete(deviceId);
+}
+
+// Auto-invalidate cached probe after any mutating plugin request succeeds
+router.use('/:id/plugins', (req, res, next) => {
+  if (req.method !== 'GET' && req.method !== 'HEAD') {
+    const devId = req.params.id;
+    res.on('finish', () => {
+      if (res.statusCode >= 200 && res.statusCode < 400) {
+        invalidateProbeCache(devId);
+      }
+    });
+  }
+  next();
+});
+
 function parseBool(v: string | undefined): boolean {
   return v?.trim() === '1' || v?.trim() === 'yes' || v?.trim() === 'true';
 }
@@ -57,7 +79,32 @@ function normalizeSvcState(raw: string | undefined): string {
   return first || 'inactive';
 }
 
-async function probeHost(deviceId: string) {
+async function probeHost(deviceId: string, force = false): Promise<ProbeResult> {
+  const now = Date.now();
+  if (!force) {
+    const cached = probeCache.get(deviceId);
+    if (cached && cached.expiresAt > now) {
+      return cached.data;
+    }
+    const existing = probeInFlight.get(deviceId);
+    if (existing) return existing;
+  }
+
+  const p = probeHostUncached(deviceId)
+    .then((data) => {
+      probeCache.set(deviceId, { expiresAt: Date.now() + PROBE_CACHE_TTL_MS, data });
+      return data;
+    })
+    .finally(() => {
+      probeInFlight.delete(deviceId);
+    });
+  if (!force) {
+    probeInFlight.set(deviceId, p);
+  }
+  return p;
+}
+
+async function probeHostUncached(deviceId: string) {
   const cmd = [
     'svc_state() { systemctl is-active "$1" 2>/dev/null | head -n 1 || echo inactive; }',
     'echo "===HOST==="',
@@ -65,7 +112,8 @@ async function probeHost(deviceId: string) {
     'echo "arch=$(uname -m)"',
     'echo "memTotalKb=$(awk \'/MemTotal/{print $2}\' /proc/meminfo)"',
     'echo "memAvailKb=$(awk \'/MemAvailable/{print $2}\' /proc/meminfo)"',
-    'echo "dockerInstalled=$( command -v docker >/dev/null 2>&1 && echo 1 || echo 0 )"',
+    'DOCKER_INST=$(command -v docker >/dev/null 2>&1 && echo 1 || echo 0)',
+    'echo "dockerInstalled=$DOCKER_INST"',
     'echo "casaosInstalled=$( (command -v casaos >/dev/null 2>&1 || [ -f /etc/casaos/gateway.ini ]) && echo 1 || echo 0 )"',
     'echo "nginxInstalled=$( command -v nginx >/dev/null 2>&1 && echo 1 || echo 0 )"',
     'echo "mariadbInstalled=$( (command -v mariadbd >/dev/null 2>&1 || command -v mysqld >/dev/null 2>&1) && echo 1 || echo 0 )"',
@@ -76,20 +124,24 @@ async function probeHost(deviceId: string) {
     'if [ "$mariadbSt" = "inactive" ]; then mariadbSt=$(svc_state mysql); fi',
     'echo "mariadbActive=$mariadbSt"',
     'echo "phpFpmActive=$(svc_state "${phpUnit:-php8.2-fpm}")"',
-    'echo "dockerActive=$(svc_state docker)"',
+    'DOCKER_ST=$(if [ "$DOCKER_INST" = "1" ]; then svc_state docker; else echo inactive; fi)',
+    'echo "dockerActive=$DOCKER_ST"',
     'casaSt=$(svc_state casaos)',
     'if [ "$casaSt" = "inactive" ]; then casaSt=$(svc_state casaos-gateway); fi',
     'echo "casaosActive=$casaSt"',
     'echo "devmonInstalled=$( ( [ -f /lib/systemd/system/devmon@.service ] || [ -f /etc/systemd/system/devmon@.service ] ) && echo 1 || echo 0 )"',
     'echo "devmonActive=$(svc_state devmon@devmon.service)"',
-    'echo "tailscaleInstalled=$( command -v tailscale >/dev/null 2>&1 && echo 1 || echo 0 )"',
-    'echo "tailscaleActive=$(svc_state tailscaled)"',
+    'TS_INST=$(command -v tailscale >/dev/null 2>&1 && echo 1 || echo 0)',
+    'echo "tailscaleInstalled=$TS_INST"',
+    'TS_ST=$(if [ "$TS_INST" = "1" ]; then svc_state tailscaled; else echo inactive; fi)',
+    'echo "tailscaleActive=$TS_ST"',
     'CF_BIN=$(command -v cloudflared 2>/dev/null || ls /usr/local/bin/cloudflared /usr/bin/cloudflared /usr/sbin/cloudflared /bin/cloudflared /snap/bin/cloudflared /opt/cloudflared/cloudflared "$HOME/.local/bin/cloudflared" 2>/dev/null | head -n 1 || true)',
     'CF_PROC=$(pgrep -x cloudflared >/dev/null 2>&1 && echo 1 || echo 0)',
-    'CF_UNIT=$(systemctl list-unit-files "cloudflared*.service" --no-legend 2>/dev/null | awk \'{print $1; exit}\' || true)',
-    'if [ -z "$CF_UNIT" ]; then CF_UNIT=$(ls /etc/systemd/system/cloudflared*.service /lib/systemd/system/cloudflared*.service /usr/lib/systemd/system/cloudflared*.service 2>/dev/null | head -n 1 | xargs -r basename || true); fi',
-    'CF_DOCKER_RUN=$(if command -v docker >/dev/null 2>&1; then timeout 3 docker ps --format "{{.Names}}|{{.Image}}" 2>/dev/null | grep -i "cloudflared" | head -n 1 || true; fi)',
-    'CF_DOCKER_ANY=$(if [ -n "$CF_DOCKER_RUN" ]; then echo "$CF_DOCKER_RUN"; elif command -v docker >/dev/null 2>&1; then timeout 3 docker ps -a --format "{{.Names}}|{{.Image}}" 2>/dev/null | grep -i "cloudflared" | head -n 1 || true; fi)',
+    'CF_UNIT=$(ls /etc/systemd/system/cloudflared*.service /lib/systemd/system/cloudflared*.service /usr/lib/systemd/system/cloudflared*.service 2>/dev/null | head -n 1 | xargs -r basename || true)',
+    'DOCKER_PS_RUN=""',
+    'if [ "$DOCKER_INST" = "1" ] && [ "$DOCKER_ST" = "active" ]; then DOCKER_PS_RUN=$(timeout 2 docker ps --format "{{.Names}}|{{.Image}}" 2>/dev/null || true); fi',
+    'CF_DOCKER_RUN=$(printf "%s\\n" "$DOCKER_PS_RUN" | grep -i "cloudflared" | head -n 1 || true)',
+    'CF_DOCKER_ANY="$CF_DOCKER_RUN"',
     'CF_CFG=$(ls /etc/cloudflared/config.yml /etc/cloudflared/config.yaml /root/.cloudflared/config.yml /root/.cloudflared/config.yaml "$HOME/.cloudflared/config.yml" "$HOME/.cloudflared/config.yaml" /home/*/.cloudflared/config.yml /home/*/.cloudflared/config.yaml 2>/dev/null | head -n 1 || true)',
     'CF_CERT=$(ls /root/.cloudflared/cert.pem "$HOME/.cloudflared/cert.pem" /home/*/.cloudflared/cert.pem 2>/dev/null | head -n 1 || true)',
     'CF_JSON=$(ls /etc/cloudflared/*.json /root/.cloudflared/*.json "$HOME/.cloudflared"/*.json /home/*/.cloudflared/*.json 2>/dev/null | head -n 1 || true)',
@@ -99,7 +151,7 @@ async function probeHost(deviceId: string) {
     'CF_INSTALLED=0',
     'if [ -n "$CF_BIN" ] || [ -n "$CF_UNIT" ] || [ -n "$CF_DOCKER_ANY" ] || [ -n "$CF_CFG" ] || [ -n "$CF_CERT" ] || [ -n "$CF_JSON" ] || [ "$CF_PROC" = "1" ]; then CF_INSTALLED=1; fi',
     'CF_MODE="none"',
-    'if [ -n "$CF_DOCKER_RUN" ]; then CF_MODE="docker"; elif [ -n "$CF_UNIT" ] && [ "$(svc_state "$CF_UNIT")" = "active" ]; then CF_MODE="systemd"; elif [ "$CF_PROC" = "1" ]; then CF_MODE="process"; elif [ -n "$CF_DOCKER_ANY" ]; then CF_MODE="docker"; elif [ -n "$CF_UNIT" ]; then CF_MODE="systemd"; fi',
+    'if [ -n "$CF_DOCKER_RUN" ]; then CF_MODE="docker"; elif [ -n "$CF_UNIT" ] && [ "$CF_ACTIVE" = "active" ]; then CF_MODE="systemd"; elif [ "$CF_PROC" = "1" ]; then CF_MODE="process"; elif [ -n "$CF_DOCKER_ANY" ]; then CF_MODE="docker"; elif [ -n "$CF_UNIT" ]; then CF_MODE="systemd"; fi',
     'echo "cloudflaredInstalled=$CF_INSTALLED"',
     'echo "cloudflaredActive=$CF_ACTIVE"',
     'echo "cloudflaredCertExists=$([ -n "$CF_CERT" ] && echo 1 || echo 0)"',
@@ -107,22 +159,25 @@ async function probeHost(deviceId: string) {
     'echo "cloudflaredMode=$CF_MODE"',
     'echo "cloudflaredUnit=$CF_UNIT"',
     'echo "cloudflaredDocker=$(echo "$CF_DOCKER_ANY" | cut -d"|" -f1)"',
-    'echo "fluffychatInstalled=$( ( [ -f /var/www/fluffychat/index.html ] ) && echo 1 || echo 0 )"',
-    'echo "fluffychatStandaloneActive=$(systemctl is-active fluffychat-web.service 2>/dev/null | head -n 1 || echo inactive)"',
+    'echo "fluffychatInstalled=$( [ -f /var/www/fluffychat/index.html ] && echo 1 || echo 0 )"',
+    'echo "fluffychatStandaloneActive=$(svc_state fluffychat-web.service)"',
     'echo "fluffychatStandaloneInstalled=$( [ -f /etc/systemd/system/fluffychat-web.service ] && echo 1 || echo 0 )"',
     'echo "fluffychatSiteEnabled=$( [ -L /etc/nginx/sites-enabled/fluffychat ] || [ -f /etc/nginx/sites-enabled/fluffychat ] || [ -f /etc/nginx/conf.d/fluffychat.conf ] && echo 1 || echo 0 )"',
     'FC_SC_PORT=$(grep -E "^Environment=PORT=" /etc/systemd/system/fluffychat-web.service 2>/dev/null | cut -d= -f3 | tr -d " \\r\\n" || true)',
     'FC_NG_PORT=$(grep -hE "^[[:space:]]*listen[[:space:]]+" /etc/nginx/sites-available/fluffychat /etc/nginx/conf.d/fluffychat.conf 2>/dev/null | head -n 1 | grep -oE "[0-9]+" | head -n 1 || true)',
     'echo "fluffychatPort=${FC_SC_PORT:-$FC_NG_PORT}"',
-    'echo "fluffychatHomeserver=$( if [ -f /var/www/fluffychat/config.json ]; then python3 -c "import json; d=json.load(open(\x27/var/www/fluffychat/config.json\x27)); print(d.get(\x27defaultHomeserver\x27) or d.get(\x27presetHomeserver\x27) or \x27\x27)" 2>/dev/null || true; fi )"',
-    'echo "tailscaleIp=$( command -v tailscale >/dev/null 2>&1 && timeout 3 tailscale ip -4 2>/dev/null | head -n 1 || true )"',
+    'FC_HS=$(grep -oE \'"(defaultHomeserver|presetHomeserver)"[[:space:]]*:[[:space:]]*"[^"]*"\' /var/www/fluffychat/config.json 2>/dev/null | head -n 1 | sed -E \'s/.*"([^"]*)"$/\\1/\' || true)',
+    'echo "fluffychatHomeserver=$FC_HS"',
+    'echo "tailscaleIp=$( if [ "$TS_INST" = "1" ] && [ "$TS_ST" = "active" ]; then timeout 2 tailscale ip -4 2>/dev/null | head -n 1 || true; fi )"',
     'echo "sambaInstalled=$( (command -v smbd >/dev/null 2>&1 || [ -f /etc/samba/smb.conf ]) && echo 1 || echo 0 )"',
     'echo "smbdActive=$(svc_state smbd)"',
     'echo "nmbdActive=$(svc_state nmbd)"',
-    'echo "nmcliInstalled=$( command -v nmcli >/dev/null 2>&1 && echo 1 || echo 0 )"',
-    'echo "nmActive=$(svc_state NetworkManager)"',
-    'echo "wifiRadio=$( command -v nmcli >/dev/null 2>&1 && timeout 3 nmcli radio wifi 2>/dev/null | head -n 1 || echo unknown )"',
-    'echo "wifiSsid=$( command -v nmcli >/dev/null 2>&1 && timeout 3 nmcli -t -f ACTIVE,SSID dev wifi 2>/dev/null | grep "^yes:" | head -n 1 | cut -d: -f2- || true )"',
+    'NM_INST=$(command -v nmcli >/dev/null 2>&1 && echo 1 || echo 0)',
+    'echo "nmcliInstalled=$NM_INST"',
+    'NM_ST=$(if [ "$NM_INST" = "1" ]; then svc_state NetworkManager; else echo inactive; fi)',
+    'echo "nmActive=$NM_ST"',
+    'echo "wifiRadio=$( if [ "$NM_INST" = "1" ] && [ "$NM_ST" = "active" ]; then timeout 2 nmcli radio wifi 2>/dev/null | head -n 1 || echo unknown; else echo unknown; fi )"',
+    'echo "wifiSsid=$( if [ "$NM_INST" = "1" ] && [ "$NM_ST" = "active" ]; then timeout 2 nmcli -t -f NAME,TYPE con show --active 2>/dev/null | grep -E ":(802-11-wireless|wifi)$" | head -n 1 | cut -d: -f1 || true; fi )"',
     'btDev=$(ls -1 /sys/class/bluetooth/ 2>/dev/null | head -n 1 || true)',
     'echo "btDevice=$btDev"',
     'echo "btHardware=$( [ -n "$btDev" ] && echo 1 || echo 0 )"',
@@ -140,14 +195,15 @@ async function probeHost(deviceId: string) {
     'if [ "$aapanelWebServer" = "apache" ]; then echo "aapanelVhostCount=$( grep -l "<VirtualHost" /www/server/panel/vhost/apache/*.conf 2>/dev/null | wc -l )"; else echo "aapanelVhostCount=$( ls -1 /www/server/panel/vhost/nginx/*.conf 2>/dev/null | wc -l )"; fi',
     'echo "aapanelWwwrootCount=$( ls -1d /www/wwwroot/* 2>/dev/null | wc -l )"',
     'echo "dockerDataRoot=$( if [ -f /etc/docker/daemon.json ]; then grep -o \'"data-root"[[:space:]]*:[[:space:]]*"[^"]*"\' /etc/docker/daemon.json 2>/dev/null | cut -d\'"\' -f4; fi )"',
+    'DF_OUT=$(df -P -B1 2>/dev/null || true)',
     'echo "===ROOT_DF==="',
-    'df -P -B1 / 2>/dev/null | tail -n 1 || true',
+    'printf "%s\\n" "$DF_OUT" | awk \'$6=="/"{print; exit}\'',
     'echo "===USB_MOUNTS==="',
-    'df -P -B1 2>/dev/null | awk \'$6 ~ /^\\/mnt\\// {print $6"|"$2"|"$3"|"$4"|"$5}\' || true',
+    'printf "%s\\n" "$DF_OUT" | awk \'$6 ~ /^\\/mnt\\// {print $6"|"$2"|"$3"|"$4"|"$5}\'',
     'echo "===PORTS==="',
     'ss -tlnp 2>/dev/null | awk \'NR>1 {print $4"|"$6}\' | grep -E ":(80|443|81|8080)\\|" || true',
     'echo "===CONTAINERS==="',
-    'if command -v docker >/dev/null 2>&1 && [ "$(svc_state docker)" = "active" ]; then timeout 4 docker ps --format "{{.Names}}" 2>/dev/null || true; fi',
+    'if [ -n "$DOCKER_PS_RUN" ]; then printf "%s\\n" "$DOCKER_PS_RUN" | cut -d"|" -f1; fi',
     'echo "===CASAOS_UNITS==="',
     'for u in casaos-gateway casaos-message-bus casaos-local-storage casaos-user-service casaos-app-management casaos; do',
     '  if [ -f "/lib/systemd/system/${u}.service" ] || [ -f "/etc/systemd/system/${u}.service" ]; then echo "$u"; fi',
@@ -391,7 +447,8 @@ router.get('/:id/plugins', async (req, res) => {
   let hostProbe: Awaited<ReturnType<typeof probeHost>> | null = null;
   let probeError: string | null = null;
   try {
-    hostProbe = await probeHost(deviceId);
+    const forceRefresh = req.query.refresh === '1' || req.query.refresh === 'true';
+    hostProbe = await probeHost(deviceId, forceRefresh);
   } catch (err) {
     probeError = err instanceof Error ? err.message : 'Gagal membaca status STB';
   }

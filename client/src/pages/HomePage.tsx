@@ -121,14 +121,14 @@ export function HomePage({
     }
   };
 
-  const loadPlugins = useCallback(async () => {
+  const loadPlugins = useCallback(async (forceRefresh = false) => {
     if (!deviceId) {
       setPlugins([]);
       return;
     }
     setPluginsLoading(true);
     try {
-      const res = await api.listPlugins(deviceId);
+      const res = await api.listPlugins(deviceId, forceRefresh);
       setPlugins(res.plugins);
     } catch {
       // silent fallback on home overview
@@ -545,7 +545,7 @@ export function HomePage({
           </div>
           <div className="flex items-center gap-2">
             <button
-              onClick={() => void loadPlugins()}
+              onClick={() => void loadPlugins(true)}
               disabled={pluginsLoading}
               className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1 text-[11px] font-medium text-slate-300 transition hover:bg-slate-800 disabled:opacity-50"
             >

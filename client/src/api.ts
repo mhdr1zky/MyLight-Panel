@@ -204,6 +204,9 @@ export const api = {
       autoRestartSupported: boolean;
       state: 'idle' | 'downloading' | 'verifying' | 'installing' | 'restarting' | 'error';
       message: string;
+      progressPercent?: number;
+      downloadedBytes?: number;
+      totalBytes?: number;
       targetVersion: string | null;
       lastResult: {
         ok: boolean;
@@ -776,6 +779,24 @@ export const api = {
       `/api/devices/${encodeURIComponent(id)}/files/upload`,
       { method: 'POST', body: JSON.stringify({ dir, name, contentBase64 }) }
     ),
+  uploadFileStream: async (id: string, dir: string, file: File) => {
+    const url = withBasePath(
+      `/api/devices/${encodeURIComponent(id)}/files/upload-stream?dir=${encodeURIComponent(dir)}&name=${encodeURIComponent(file.name)}`
+    );
+    const res = await fetch(url, {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: {
+        'Content-Type': 'application/octet-stream',
+      },
+      body: file,
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      throw new Error(data?.error || `HTTP ${res.status}`);
+    }
+    return data as { ok: true; path: string; sizeBytes: number };
+  },
   getFileDownloadUrl: (id: string, filePath: string) =>
     withBasePath(`/api/devices/${encodeURIComponent(id)}/files/download?path=${encodeURIComponent(filePath)}`),
   mkdir: (id: string, path: string) =>
@@ -887,8 +908,10 @@ export const api = {
       method: 'POST',
     }),
   // Plugins Manager
-  listPlugins: (id: string) =>
-    request<{ plugins: PluginItem[] }>(`/api/devices/${encodeURIComponent(id)}/plugins`),
+  listPlugins: (id: string, refresh = false) =>
+    request<{ plugins: PluginItem[] }>(
+      `/api/devices/${encodeURIComponent(id)}/plugins${refresh ? '?refresh=1' : ''}`
+    ),
   getPluginPreflight: (id: string, pluginId: string) =>
     request<PluginHostPreflight>(
       `/api/devices/${encodeURIComponent(id)}/plugins/${encodeURIComponent(pluginId)}/preflight`

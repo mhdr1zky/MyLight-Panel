@@ -53,6 +53,9 @@ export interface UpdateStatus {
   autoRestartSupported: boolean;
   state: UpdateState;
   message: string;
+  progressPercent: number;
+  downloadedBytes: number;
+  totalBytes: number;
   targetVersion: string | null;
   lastResult: {
     ok: boolean;
@@ -70,6 +73,9 @@ let cachedAtMs = 0;
 let updateLock = false;
 let currentState: UpdateState = 'idle';
 let currentMessage = '';
+let currentProgress = 0;
+let currentDownloadedBytes = 0;
+let currentTotalBytes = 0;
 let currentTargetVersion: string | null = null;
 let lastResult: UpdateStatus['lastResult'] = null;
 let autoTimer: NodeJS.Timeout | null = null;
@@ -485,6 +491,9 @@ export function getUpdateStatus(): UpdateStatus {
     autoRestartSupported: isAutoRestartSupported(),
     state: currentState,
     message: currentMessage,
+    progressPercent: currentProgress,
+    downloadedBytes: currentDownloadedBytes,
+    totalBytes: currentTotalBytes,
     targetVersion: currentTargetVersion,
     lastResult,
     config: loadUpdateConfig(),
@@ -492,7 +501,11 @@ export function getUpdateStatus(): UpdateStatus {
   };
 }
 
-async function downloadToFile(url: string, destPath: string): Promise<void> {
+async function downloadToFile(
+  url: string,
+  destPath: string,
+  onProgress?: (downloadedBytes: number, totalBytes: number) => void
+): Promise<void> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 120000);
   try {
@@ -509,7 +522,16 @@ async function downloadToFile(url: string, destPath: string): Promise<void> {
     if (!res.body) {
       throw new Error('Respons unduhan kosong dari server rilis.');
     }
+    const contentLength = Number(res.headers.get('content-length')) || 0;
     const readable = Readable.fromWeb(res.body as unknown as WebReadableStream<Uint8Array>);
+    if (onProgress) {
+      let downloaded = 0;
+      onProgress(0, contentLength);
+      readable.on('data', (chunk: Buffer) => {
+        downloaded += chunk.length;
+        onProgress(downloaded, contentLength);
+      });
+    }
     await pipeline(readable, fs.createWriteStream(destPath));
   } catch (err) {
     throw new Error(describeNetworkError(err));
@@ -576,6 +598,9 @@ export async function applyUpdate(opts?: { trigger?: 'manual' | 'auto' }): Promi
 
   try {
     currentState = 'downloading';
+    currentProgress = 5;
+    currentDownloadedBytes = 0;
+    currentTotalBytes = 0;
     currentMessage = 'Memeriksa rilis terbaru di GitHub...';
     const check = await checkForUpdates(true);
 
@@ -595,12 +620,25 @@ export async function applyUpdate(opts?: { trigger?: 'manual' | 'auto' }): Promi
     }
 
     currentTargetVersion = check.latestVersion;
+    currentProgress = 10;
+    currentTotalBytes = check.assetSizeBytes || 0;
     currentMessage = `Mengunduh MyLight Panel v${check.latestVersion}...`;
     const tarPath = path.join(tmpDir, ASSET_NAME);
-    await downloadToFile(check.assetUrl, tarPath);
+    await downloadToFile(check.assetUrl, tarPath, (downloaded, total) => {
+      const effectiveTotal = total || check.assetSizeBytes || 0;
+      currentDownloadedBytes = downloaded;
+      currentTotalBytes = effectiveTotal;
+      if (effectiveTotal > 0) {
+        const ratio = Math.min(1, downloaded / effectiveTotal);
+        currentProgress = Math.round(10 + ratio * 55);
+      } else {
+        currentProgress = 35;
+      }
+    });
 
     if (check.checksumUrl) {
       currentState = 'verifying';
+      currentProgress = 70;
       currentMessage = 'Memverifikasi integritas file (SHA-256)...';
       const sumPath = path.join(tmpDir, CHECKSUM_NAME);
       await downloadToFile(check.checksumUrl, sumPath);
@@ -612,6 +650,7 @@ export async function applyUpdate(opts?: { trigger?: 'manual' | 'auto' }): Promi
     }
 
     currentState = 'installing';
+    currentProgress = 80;
     currentMessage = 'Mengekstrak & memasang pembaruan...';
     const stageDir = path.join(tmpDir, 'stage');
     fs.mkdirSync(stageDir, { recursive: true });
@@ -687,6 +726,7 @@ export async function applyUpdate(opts?: { trigger?: 'manual' | 'auto' }): Promi
     }
 
     if (lockChanged) {
+      currentProgress = 88;
       currentMessage = 'Memperbarui dependensi produksi server (mode hemat RAM)...';
       const npmCmd = process.platform === 'win32' ? 'npm.cmd' : 'npm';
       const totalRamMb = Math.floor(os.totalmem() / (1024 * 1024));
@@ -733,6 +773,7 @@ export async function applyUpdate(opts?: { trigger?: 'manual' | 'auto' }): Promi
       : `Berhasil diperbarui dari v${fromVersion} ke v${check.latestVersion}. Silakan restart MyLight Panel untuk memuat versi baru.`;
 
     currentState = autoRestart ? 'restarting' : 'idle';
+    currentProgress = autoRestart ? 95 : 100;
     currentMessage = message;
     lastResult = {
       ok: true,
@@ -762,6 +803,7 @@ export async function applyUpdate(opts?: { trigger?: 'manual' | 'auto' }): Promi
   } catch (err) {
     const errMsg = err instanceof Error ? err.message : 'Gagal memperbarui MyLight Panel';
     currentState = 'error';
+    currentProgress = 0;
     currentMessage = errMsg;
     lastResult = {
       ok: false,

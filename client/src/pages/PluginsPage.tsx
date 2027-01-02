@@ -265,10 +265,10 @@ export function PluginsPage({
   const [casaFormDesc, setCasaFormDesc] = useState('');
   const [casaResetConfirm, setCasaResetConfirm] = useState('');
 
-  const loadPlugins = useCallback(async () => {
+  const loadPlugins = useCallback(async (forceRefresh = false) => {
     setLoading(true);
     try {
-      const res = await api.listPlugins(deviceId);
+      const res = await api.listPlugins(deviceId, forceRefresh);
       setPlugins(res.plugins);
     } catch (err) {
       onNotify('error', err instanceof Error ? err.message : 'Gagal memuat daftar plugin');
@@ -1004,7 +1004,7 @@ export function PluginsPage({
             ))}
           </div>
           <button
-            onClick={() => void loadPlugins()}
+            onClick={() => void loadPlugins(true)}
             disabled={loading}
             className="inline-flex items-center gap-1.5 rounded-xl border border-slate-700 bg-slate-900 px-3 py-2 text-xs font-medium text-slate-200 transition hover:bg-slate-800 disabled:opacity-60"
           >
@@ -1016,6 +1016,26 @@ export function PluginsPage({
 
       {/* Plugin Cards Grid */}
       <div className="grid gap-4 md:grid-cols-2">
+        {loading &&
+          plugins.length === 0 &&
+          Array.from({ length: 6 }).map((_, idx) => (
+            <div
+              key={idx}
+              className="h-44 animate-pulse rounded-2xl border border-slate-800 bg-[#0f172a]/70 p-5"
+            >
+              <div className="flex items-start gap-3">
+                <div className="h-9 w-9 rounded-xl bg-slate-800" />
+                <div className="flex-1 space-y-2">
+                  <div className="h-4 w-40 rounded bg-slate-800" />
+                  <div className="h-3 w-24 rounded bg-slate-800/80" />
+                </div>
+              </div>
+              <div className="mt-4 space-y-2">
+                <div className="h-3 w-full rounded bg-slate-800/70" />
+                <div className="h-3 w-3/4 rounded bg-slate-800/60" />
+              </div>
+            </div>
+          ))}
         {filtered.map((plugin) => {
           const isComingSoon = Boolean(plugin.comingSoon);
           const webLive = plugin.id === 'web-stack' && isWebStackLive(plugin.live) ? plugin.live : null;

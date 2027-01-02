@@ -113,6 +113,12 @@ export function SettingsPage({
   const [updChecking, setUpdChecking] = useState(false);
   const [updApplying, setUpdApplying] = useState(false);
   const [updWaitingRestart, setUpdWaitingRestart] = useState(false);
+  const [updStage, setUpdStage] = useState<
+    'idle' | 'downloading' | 'verifying' | 'installing' | 'restarting' | 'error'
+  >('idle');
+  const [updPercent, setUpdPercent] = useState(0);
+  const [updDownloaded, setUpdDownloaded] = useState(0);
+  const [updTotal, setUpdTotal] = useState(0);
   const [updMsg, setUpdMsg] = useState<{ type: 'ok' | 'err' | 'info'; text: string } | null>(null);
   const [updInfo, setUpdInfo] = useState<{
     latestVersion: string | null;
@@ -201,11 +207,55 @@ export function SettingsPage({
 
   const handleApplyUpdate = async () => {
     setUpdApplying(true);
-    setUpdMsg({ type: 'info', text: 'Mengunduh, memverifikasi SHA-256, dan memasang rilis terbaru...' });
+    setUpdStage('downloading');
+    setUpdPercent(5);
+    setUpdDownloaded(0);
+    setUpdTotal(updInfo?.assetSizeBytes || 0);
+    setUpdMsg({
+      type: 'info',
+      text: 'Memulai pembaruan: menyiapkan unduhan rilis terbaru...',
+    });
+
+    const stageFallbackPct: Record<string, number> = {
+      downloading: 35,
+      verifying: 70,
+      installing: 82,
+      restarting: 95,
+      idle: 100,
+    };
+
+    const statusPoll = setInterval(async () => {
+      try {
+        const st = await api.getUpdateStatus();
+        if (st.state === 'error' || st.state === 'idle') return;
+        setUpdStage(st.state);
+        if (typeof st.progressPercent === 'number' && st.progressPercent > 0) {
+          setUpdPercent((prev) => Math.max(prev, st.progressPercent || 0));
+        } else {
+          const fallback = stageFallbackPct[st.state] ?? 0;
+          setUpdPercent((prev) => Math.max(prev, fallback));
+        }
+        if (typeof st.downloadedBytes === 'number') {
+          setUpdDownloaded(st.downloadedBytes);
+        }
+        if (typeof st.totalBytes === 'number' && st.totalBytes > 0) {
+          setUpdTotal(st.totalBytes);
+        }
+        if (st.message) {
+          setUpdMsg({ type: 'info', text: st.message });
+        }
+      } catch {
+        // Server mungkin sedang restart atau sibuk mengekstrak
+      }
+    }, 900);
+
     try {
       const res = await api.applyUpdate();
-      setUpdMsg({ type: 'ok', text: res.message });
+      clearInterval(statusPoll);
       if (res.restarting) {
+        setUpdStage('restarting');
+        setUpdPercent(95);
+        setUpdMsg({ type: 'ok', text: res.message });
         setUpdWaitingRestart(true);
         const startedAt = Date.now();
         const poll = setInterval(async () => {
@@ -213,6 +263,7 @@ export function SettingsPage({
             clearInterval(poll);
             setUpdWaitingRestart(false);
             setUpdApplying(false);
+            setUpdStage('idle');
             setUpdMsg({
               type: 'info',
               text: 'Restart membutuhkan waktu lebih lama. Silakan muat ulang halaman secara manual.',
@@ -225,6 +276,7 @@ export function SettingsPage({
               const data = await h.json().catch(() => null);
               if (data?.ok) {
                 clearInterval(poll);
+                setUpdPercent(100);
                 window.location.reload();
               }
             }
@@ -233,10 +285,16 @@ export function SettingsPage({
           }
         }, 2000);
       } else {
+        setUpdStage('idle');
+        setUpdPercent(100);
+        setUpdMsg({ type: 'ok', text: res.message });
         setUpdApplying(false);
       }
     } catch (err) {
+      clearInterval(statusPoll);
       setUpdApplying(false);
+      setUpdStage('error');
+      setUpdPercent(0);
       setUpdMsg({ type: 'err', text: err instanceof Error ? err.message : 'Gagal memasang update.' });
     }
   };
@@ -1361,7 +1419,11 @@ export function SettingsPage({
                 disabled={updApplying}
                 className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3.5 py-1.5 text-xs font-semibold text-white transition hover:bg-emerald-500 disabled:opacity-50"
               >
-                <Download className="h-3.5 w-3.5" />
+                {updApplying || updWaitingRestart ? (
+                  <RefreshCw className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <Download className="h-3.5 w-3.5" />
+                )}
                 {updWaitingRestart
                   ? 'Menunggu Restart...'
                   : updApplying
@@ -1454,7 +1516,68 @@ export function SettingsPage({
           </div>
         )}
 
-        {updMsg && (
+        {(updApplying || updWaitingRestart) && (
+          <div className="mt-3 rounded-xl border border-cyan-500/30 bg-cyan-500/5 p-3.5">
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+              <span className="inline-flex items-center gap-2 font-semibold text-cyan-200">
+                <RefreshCw className="h-3.5 w-3.5 animate-spin text-cyan-400" />
+                {updMsg?.text || 'Memperbarui MyLight Panel...'}
+              </span>
+              <span className="font-mono text-[11px] font-semibold text-cyan-300">
+                {updStage === 'downloading' && updTotal > 0 && updDownloaded > 0
+                  ? `${formatBytes(updDownloaded)} / ${formatBytes(updTotal)} · `
+                  : ''}
+                {Math.min(100, Math.max(5, updPercent))}%
+              </span>
+            </div>
+
+            <div className="mt-2.5 h-2 w-full overflow-hidden rounded-full bg-slate-800/90">
+              <div
+                className="h-full rounded-full bg-gradient-to-r from-cyan-500 via-emerald-400 to-cyan-400 transition-all duration-500 ease-out animate-pulse"
+                style={{ width: `${Math.min(100, Math.max(5, updPercent))}%` }}
+              />
+            </div>
+
+            <div className="mt-2.5 grid grid-cols-2 gap-1.5 text-[10px] sm:grid-cols-4">
+              {(
+                [
+                  { key: 'downloading', label: '1. Unduh Paket' },
+                  { key: 'verifying', label: '2. Verifikasi SHA-256' },
+                  { key: 'installing', label: '3. Ekstrak & Pasang' },
+                  { key: 'restarting', label: '4. Restart Server' },
+                ] as const
+              ).map((step, idx) => {
+                const order = ['downloading', 'verifying', 'installing', 'restarting'];
+                const activeIdx = order.indexOf(updStage);
+                const isDone = activeIdx > idx || updPercent >= 100;
+                const isActive = activeIdx === idx && updPercent < 100;
+                return (
+                  <div
+                    key={step.key}
+                    className={`flex items-center gap-1.5 rounded-lg border px-2 py-1 font-medium transition ${
+                      isDone
+                        ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-300'
+                        : isActive
+                          ? 'border-cyan-500/40 bg-cyan-500/15 text-cyan-200'
+                          : 'border-slate-800 bg-slate-900/60 text-slate-500'
+                    }`}
+                  >
+                    {isDone ? (
+                      <CheckCircle2 className="h-3 w-3 shrink-0 text-emerald-400" />
+                    ) : isActive ? (
+                      <RefreshCw className="h-3 w-3 shrink-0 animate-spin text-cyan-300" />
+                    ) : (
+                      <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-slate-600" />
+                    )}
+                    <span className="truncate">{step.label}</span>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        )}
+
+        {updMsg && !(updApplying || updWaitingRestart) && (
           <p
             className={`mt-3 rounded-lg border px-3 py-2 text-xs ${
               updMsg.type === 'ok'
