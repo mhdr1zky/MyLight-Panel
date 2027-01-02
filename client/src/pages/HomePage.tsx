@@ -16,6 +16,7 @@ import {
   PowerOff,
   Puzzle,
   RotateCw,
+  Send,
   ShieldAlert,
   ShieldCheck,
   Square,
@@ -71,6 +72,7 @@ export function HomePage({
   const [plugins, setPlugins] = useState<PluginItem[]>([]);
   const [pluginsLoading, setPluginsLoading] = useState(false);
   const [pluginBusyId, setPluginBusyId] = useState<string | null>(null);
+  const [telegramRefreshKey, setTelegramRefreshKey] = useState(0);
   const [shield, setShield] = useState<AntiCrashShieldStatus | null>(null);
   const [shieldBusy, setShieldBusy] = useState(false);
 
@@ -154,6 +156,9 @@ export function HomePage({
         onNotify('success', `${plugin.shortName} diaktifkan`);
       }
       await loadPlugins();
+      if (plugin.id === 'telegram-notify') {
+        setTelegramRefreshKey((k) => k + 1);
+      }
     } catch (err) {
       onNotify('error', err instanceof Error ? err.message : `Gagal mengubah ${plugin.shortName}`);
     } finally {
@@ -179,6 +184,11 @@ export function HomePage({
     [history, activeIfaceName]
   );
 
+  const telegramPlugin = useMemo(
+    () => plugins.find((p) => p.id === 'telegram-notify') || null,
+    [plugins]
+  );
+
   if (error && !metrics) {
     return (
       <div className="space-y-5">
@@ -196,7 +206,13 @@ export function HomePage({
             sudah benar.
           </p>
         </div>
-        <TelegramBootCard onNotify={onNotify} />
+        {telegramPlugin?.installed && (
+          <TelegramBootCard
+            onNotify={onNotify}
+            refreshKey={telegramRefreshKey}
+            onStatusChange={() => void loadPlugins()}
+          />
+        )}
       </div>
     );
   }
@@ -356,8 +372,14 @@ export function HomePage({
         </div>
       )}
 
-      {/* Notifikasi IP Server ke Telegram (Boot & Internet Monitor) */}
-      <TelegramBootCard onNotify={onNotify} />
+      {/* Notifikasi IP Server ke Telegram — hanya tampil di Home jika plugin terpasang */}
+      {telegramPlugin?.installed && (
+        <TelegramBootCard
+          onNotify={onNotify}
+          refreshKey={telegramRefreshKey}
+          onStatusChange={() => void loadPlugins()}
+        />
+      )}
 
       {/* Row 2: aaPanel Counters + Thermal & Quick Controls */}
       <div className="grid grid-cols-1 gap-4 xl:grid-cols-12">
@@ -564,7 +586,9 @@ export function HomePage({
                           ? Bluetooth
                           : plugin.id === 'tunnel-helper'
                             ? Network
-                            : Puzzle;
+                            : plugin.id === 'telegram-notify'
+                              ? Send
+                              : Puzzle;
               const isBusy = pluginBusyId === plugin.id;
               return (
                 <div

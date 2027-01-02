@@ -215,6 +215,23 @@ export const pluginStore = {
     return readAll().filter((p) => p.deviceId === deviceId);
   },
 
+  listByPlugin(pluginId: string): StoredPluginState[] {
+    return readAll().filter((p) => p.pluginId === pluginId);
+  },
+
+  setEnabledByPlugin(pluginId: string, enabled: boolean): void {
+    const items = readAll();
+    const now = new Date().toISOString();
+    let changed = false;
+    for (let i = 0; i < items.length; i++) {
+      if (items[i].pluginId === pluginId && items[i].installed && items[i].enabled !== enabled) {
+        items[i] = { ...items[i], enabled, updatedAt: now };
+        changed = true;
+      }
+    }
+    if (changed) writeAll(items);
+  },
+
   get(deviceId: string, pluginId: string): StoredPluginState | null {
     return readAll().find((p) => p.deviceId === deviceId && p.pluginId === pluginId) || null;
   },

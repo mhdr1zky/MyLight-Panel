@@ -1,4 +1,11 @@
+import os from 'os';
 import { Router } from 'express';
+import {
+  disconnectTelegram,
+  isTelegramBootMonitorRunning,
+  startTelegramBootNotifier,
+  stopTelegramBootNotifier,
+} from '../notifications/telegramBootNotifier';
 import { getPluginDefinition, PLUGIN_REGISTRY } from '../plugins/registry';
 import { sshPool } from '../ssh/sshPool';
 import { cloudflareStore } from '../store/cloudflareStore';
@@ -13,6 +20,7 @@ import {
   type WebStackConfig,
   type WifiNmcliConfig,
 } from '../store/pluginStore';
+import { telegramBootStore } from '../store/telegramBootStore';
 import { assertValidMountPoint, shellQuote } from '../utils/sanitize';
 
 const router = Router();
@@ -775,6 +783,38 @@ router.get('/:id/plugins', async (req, res) => {
       };
     }
 
+    if (def.id === 'telegram-notify') {
+      const tgCfg = telegramBootStore.getRaw();
+      const connected = telegramBootStore.isConnected(tgCfg);
+      // Jika sudah tersimpan eksplisit (termasuk uninstalled=false), ikuti status itu.
+      // Jika belum pernah tercatat (pengguna lama yang sudah terhubung), anggap terpasang.
+      const installed = saved ? Boolean(saved.installed) : connected;
+      const enabled = installed ? Boolean(tgCfg.enabled) : false;
+      const monitorRunning = isTelegramBootMonitorRunning();
+      return {
+        ...def,
+        installed,
+        enabled,
+        status: !installed ? 'not_installed' : enabled ? 'active' : 'disabled',
+        installedAt: saved?.installedAt || (connected ? tgCfg.connectedAt || null : null),
+        updatedAt: saved?.updatedAt || tgCfg.updatedAt || null,
+        config: {},
+        live: {
+          connected,
+          hasBotToken: Boolean(tgCfg.encryptedBotToken),
+          botUsername: tgCfg.botUsername || '',
+          accountName: tgCfg.accountName || '',
+          accountUsername: tgCfg.accountUsername || '',
+          hostname: os.hostname() || 'localhost',
+          monitorRunning,
+          lastSentAt: tgCfg.lastSentAt || null,
+          lastError: tgCfg.lastError || null,
+          warnings: [],
+        },
+        probeError: null,
+      };
+    }
+
     return {
       ...def,
       installed: Boolean(saved?.installed),
@@ -799,6 +839,60 @@ router.get('/:id/plugins', async (req, res) => {
 
 // 2) Pre-flight check for a plugin
 router.get('/:id/plugins/:pluginId/preflight', async (req, res) => {
+  if (req.params.pluginId === 'telegram-notify') {
+    const tgCfg = telegramBootStore.getRaw();
+    const totalMem = os.totalmem();
+    const freeMem = os.freemem();
+    res.json({
+      os: `${os.type()} ${os.release()} (Host Panel)`,
+      arch: os.arch(),
+      memTotalBytes: totalMem,
+      memAvailBytes: freeMem,
+      rootDisk: { sizeBytes: 0, usedBytes: 0, availBytes: 0, usePercent: 0 },
+      usbMounts: [],
+      nginxInstalled: false,
+      mariadbInstalled: false,
+      phpFpmUnit: 'php8.2-fpm',
+      dockerInstalled: false,
+      casaosInstalled: false,
+      tailscaleInstalled: false,
+      cloudflaredInstalled: false,
+      tailscaleIp: null,
+      sambaInstalled: false,
+      nmcliInstalled: false,
+      wifiSsid: null,
+      casaosPort: null,
+      dockerDataRoot: null,
+      casaosUnits: [],
+      runningContainers: [],
+      busyPorts: [],
+      services: {
+        nginx: 'inactive',
+        mariadb: 'inactive',
+        phpFpm: 'inactive',
+        docker: 'inactive',
+        casaos: 'inactive',
+        tailscaled: 'inactive',
+        cloudflared: 'inactive',
+        smbd: 'inactive',
+        nmbd: 'inactive',
+        networkManager: 'inactive',
+      },
+      webRunning: false,
+      casaosRunning: false,
+      dockerRunning: false,
+      tunnelRunning: false,
+      sambaRunning: false,
+      wifiRunning: false,
+      casaosWarnings: [],
+      dockerWarnings: [],
+      telegramConnected: telegramBootStore.isConnected(tgCfg),
+      telegramEnabled: Boolean(tgCfg.enabled),
+      telegramBotUsername: tgCfg.botUsername || '',
+      telegramMonitorRunning: isTelegramBootMonitorRunning(),
+    });
+    return;
+  }
   try {
     const hostProbe = await probeHost(req.params.id);
     res.json(hostProbe);
@@ -2164,6 +2258,37 @@ router.post('/:id/plugins/:pluginId/install', async (req, res) => {
   }
 
   try {
+    if (pluginId === 'telegram-notify') {
+      const wantStart = req.body?.startNow === true;
+      const tgCfg = telegramBootStore.getRaw();
+      const connected = telegramBootStore.isConnected(tgCfg);
+      const enableNow = wantStart && connected;
+      telegramBootStore.updateSettings({ enabled: enableNow });
+      if (enableNow) {
+        startTelegramBootNotifier();
+      } else {
+        stopTelegramBootNotifier();
+      }
+      const stored = pluginStore.upsert({
+        deviceId,
+        pluginId,
+        installed: true,
+        enabled: enableNow,
+        version: def.version,
+        config: {},
+      });
+      const installLogs = [
+        'Plugin Notifikasi IP Telegram berhasil dipasang dan akan tampil di Home.',
+        enableNow
+          ? 'Monitor Telegram diaktifkan.'
+          : wantStart && !connected
+            ? 'Bot Telegram belum terhubung — monitor tetap OFF (0 beban RAM) sampai Anda menghubungkan Telegram.'
+            : 'Monitor Telegram default OFF agar tidak memakan RAM. Aktifkan kapan saja dari Home atau halaman Plugins.',
+      ];
+      res.json({ ok: true, plugin: stored, output: installLogs.join('\n') });
+      return;
+    }
+
     const logs: string[] = [];
     const probe = await probeHost(deviceId);
     const startNow = req.body?.startNow !== false;
@@ -2564,6 +2689,21 @@ async function ensureSavedPlugin(deviceId: string, pluginId: string, defaultEnab
   let saved = pluginStore.get(deviceId, pluginId);
   if (saved) return saved;
 
+  if (pluginId === 'telegram-notify') {
+    const tgCfg = telegramBootStore.getRaw();
+    if (telegramBootStore.isConnected(tgCfg)) {
+      return pluginStore.upsert({
+        deviceId,
+        pluginId,
+        installed: true,
+        enabled: Boolean(tgCfg.enabled),
+        version: def.version,
+        config: {},
+      });
+    }
+    return null;
+  }
+
   const probe = await probeHost(deviceId);
   if (pluginId === 'web-stack' && (probe.nginxInstalled || probe.mariadbInstalled)) {
     saved = pluginStore.upsert({
@@ -2674,12 +2814,34 @@ router.post('/:id/plugins/:pluginId/enable', async (req, res) => {
   const { id: deviceId, pluginId } = req.params;
   try {
     const saved = await ensureSavedPlugin(deviceId, pluginId, false);
-    if (!saved) {
+    if (!saved || !saved.installed) {
       res.status(400).json({ error: 'Plugin belum terpasang. Silakan Install terlebih dahulu.' });
       return;
     }
 
     const logs: string[] = [];
+
+    if (pluginId === 'telegram-notify') {
+      const tgCfg = telegramBootStore.updateSettings({ enabled: true });
+      const connected = telegramBootStore.isConnected(tgCfg);
+      if (connected) {
+        startTelegramBootNotifier();
+        logs.push('Monitor Notifikasi IP Telegram diaktifkan.');
+      } else {
+        stopTelegramBootNotifier();
+        logs.push(
+          'Plugin Telegram diaktifkan. Hubungkan Bot Token dari Home/Kelola Telegram agar monitor mulai berjalan.'
+        );
+      }
+      pluginStore.setEnabledByPlugin('telegram-notify', true);
+      const updated = pluginStore.upsert({
+        ...saved,
+        installed: true,
+        enabled: true,
+      });
+      res.json({ ok: true, plugin: updated, output: logs.join('\n') });
+      return;
+    }
 
     if (pluginId === 'web-stack') {
       const cfg = sanitizeWebStackConfig(saved.config as Partial<WebStackConfig>);
@@ -2803,7 +2965,7 @@ router.post('/:id/plugins/:pluginId/disable', async (req, res) => {
   const { id: deviceId, pluginId } = req.params;
   try {
     const saved = await ensureSavedPlugin(deviceId, pluginId, true);
-    if (!saved) {
+    if (!saved || !saved.installed) {
       res.status(400).json({ error: 'Plugin belum terpasang.' });
       return;
     }
@@ -2811,6 +2973,24 @@ router.post('/:id/plugins/:pluginId/disable', async (req, res) => {
     const logs: string[] = [];
     const dropCache = Boolean(req.body?.dropCache);
     let nextConfig = saved.config;
+
+    if (pluginId === 'telegram-notify') {
+      telegramBootStore.updateSettings({ enabled: false });
+      stopTelegramBootNotifier();
+      pluginStore.setEnabledByPlugin('telegram-notify', false);
+      const updated = pluginStore.upsert({
+        ...saved,
+        installed: true,
+        enabled: false,
+      });
+      res.json({
+        ok: true,
+        plugin: updated,
+        output:
+          'Notifikasi IP Telegram dinonaktifkan — monitor & timer dihentikan penuh (tidak memakan RAM).',
+      });
+      return;
+    }
 
     if (pluginId === 'web-stack') {
       const cfg = sanitizeWebStackConfig(saved.config as Partial<WebStackConfig>);
@@ -2975,6 +3155,36 @@ router.delete('/:id/plugins/:pluginId', async (req, res) => {
     if (pluginId === 'cloudflare-tunnel' && req.body?.purgeApps) {
       cloudflareStore.clearApiAuth(deviceId);
       logs.push('Kredensial Cloudflare API Token yang tersimpan telah dihapus.');
+    }
+
+    if (pluginId === 'telegram-notify') {
+      if (purgeApps) {
+        await disconnectTelegram();
+        pluginStore.remove(deviceId, pluginId);
+        logs.push('Kredensial & koneksi Bot Telegram telah dihapus.');
+        logs.push('Monitor & timer Telegram dihentikan penuh (0 beban RAM).');
+      } else {
+        const def = getPluginDefinition('telegram-notify');
+        pluginStore.upsert({
+          deviceId,
+          pluginId,
+          installed: false,
+          enabled: false,
+          version: def?.version || '1.0.0',
+          config: {},
+        });
+        const anyOtherInstalled = pluginStore
+          .listByPlugin('telegram-notify')
+          .some((p) => p.deviceId !== deviceId && p.installed);
+        if (!anyOtherInstalled) {
+          telegramBootStore.updateSettings({ enabled: false });
+          stopTelegramBootNotifier();
+          logs.push('Monitor & timer Telegram dihentikan penuh (0 beban RAM).');
+        }
+        logs.push('Plugin Notifikasi IP Telegram disembunyikan dari Home.');
+      }
+      res.json({ ok: true, output: logs.join('\n') });
+      return;
     }
 
     pluginStore.remove(deviceId, pluginId);

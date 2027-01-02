@@ -19,9 +19,17 @@ import type { TelegramBootPendingLogin, TelegramBootStatusResponse } from '../ty
 
 interface TelegramBootCardProps {
   onNotify: (type: 'success' | 'error', msg: string) => void;
+  onStatusChange?: () => void;
+  refreshKey?: number;
+  embedded?: boolean;
 }
 
-export function TelegramBootCard({ onNotify }: TelegramBootCardProps) {
+export function TelegramBootCard({
+  onNotify,
+  onStatusChange,
+  refreshKey,
+  embedded = false,
+}: TelegramBootCardProps) {
   const [status, setStatus] = useState<TelegramBootStatusResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
@@ -55,7 +63,7 @@ export function TelegramBootCard({ onNotify }: TelegramBootCardProps) {
 
   useEffect(() => {
     void loadStatus(false);
-  }, [loadStatus]);
+  }, [loadStatus, refreshKey]);
 
   // Poll Telegram pairing session every 2.5s while waiting for /start
   useEffect(() => {
@@ -75,6 +83,7 @@ export function TelegramBootCard({ onNotify }: TelegramBootCardProps) {
           setBotToken('');
           setManualChatId('');
           setStatus(res.data);
+          onStatusChange?.();
           onNotify('success', 'Telegram terhubung! IP server otomatis dikirim saat online.');
         } else if (res.status === 'expired') {
           setPending(null);
@@ -140,6 +149,7 @@ export function TelegramBootCard({ onNotify }: TelegramBootCardProps) {
       setManualMode(false);
       setBotToken('');
       setManualChatId('');
+      onStatusChange?.();
       onNotify('success', 'Telegram berhasil dihubungkan & IP server telah dikirim!');
     } catch (err) {
       onNotify('error', err instanceof Error ? err.message : 'Gagal menghubungkan Telegram');
@@ -154,11 +164,12 @@ export function TelegramBootCard({ onNotify }: TelegramBootCardProps) {
     try {
       const next = await api.updateTelegramBootSettings({ enabled: !status.enabled });
       setStatus(next);
+      onStatusChange?.();
       onNotify(
         'success',
         next.enabled
           ? 'Notifikasi IP Telegram diaktifkan'
-          : 'Notifikasi IP Telegram dinonaktifkan'
+          : 'Notifikasi IP Telegram dinonaktifkan (monitor dihentikan, 0 beban RAM)'
       );
     } catch (err) {
       onNotify('error', err instanceof Error ? err.message : 'Gagal mengubah status notifikasi');
@@ -199,6 +210,7 @@ export function TelegramBootCard({ onNotify }: TelegramBootCardProps) {
       setPanelOpen(false);
       setBotToken('');
       setManualChatId('');
+      onStatusChange?.();
       onNotify('success', 'Koneksi Telegram diputuskan');
     } catch (err) {
       onNotify('error', err instanceof Error ? err.message : 'Gagal memutuskan Telegram');
@@ -229,10 +241,14 @@ export function TelegramBootCard({ onNotify }: TelegramBootCardProps) {
     manual: 'manual',
   };
 
+  const cardClass = embedded
+    ? 'rounded-xl border border-slate-800/90 bg-slate-950/60 px-4 py-3'
+    : 'rounded-2xl border border-slate-800/90 bg-[#0f172a]/90 px-4 py-3';
+
   // Connected compact card
   if (status.connected) {
     return (
-      <div className="rounded-2xl border border-slate-800/90 bg-[#0f172a]/90 px-4 py-3">
+      <div className={cardClass}>
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex min-w-0 items-center gap-3">
             <div
@@ -256,7 +272,7 @@ export function TelegramBootCard({ onNotify }: TelegramBootCardProps) {
                       : 'bg-slate-800 text-slate-400'
                   }`}
                 >
-                  {status.enabled ? 'Aktif' : 'Nonaktif'}
+                  {status.enabled ? 'Aktif' : 'Nonaktif · Hemat RAM'}
                 </span>
               </div>
               <div className="mt-0.5 truncate text-[11px] text-slate-400">
@@ -326,25 +342,32 @@ export function TelegramBootCard({ onNotify }: TelegramBootCardProps) {
         </div>
 
         <div className="mt-2.5 flex flex-wrap items-center gap-2 border-t border-slate-800/80 pt-2.5 text-[11px]">
-          <span
-            className={`inline-flex items-center gap-1 rounded-lg border px-2 py-0.5 font-medium ${
-              status.internetOnline
-                ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-300'
-                : 'border-rose-500/30 bg-rose-500/10 text-rose-300'
-            }`}
-          >
-            {status.internetOnline ? (
-              <>
-                <Wifi className="h-3 w-3" />
-                Internet Online
-              </>
-            ) : (
-              <>
-                <WifiOff className="h-3 w-3" />
-                Offline
-              </>
-            )}
-          </span>
+          {status.enabled ? (
+            <span
+              className={`inline-flex items-center gap-1 rounded-lg border px-2 py-0.5 font-medium ${
+                status.internetOnline
+                  ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-300'
+                  : 'border-rose-500/30 bg-rose-500/10 text-rose-300'
+              }`}
+            >
+              {status.internetOnline ? (
+                <>
+                  <Wifi className="h-3 w-3" />
+                  Internet Online
+                </>
+              ) : (
+                <>
+                  <WifiOff className="h-3 w-3" />
+                  Offline
+                </>
+              )}
+            </span>
+          ) : (
+            <span className="inline-flex items-center gap-1 rounded-lg border border-slate-700/80 bg-slate-900/80 px-2 py-0.5 font-medium text-slate-400">
+              <PowerOff className="h-3 w-3" />
+              Monitor OFF (0 RAM)
+            </span>
+          )}
 
           {status.currentIps.local.length > 0 && (
             <span className="rounded-lg border border-slate-700/80 bg-slate-900/80 px-2 py-0.5 font-mono text-slate-200">
@@ -374,6 +397,46 @@ export function TelegramBootCard({ onNotify }: TelegramBootCardProps) {
           </label>
         </div>
 
+        {status.enabled &&
+          ((status.tailscaleHttpsUrls && status.tailscaleHttpsUrls.length > 0) ||
+            (status.publicHttpsUrls && status.publicHttpsUrls.length > 0) ||
+            status.tailscaleDns) && (
+            <div className="mt-2 flex flex-wrap items-center gap-2 text-[11px]">
+              {status.tailscaleHttpsUrls &&
+                status.tailscaleHttpsUrls.slice(0, 2).map((url) => (
+                  <a
+                    key={url}
+                    href={url}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1 rounded-lg border border-cyan-500/30 bg-cyan-500/10 px-2 py-0.5 font-mono text-cyan-200 transition hover:bg-cyan-500/20"
+                  >
+                    <ExternalLink className="h-3 w-3 shrink-0" />
+                    <span className="truncate">Tailscale HTTPS: {url}</span>
+                  </a>
+                ))}
+              {status.publicHttpsUrls &&
+                status.publicHttpsUrls.slice(0, 2).map((url) => (
+                  <a
+                    key={url}
+                    href={url}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1 rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-2 py-0.5 font-mono text-emerald-200 transition hover:bg-emerald-500/20"
+                  >
+                    <Globe className="h-3 w-3 shrink-0" />
+                    <span className="truncate">Publik HTTPS: {url}</span>
+                  </a>
+                ))}
+              {(!status.tailscaleHttpsUrls || status.tailscaleHttpsUrls.length === 0) &&
+                status.tailscaleDns && (
+                  <span className="rounded-lg border border-slate-700/80 bg-slate-900/80 px-2 py-0.5 font-mono text-slate-300">
+                    DNS: {status.tailscaleDns}
+                  </span>
+                )}
+            </div>
+          )}
+
         {(status.lastSentAt || status.lastError) && (
           <div className="mt-1.5 flex flex-wrap items-center justify-between gap-2 text-[10px]">
             {status.lastSentAt ? (
@@ -395,7 +458,7 @@ export function TelegramBootCard({ onNotify }: TelegramBootCardProps) {
 
   // Disconnected compact card with inline 1-click pairing flow
   return (
-    <div className="rounded-2xl border border-slate-800/90 bg-[#0f172a]/90 px-4 py-3">
+    <div className={cardClass}>
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex min-w-0 items-center gap-3">
           <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-cyan-500/25 bg-cyan-500/10 text-cyan-400">

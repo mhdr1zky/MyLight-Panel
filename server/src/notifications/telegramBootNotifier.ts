@@ -1,13 +1,20 @@
+import { execFile } from 'child_process';
 import crypto from 'crypto';
+import fs from 'fs';
 import os from 'os';
+import path from 'path';
+import { promisify } from 'util';
 import { getActiveGateCode } from '../auth';
+import { pluginStore } from '../store/pluginStore';
 import {
   type TelegramBootIpsSnapshot,
   type TelegramBootReason,
   telegramBootStore,
 } from '../store/telegramBootStore';
-import { getConfiguredBasePath } from '../utils/basePath';
+import { getConfiguredBasePath, normalizeBasePath } from '../utils/basePath';
 import { getSuggestedPanelUrls } from '../utils/panelSettings';
+
+const execFileAsync = promisify(execFile);
 
 const BOT_TOKEN_REGEX = /^\d+:[A-Za-z0-9_-]{20,}$/;
 const CHAT_ID_REGEX = /^(?:-?\d{5,20}|@[A-Za-z0-9_]{5,})$/;
@@ -27,6 +34,9 @@ const LOGIN_TTL_MS = 5 * 60_000;
 export interface ServerIpsStatus extends TelegramBootIpsSnapshot {
   internetOnline: boolean;
   hostname: string;
+  tailscaleDns: string | null;
+  tailscaleHttpsUrls: string[];
+  publicHttpsUrls: string[];
   checkedAt: string;
 }
 
@@ -58,7 +68,11 @@ export interface TelegramBootPublicStatus {
   internetOnline: boolean;
   currentIps: TelegramBootIpsSnapshot;
   panelUrls: string[];
+  tailscaleDns: string | null;
+  tailscaleHttpsUrls: string[];
+  publicHttpsUrls: string[];
   bootNotifiedThisRun: boolean;
+  monitorRunning: boolean;
   pendingLogin: PendingLoginPublic | null;
   updatedAt: string;
 }
@@ -119,10 +133,243 @@ function isTailscaleIp(ip: string): boolean {
   return parts[0] === 100 && parts[1] >= 64 && parts[1] <= 127;
 }
 
-function ipSignature(ips: TelegramBootIpsSnapshot): string {
+function ipSignature(ips: {
+  local: string[];
+  tailscale: string[];
+  publicIp: string | null;
+  tailscaleHttpsUrls?: string[];
+  publicHttpsUrls?: string[];
+}): string {
   const local = [...ips.local].sort().join(',');
   const tailscale = [...ips.tailscale].sort().join(',');
-  return `${local}|${tailscale}|${ips.publicIp || ''}`;
+  const tsHttps = [...(ips.tailscaleHttpsUrls || [])].sort().join(',');
+  const pubHttps = [...(ips.publicHttpsUrls || [])].sort().join(',');
+  return `${local}|${tailscale}|${ips.publicIp || ''}|${tsHttps}|${pubHttps}`;
+}
+
+function getPanelPortAndHost(): { port: number; host: string; gateCode: string; basePath: string } {
+  return {
+    port: Number(process.env.PORT) || 4100,
+    host: process.env.HOST || '127.0.0.1',
+    gateCode: getActiveGateCode(),
+    basePath: getConfiguredBasePath(),
+  };
+}
+
+function appendGateToRouteUrl(
+  origin: string,
+  routePath: string,
+  basePath: string,
+  gateCode: string
+): string {
+  const cleanOrigin = origin.replace(/\/+$/, '');
+  const cleanRoute =
+    routePath && routePath !== '/' ? `/${routePath.replace(/^\/+|\/+$/g, '')}` : '';
+  const normBase = normalizeBasePath(basePath);
+  const pathPart =
+    cleanRoute || (normBase && normBase !== '/' ? normBase : '');
+  const safeGate = gateCode ? `/${gateCode.replace(/^\/+|\/+$/g, '')}` : '';
+  if (safeGate) {
+    return `${cleanOrigin}${pathPart}${safeGate}`;
+  }
+  return pathPart ? `${cleanOrigin}${pathPart}/` : cleanOrigin;
+}
+
+function proxyTargetMatchesPort(target: string, port: number, extraIps: string[]): boolean {
+  const trimmed = target.trim();
+  if (!trimmed) return false;
+  const candidateHosts = new Set([
+    '127.0.0.1',
+    'localhost',
+    '::1',
+    '[::1]',
+    '0.0.0.0',
+    ...extraIps,
+  ]);
+  try {
+    const withScheme = /^https?:\/\//i.test(trimmed) ? trimmed : `http://${trimmed}`;
+    const u = new URL(withScheme);
+    const targetPort = u.port ? Number(u.port) : u.protocol === 'https:' ? 443 : 80;
+    const targetHost = u.hostname.toLowerCase();
+    return targetPort === port && candidateHosts.has(targetHost);
+  } catch {
+    const re = new RegExp(`(?:127\\.0\\.0\\.1|localhost|\\[::1\\]|0\\.0\\.0\\.0):${port}(?:\\b|/)`, 'i');
+    return re.test(trimmed);
+  }
+}
+
+async function detectTailscaleAccessUrls(
+  port: number,
+  basePath: string,
+  gateCode: string,
+  localIps: string[],
+  tailscaleIps: string[]
+): Promise<{
+  tailscaleDns: string | null;
+  tailscaleHttpsUrls: string[];
+  publicHttpsUrls: string[];
+}> {
+  let tailscaleDns: string | null = null;
+  const tailscaleSet = new Set<string>();
+  const publicSet = new Set<string>();
+
+  try {
+    const { stdout } = await execFileAsync('tailscale', ['status', '--json'], {
+      timeout: 4000,
+      windowsHide: true,
+    });
+    const parsed = JSON.parse(String(stdout || '{}')) as { Self?: { DNSName?: string } };
+    const dns = String(parsed?.Self?.DNSName || '').trim().replace(/\.+$/, '');
+    if (dns) tailscaleDns = dns;
+  } catch {
+    // tailscale CLI not installed or not running
+  }
+
+  try {
+    const { stdout } = await execFileAsync('tailscale', ['serve', 'status', '--json'], {
+      timeout: 4000,
+      windowsHide: true,
+    });
+    const raw = String(stdout || '').trim();
+    if (raw) {
+      const parsed = JSON.parse(raw) as {
+        Web?: Record<
+          string,
+          { Handlers?: Record<string, { Proxy?: string; Path?: string; Text?: string }> }
+        >;
+        AllowFunnel?: Record<string, boolean>;
+      };
+      const web = parsed?.Web || {};
+      const allowFunnel = parsed?.AllowFunnel || {};
+      const matchIps = [...localIps, ...tailscaleIps];
+
+      for (const [hostPort, cfg] of Object.entries(web)) {
+        const portMatch = hostPort.match(/:(\d+)$/);
+        const httpsPort = portMatch ? Number(portMatch[1]) : 443;
+        const baseHost = (hostPort.replace(/:\d+$/, '').replace(/\.+$/, '') || tailscaleDns || '').trim();
+        if (!baseHost) continue;
+        const portSuffix = httpsPort === 443 ? '' : `:${httpsPort}`;
+        const origin = `https://${baseHost}${portSuffix}`;
+        const isFunnel = Boolean(allowFunnel[hostPort]);
+        const handlers = cfg?.Handlers || {};
+
+        for (const [routePath, handler] of Object.entries(handlers)) {
+          const proxy = String(handler?.Proxy || '');
+          if (!proxyTargetMatchesPort(proxy, port, matchIps)) continue;
+          const url = appendGateToRouteUrl(origin, routePath, basePath, gateCode);
+          if (isFunnel) {
+            publicSet.add(url);
+          } else {
+            tailscaleSet.add(url);
+          }
+        }
+      }
+    }
+  } catch {
+    // tailscale serve not available or empty
+  }
+
+  return {
+    tailscaleDns,
+    tailscaleHttpsUrls: Array.from(tailscaleSet),
+    publicHttpsUrls: Array.from(publicSet),
+  };
+}
+
+function detectCloudflaredPublicUrls(
+  port: number,
+  basePath: string,
+  gateCode: string,
+  localIps: string[],
+  tailscaleIps: string[]
+): string[] {
+  const publicSet = new Set<string>();
+  const matchIps = [...localIps, ...tailscaleIps];
+
+  const envPublic = String(process.env.MYLIGHT_PUBLIC_URL || '').trim();
+  if (envPublic) {
+    for (const part of envPublic.split(',')) {
+      const cleaned = part.trim().replace(/\/+$/, '');
+      if (/^https?:\/\//i.test(cleaned)) {
+        publicSet.add(gateCode && !cleaned.endsWith(`/${gateCode}`) ? `${cleaned}/${gateCode}` : cleaned);
+      }
+    }
+  }
+
+  const candidates = [
+    '/etc/cloudflared/config.yml',
+    '/etc/cloudflared/config.yaml',
+    '/root/.cloudflared/config.yml',
+    '/root/.cloudflared/config.yaml',
+    path.join(os.homedir(), '.cloudflared', 'config.yml'),
+    path.join(os.homedir(), '.cloudflared', 'config.yaml'),
+  ];
+
+  const seenPaths = new Set<string>();
+  for (const filePath of candidates) {
+    if (seenPaths.has(filePath)) continue;
+    seenPaths.add(filePath);
+    let content = '';
+    try {
+      if (!fs.existsSync(filePath)) continue;
+      content = fs.readFileSync(filePath, 'utf8');
+    } catch {
+      continue;
+    }
+
+    let inIngress = false;
+    let curHost = '';
+    let curPath = '';
+    let curService = '';
+
+    const flushEntry = () => {
+      if (curHost && curService && proxyTargetMatchesPort(curService, port, matchIps)) {
+        const origin = `https://${curHost.replace(/^https?:\/\//i, '').replace(/\/+$/, '')}`;
+        publicSet.add(appendGateToRouteUrl(origin, curPath, basePath, gateCode));
+      }
+      curHost = '';
+      curPath = '';
+      curService = '';
+    };
+
+    for (const rawLine of content.split(/\r?\n/)) {
+      const line = rawLine.replace(/#.*$/, '').trimEnd();
+      if (!line.trim()) continue;
+      if (/^ingress\s*:/i.test(line.trim())) {
+        inIngress = true;
+        continue;
+      }
+      if (!inIngress) continue;
+      if (/^[A-Za-z0-9_-]+\s*:/.test(line) && !/^\s/.test(line)) {
+        flushEntry();
+        inIngress = false;
+        continue;
+      }
+      const itemStart = /^\s*-\s*(.*)$/.exec(line);
+      if (itemStart) {
+        flushEntry();
+        const rest = itemStart[1].trim();
+        const hm = /^hostname\s*:\s*(.+)$/i.exec(rest);
+        const pm = /^path\s*:\s*(.+)$/i.exec(rest);
+        const sm = /^service\s*:\s*(.+)$/i.exec(rest);
+        if (hm) curHost = hm[1].trim().replace(/^['"]|['"]$/g, '');
+        if (pm) curPath = pm[1].trim().replace(/^['"]|['"]$/g, '');
+        if (sm) curService = sm[1].trim().replace(/^['"]|['"]$/g, '');
+        continue;
+      }
+      const kv = /^\s+(hostname|path|service)\s*:\s*(.+)$/i.exec(line);
+      if (kv) {
+        const key = kv[1].toLowerCase();
+        const val = kv[2].trim().replace(/^['"]|['"]$/g, '');
+        if (key === 'hostname') curHost = val;
+        if (key === 'path') curPath = val;
+        if (key === 'service') curService = val;
+      }
+    }
+    flushEntry();
+  }
+
+  return Array.from(publicSet);
 }
 
 function readLocalNetworkIps(): { local: string[]; tailscale: string[] } {
@@ -195,7 +442,13 @@ export async function collectServerIps(force = false): Promise<ServerIpsStatus> 
   }
 
   const { local, tailscale } = readLocalNetworkIps();
-  const publicIp = await fetchPublicIp();
+  const { port, gateCode, basePath } = getPanelPortAndHost();
+  const [publicIp, tsInfo] = await Promise.all([
+    fetchPublicIp(),
+    detectTailscaleAccessUrls(port, basePath, gateCode, local, tailscale),
+  ]);
+  const cfPublicUrls = detectCloudflaredPublicUrls(port, basePath, gateCode, local, tailscale);
+  const publicHttpsUrls = Array.from(new Set([...tsInfo.publicHttpsUrls, ...cfPublicUrls]));
   const internetOnline = publicIp !== null ? true : await checkTelegramReachable();
 
   const data: ServerIpsStatus = {
@@ -204,6 +457,9 @@ export async function collectServerIps(force = false): Promise<ServerIpsStatus> 
     publicIp,
     internetOnline,
     hostname: os.hostname() || 'localhost',
+    tailscaleDns: tsInfo.tailscaleDns,
+    tailscaleHttpsUrls: tsInfo.tailscaleHttpsUrls,
+    publicHttpsUrls,
     checkedAt: new Date().toISOString(),
   };
 
@@ -215,10 +471,7 @@ export async function collectServerIps(force = false): Promise<ServerIpsStatus> 
 }
 
 function getPanelUrls(): string[] {
-  const port = Number(process.env.PORT) || 4100;
-  const host = process.env.HOST || '127.0.0.1';
-  const gateCode = getActiveGateCode();
-  const basePath = getConfiguredBasePath();
+  const { port, host, gateCode, basePath } = getPanelPortAndHost();
   return getSuggestedPanelUrls(port, host, gateCode, basePath);
 }
 
@@ -238,14 +491,35 @@ function buildIpMessage(reason: TelegramBootReason, ips: ServerIpsStatus): strin
   ];
 
   if (ips.tailscale.length > 0) {
-    lines.push(`🔒 Tailscale: ${ips.tailscale.join(', ')}`);
+    const dnsSuffix = ips.tailscaleDns ? ` (${ips.tailscaleDns})` : '';
+    lines.push(`🔒 Tailscale: ${ips.tailscale.join(', ')}${dnsSuffix}`);
   }
 
   lines.push(`🌍 IP Publik: ${ips.publicIp || 'Tidak terdeteksi'}`);
 
-  const urls = getPanelUrls().slice(0, 2);
-  if (urls.length > 0) {
-    lines.push(`🔗 Panel: ${urls.join(' | ')}`);
+  const allUrls = getPanelUrls();
+  const { port, host, gateCode, basePath } = getPanelPortAndHost();
+  const suffix = gateCode
+    ? `${normalizeBasePath(basePath)}/${gateCode}`
+    : normalizeBasePath(basePath)
+      ? `${normalizeBasePath(basePath)}/`
+      : '';
+  const isLocalOnlyBind = host === '127.0.0.1' || host === 'localhost' || host === '::1';
+
+  const localPanelUrls = allUrls.filter((u) => !ips.tailscale.some((ip) => u.includes(`//${ip}:`)));
+  if (localPanelUrls.length > 0 && (!isLocalOnlyBind || (ips.tailscaleHttpsUrls.length === 0 && ips.publicHttpsUrls.length === 0))) {
+    lines.push(`🔗 Panel (Lokal): ${localPanelUrls.slice(0, 2).join(' | ')}`);
+  }
+
+  if (ips.tailscaleHttpsUrls.length > 0) {
+    lines.push(`🔒 Via Tailscale (HTTPS): ${ips.tailscaleHttpsUrls.slice(0, 2).join(' | ')}`);
+  } else if (!isLocalOnlyBind && ips.tailscale.length > 0) {
+    const tsHttpUrls = ips.tailscale.slice(0, 2).map((ip) => `http://${ip}:${port}${suffix}`);
+    lines.push(`🔒 Via Tailscale: ${tsHttpUrls.join(' | ')}`);
+  }
+
+  if (ips.publicHttpsUrls.length > 0) {
+    lines.push(`🌍 Via Publik (HTTPS): ${ips.publicHttpsUrls.slice(0, 2).join(' | ')}`);
   }
 
   lines.push(`⏱ Waktu: ${new Date().toLocaleString('id-ID')}`);
@@ -318,8 +592,26 @@ export async function getTelegramBootPublicStatus(
   forceIpRefresh = false
 ): Promise<TelegramBootPublicStatus> {
   const cfg = telegramBootStore.getRaw();
-  const ips = await collectServerIps(forceIpRefresh);
   const connected = telegramBootStore.isConnected(cfg);
+  let ips: ServerIpsStatus;
+
+  if (!forceIpRefresh && !cfg.enabled) {
+    // Saat plugin/notifikasi nonaktif, hindari request HTTP eksternal & cache IP di RAM
+    const { local, tailscale } = readLocalNetworkIps();
+    ips = {
+      local,
+      tailscale,
+      publicIp: null,
+      internetOnline: false,
+      hostname: os.hostname() || 'localhost',
+      tailscaleDns: null,
+      tailscaleHttpsUrls: [],
+      publicHttpsUrls: [],
+      checkedAt: new Date().toISOString(),
+    };
+  } else {
+    ips = await collectServerIps(forceIpRefresh);
+  }
 
   return {
     enabled: cfg.enabled,
@@ -344,7 +636,11 @@ export async function getTelegramBootPublicStatus(
       publicIp: ips.publicIp,
     },
     panelUrls: getPanelUrls(),
+    tailscaleDns: ips.tailscaleDns,
+    tailscaleHttpsUrls: ips.tailscaleHttpsUrls,
+    publicHttpsUrls: ips.publicHttpsUrls,
     bootNotifiedThisRun: bootNotified,
+    monitorRunning: isTelegramBootMonitorRunning(),
     pendingLogin: getPendingPublic(),
     updatedAt: cfg.updatedAt,
   };
@@ -489,6 +785,8 @@ export async function pollTelegramLogin(
       bootNotified = true;
       wasOnline = ips.internetOnline;
       lastKnownSignature = ipSignature(ips);
+      pluginStore.setEnabledByPlugin('telegram-notify', true);
+      startTelegramBootNotifier();
 
       return {
         status: 'connected',
@@ -555,6 +853,8 @@ export async function connectTelegramManual(
   bootNotified = true;
   wasOnline = ips.internetOnline;
   lastKnownSignature = ipSignature(ips);
+  pluginStore.setEnabledByPlugin('telegram-notify', true);
+  startTelegramBootNotifier();
 
   return getTelegramBootPublicStatus(false);
 }
@@ -607,7 +907,15 @@ export async function updateTelegramBootSettings(input: {
   enabled?: boolean;
   notifyOnIpChange?: boolean;
 }): Promise<TelegramBootPublicStatus> {
-  telegramBootStore.updateSettings(input);
+  const next = telegramBootStore.updateSettings(input);
+  if (input.enabled !== undefined) {
+    pluginStore.setEnabledByPlugin('telegram-notify', next.enabled);
+    if (next.enabled && telegramBootStore.isConnected(next)) {
+      startTelegramBootNotifier();
+    } else {
+      stopTelegramBootNotifier();
+    }
+  }
   return getTelegramBootPublicStatus(false);
 }
 
@@ -618,7 +926,24 @@ export async function disconnectTelegram(): Promise<TelegramBootPublicStatus> {
   lastKnownSignature = null;
   bootRetryCount = 0;
   telegramBootStore.disconnect();
+  pluginStore.setEnabledByPlugin('telegram-notify', false);
+  stopTelegramBootNotifier();
   return getTelegramBootPublicStatus(false);
+}
+
+export function isTelegramBootMonitorRunning(): boolean {
+  return monitorStarted || monitorTimer !== null;
+}
+
+export function stopTelegramBootNotifier(): void {
+  if (monitorTimer) {
+    clearTimeout(monitorTimer);
+    monitorTimer = null;
+  }
+  monitorStarted = false;
+  cachedIps = null;
+  pendingLogin = null;
+  bootRetryCount = 0;
 }
 
 function scheduleNextTick(delayMs: number): void {
@@ -636,14 +961,17 @@ async function monitorTick(): Promise<void> {
   if (monitorTicking) return;
   monitorTicking = true;
   let nextDelayMs = 60_000;
+  let shouldContinue = false;
 
   try {
     const cfg = telegramBootStore.getRaw();
     if (!cfg.enabled || !telegramBootStore.isConnected(cfg)) {
-      nextDelayMs = 60_000;
+      // Berhenti penuh agar tidak menyisakan timer atau konsumsi RAM saat nonaktif
+      stopTelegramBootNotifier();
       return;
     }
 
+    shouldContinue = true;
     const ips = await collectServerIps(true);
 
     if (!bootNotified) {
@@ -706,11 +1034,18 @@ async function monitorTick(): Promise<void> {
     nextDelayMs = 60_000;
   } finally {
     monitorTicking = false;
-    scheduleNextTick(nextDelayMs);
+    if (shouldContinue && monitorStarted) {
+      scheduleNextTick(nextDelayMs);
+    }
   }
 }
 
 export function startTelegramBootNotifier(): void {
+  const cfg = telegramBootStore.getRaw();
+  if (!cfg.enabled || !telegramBootStore.isConnected(cfg)) {
+    stopTelegramBootNotifier();
+    return;
+  }
   if (monitorStarted) return;
   monitorStarted = true;
   scheduleNextTick(4_000);

@@ -798,6 +798,10 @@ export interface PluginHostPreflight {
   wifiRunning: boolean;
   casaosWarnings: string[];
   dockerWarnings: string[];
+  telegramConnected?: boolean;
+  telegramEnabled?: boolean;
+  telegramBotUsername?: string;
+  telegramMonitorRunning?: boolean;
 }
 
 export interface WebStackLiveProbe {
@@ -1103,6 +1107,19 @@ export interface AaPanelLiveProbe {
   warnings: string[];
 }
 
+export interface TelegramNotifyLiveProbe {
+  connected: boolean;
+  hasBotToken: boolean;
+  botUsername: string;
+  accountName: string;
+  accountUsername: string;
+  hostname: string;
+  monitorRunning: boolean;
+  lastSentAt: string | null;
+  lastError: string | null;
+  warnings: string[];
+}
+
 export interface PluginItem {
   id: string;
   name: string;
@@ -1129,6 +1146,7 @@ export interface PluginItem {
     | WifiLiveProbe
     | BluetoothLiveProbe
     | AaPanelLiveProbe
+    | TelegramNotifyLiveProbe
     | null;
   probeError: string | null;
 }
@@ -1264,7 +1282,11 @@ export interface TelegramBootStatusResponse {
   internetOnline: boolean;
   currentIps: TelegramBootIps;
   panelUrls: string[];
+  tailscaleDns?: string | null;
+  tailscaleHttpsUrls?: string[];
+  publicHttpsUrls?: string[];
   bootNotifiedThisRun: boolean;
+  monitorRunning?: boolean;
   pendingLogin: TelegramBootPendingLogin | null;
   updatedAt: string;
 }

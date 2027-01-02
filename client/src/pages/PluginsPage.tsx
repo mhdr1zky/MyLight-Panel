@@ -16,6 +16,7 @@ import {
   PowerOff,
   Puzzle,
   RefreshCw,
+  Send,
   Settings,
   Trash2,
   Users,
@@ -23,6 +24,7 @@ import {
   X,
 } from 'lucide-react';
 import { api, formatBytes } from '../api';
+import { TelegramBootCard } from '../components/TelegramBootCard';
 
 const AaPanelPluginModal = lazy(() =>
   import('../components/AaPanelPluginModal').then((m) => ({ default: m.AaPanelPluginModal }))
@@ -47,6 +49,7 @@ import type {
   PluginItem,
   SambaLiveProbe,
   SambaShareItem,
+  TelegramNotifyLiveProbe,
   TunnelHelperStatus,
   TunnelLiveProbe,
   WebStackLiveProbe,
@@ -152,6 +155,10 @@ function isFluffyChatLive(live: PluginItem['live']): live is FluffyChatLiveProbe
   return Boolean(live && 'fluffychatInstalled' in live);
 }
 
+function isTelegramNotifyLive(live: PluginItem['live']): live is TelegramNotifyLiveProbe {
+  return Boolean(live && 'monitorRunning' in live);
+}
+
 export function PluginsPage({
   deviceId,
   deviceHost,
@@ -221,6 +228,8 @@ export function PluginsPage({
   const [cloudflareOpen, setCloudflareOpen] = useState(false);
   // FluffyChat modal state
   const [fluffychatOpen, setFluffychatOpen] = useState(false);
+  // Telegram Notify modal state
+  const [telegramOpen, setTelegramOpen] = useState(false);
   const [shareName, setShareName] = useState('');
   const [sharePath, setSharePath] = useState('/mnt/');
   const [shareComment, setShareComment] = useState('');
@@ -312,6 +321,8 @@ export function PluginsPage({
       setCloudflareOpen(true);
     } else if (target.id === 'fluffychat') {
       setFluffychatOpen(true);
+    } else if (target.id === 'telegram-notify') {
+      setTelegramOpen(true);
     } else if (target.id === 'casaos' || target.id === 'docker') {
       setConfigTarget(target);
       if (target.id === 'casaos') {
@@ -331,7 +342,7 @@ export function PluginsPage({
     setInstallTarget(plugin);
     setPreflightLoading(true);
     setPreflight(null);
-    setStartNow(plugin.id !== 'bluetooth');
+    setStartNow(plugin.id !== 'bluetooth' && plugin.id !== 'telegram-notify');
     try {
       const pf = await api.getPluginPreflight(deviceId, plugin.id);
       setPreflight(pf);
@@ -422,7 +433,10 @@ export function PluginsPage({
     setBusyId(`${deleteTarget.id}:delete`);
     try {
       const res = await api.deletePlugin(deviceId, deleteTarget.id, {
-        purgeApps: deleteTarget.id === 'casaos' ? purgeApps : false,
+        purgeApps:
+          deleteTarget.id === 'casaos' || deleteTarget.id === 'telegram-notify'
+            ? purgeApps
+            : false,
         confirmText,
       });
       setDeleteTarget(null);
@@ -1019,6 +1033,10 @@ export function PluginsPage({
               : null;
           const fcLive =
             plugin.id === 'fluffychat' && isFluffyChatLive(plugin.live) ? plugin.live : null;
+          const tgLive =
+            plugin.id === 'telegram-notify' && isTelegramNotifyLive(plugin.live)
+              ? plugin.live
+              : null;
           const casaCfg = plugin.id === 'casaos' ? (plugin.config as CasaOsConfig) : null;
           const PluginIcon =
             plugin.id === 'web-stack'
@@ -1039,6 +1057,8 @@ export function PluginsPage({
               ? Wifi
               : plugin.id === 'bluetooth'
               ? Bluetooth
+              : plugin.id === 'telegram-notify'
+              ? Send
               : Puzzle;
 
           return (
@@ -1363,6 +1383,27 @@ export function PluginsPage({
                     </span>
                   </div>
                 )}
+
+                {/* Live status pills for Telegram IP Notify */}
+                {tgLive && (
+                  <div className="mt-3 flex flex-wrap items-center gap-1.5">
+                    {servicePill('Monitor', tgLive.monitorRunning ? 'active' : 'inactive')}
+                    {tgLive.connected ? (
+                      <span className="rounded-lg border border-cyan-500/30 bg-cyan-500/10 px-2 py-0.5 text-[10px] font-medium text-cyan-300">
+                        {tgLive.botUsername ? `@${tgLive.botUsername}` : 'Terhubung'}
+                      </span>
+                    ) : (
+                      <span className="rounded-lg border border-slate-700/80 bg-slate-900/80 px-2 py-0.5 text-[10px] font-medium text-slate-400">
+                        Belum terhubung
+                      </span>
+                    )}
+                    {!plugin.enabled && (
+                      <span className="rounded-lg border border-emerald-500/20 bg-emerald-500/5 px-2 py-0.5 text-[10px] font-medium text-emerald-300/90">
+                        0 beban RAM
+                      </span>
+                    )}
+                  </div>
+                )}
               </div>
 
               <div className="mt-5 flex flex-wrap items-center gap-2 border-t border-slate-800/80 pt-3">
@@ -1464,6 +1505,16 @@ export function PluginsPage({
                       >
                         <MessageCircle className="h-3.5 w-3.5" />
                         Kelola FluffyChat
+                      </button>
+                    )}
+                    {plugin.id === 'telegram-notify' && (
+                      <button
+                        onClick={() => setTelegramOpen(true)}
+                        disabled={busyId !== null}
+                        className="inline-flex items-center gap-1.5 rounded-lg border border-cyan-500/40 bg-cyan-500/10 px-3 py-1.5 text-xs font-semibold text-cyan-200 transition hover:bg-cyan-500/20 disabled:opacity-60"
+                      >
+                        <Send className="h-3.5 w-3.5" />
+                        Kelola Telegram
                       </button>
                     )}
                     {plugin.id === 'casaos' && casaLive?.casaosInstalled && (
@@ -2594,6 +2645,11 @@ export function PluginsPage({
                       <div>Hardware: <strong className={preflight.btHardware ? 'text-emerald-300' : 'text-amber-300'}>{preflight.btHardware ? (preflight.btDevice || 'Terdeteksi') : 'Tidak ada'}</strong></div>
                       <div>BlueZ: <strong className={preflight.bluezInstalled ? 'text-emerald-300' : 'text-slate-400'}>{preflight.bluezInstalled ? 'Terpasang' : 'Opsional'}</strong></div>
                     </>
+                  ) : installTarget.id === 'telegram-notify' ? (
+                    <>
+                      <div>Status Bot: <strong className={preflight.telegramConnected ? 'text-emerald-300' : 'text-amber-300'}>{preflight.telegramConnected ? (preflight.telegramBotUsername ? `@${preflight.telegramBotUsername}` : 'Terhubung') : 'Belum terhubung'}</strong></div>
+                      <div>Monitor: <strong className="text-slate-200">{preflight.telegramMonitorRunning ? 'Aktif' : 'OFF (0 RAM)'}</strong></div>
+                    </>
                   ) : installTarget.id === 'docker' ? (
                     <>
                       <div>Docker: <strong className={preflight.dockerInstalled ? 'text-emerald-300' : 'text-amber-300'}>{preflight.dockerInstalled ? 'Terpasang' : 'Belum ada'}</strong></div>
@@ -2739,6 +2795,8 @@ export function PluginsPage({
                 ? 'Hanya radio WiFi yang akan dimatikan. Service NetworkManager tetap dibiarkan aktif agar koneksi LAN & SSH tidak terputus.'
                 : disableTarget.id === 'bluetooth'
                 ? 'Radio Bluetooth akan diblokir (rfkill block) dan service bluetooth dihentikan serta tidak diaktifkan saat boot agar hemat daya & RAM.'
+                : disableTarget.id === 'telegram-notify'
+                ? 'Monitor & timer notifikasi IP Telegram akan dihentikan penuh sehingga tidak memakan RAM maupun melakukan pengecekan jaringan. Kartu tetap muncul di Home jika terpasang.'
                 : 'Service milik plugin ini akan dihentikan tanpa memengaruhi plugin lainnya maupun menghapus konfigurasi.'}
             </p>
             <label className="mt-4 flex cursor-pointer items-center gap-2 rounded-xl border border-slate-800 bg-slate-900/70 p-3 text-xs text-slate-200">
@@ -3084,6 +3142,37 @@ export function PluginsPage({
         </Suspense>
       )}
 
+      {/* Telegram IP Notify Modal */}
+      {telegramOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-3 sm:p-4">
+          <div className="max-h-[90dvh] w-full max-w-2xl overflow-y-auto rounded-2xl border border-slate-700 bg-[#0f172a] p-4 shadow-xl sm:p-5">
+            <div className="mb-4 flex items-center justify-between border-b border-slate-800 pb-3">
+              <div className="flex items-center gap-2">
+                <Send className="h-4 w-4 text-cyan-400" />
+                <h3 className="text-sm font-bold text-slate-100">
+                  Kelola Notifikasi IP Telegram
+                </h3>
+              </div>
+              <button
+                onClick={() => setTelegramOpen(false)}
+                className="rounded p-1 text-slate-400 hover:bg-slate-800 hover:text-slate-100"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <TelegramBootCard
+              embedded
+              onNotify={onNotify}
+              onStatusChange={() => void loadPlugins()}
+            />
+            <p className="mt-3 text-[11px] text-slate-400">
+              Saat plugin ini terpasang, kartu Telegram tetap tampil di halaman Home. Jika
+              dinonaktifkan, seluruh monitor &amp; timer berhenti penuh agar tidak memakan RAM.
+            </p>
+          </div>
+        </div>
+      )}
+
       {/* Delete Modal */}
       {deleteTarget && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-3 sm:p-4">
@@ -3118,6 +3207,22 @@ export function PluginsPage({
                     />
                   </label>
                 )}
+              </div>
+            )}
+            {deleteTarget.id === 'telegram-notify' && (
+              <div className="mt-4 rounded-xl border border-slate-800 bg-slate-950/70 p-3 text-xs">
+                <label className="flex cursor-pointer items-center gap-2 text-rose-200">
+                  <input
+                    type="checkbox"
+                    checked={purgeApps}
+                    onChange={(e) => setPurgeApps(e.target.checked)}
+                  />
+                  Putuskan &amp; hapus Bot Token Telegram tersimpan
+                </label>
+                <p className="mt-1.5 text-[11px] text-slate-400">
+                  Jika tidak dicentang, plugin hanya disembunyikan dari Home &amp; monitor
+                  dihentikan (0 RAM). Token tetap tersimpan jika ingin dipasang lagi.
+                </p>
               </div>
             )}
             <div className="mt-5 flex justify-end gap-2">

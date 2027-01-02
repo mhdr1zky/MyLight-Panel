@@ -110,6 +110,16 @@ export const PLUGIN_REGISTRY: PluginDefinition[] = [
       'Kelola & pulihkan environment bekas aaPanel (Apache & Nginx vhost, /www/wwwroot, PHP-FPM socket, dan site Stopped) secara terpisah tanpa membebani menu Websites utama.',
     requirements: ['/www/server/apache, /www/server/nginx, atau /www/wwwroot', 'SSH root'],
   },
+  {
+    id: 'telegram-notify',
+    name: 'Notifikasi IP Telegram',
+    shortName: 'Telegram IP',
+    version: '1.0.0',
+    category: 'system',
+    description:
+      'Hubungkan bot Telegram untuk mengirim IP server otomatis saat hidup, reconnect, atau IP berubah. Tetap tampil di Home jika terpasang; saat dinonaktifkan, monitor & timer berhenti penuh (tidak memakan RAM).',
+    requirements: ['Bot Token (@BotFather)', 'Koneksi internet'],
+  },
 ];
 
 export function getPluginDefinition(pluginId: string): PluginDefinition | null {
