@@ -1,5 +1,6 @@
 import crypto from 'crypto';
 import fs from 'fs';
+import https from 'https';
 import os from 'os';
 import path from 'path';
 import { execFile } from 'child_process';
@@ -207,6 +208,121 @@ function githubHeaders(): Record<string, string> {
   return headers;
 }
 
+function describeNetworkError(err: unknown): string {
+  if (!err || typeof err !== 'object') {
+    return typeof err === 'string' && err.trim() ? err.trim() : 'Gagal menghubungi GitHub Releases';
+  }
+  const e = err as {
+    name?: string;
+    message?: string;
+    code?: string;
+    cause?: unknown;
+    errors?: unknown[];
+  };
+
+  if (e.name === 'AbortError' || e.name === 'TimeoutError') {
+    return 'Koneksi ke GitHub timeout (waktu tunggu habis). Periksa koneksi internet server.';
+  }
+
+  const parts: string[] = [];
+  let code = typeof e.code === 'string' ? e.code : '';
+  const collectCause = (c: unknown): void => {
+    if (!c || typeof c !== 'object') return;
+    const ce = c as { code?: string; message?: string; errors?: unknown[] };
+    if (!code && typeof ce.code === 'string') code = ce.code;
+    if (Array.isArray(ce.errors) && ce.errors.length > 0) {
+      for (const sub of ce.errors) {
+        const se = sub as { code?: string; message?: string };
+        if (!code && typeof se?.code === 'string') code = se.code;
+        if (typeof se?.message === 'string' && se.message.trim()) {
+          parts.push(se.message.trim());
+        } else if (typeof se?.code === 'string') {
+          parts.push(se.code);
+        }
+      }
+      return;
+    }
+    if (typeof ce.message === 'string' && ce.message.trim()) {
+      parts.push(ce.message.trim());
+    } else if (typeof ce.code === 'string') {
+      parts.push(ce.code);
+    }
+  };
+  collectCause(e.cause);
+  if (Array.isArray(e.errors)) {
+    collectCause(e);
+  }
+
+  const baseMsg = typeof e.message === 'string' && e.message.trim() ? e.message.trim() : 'fetch failed';
+  const detail = parts.length > 0 ? Array.from(new Set(parts)).join('; ') : '';
+
+  const hints: Record<string, string> = {
+    ENOTFOUND: 'DNS tidak dapat menemukan api.github.com (periksa DNS/internet server).',
+    EAI_AGAIN: 'Resolusi DNS sementara gagal (periksa DNS/internet server).',
+    UND_ERR_CONNECT_TIMEOUT: 'Koneksi ke api.github.com timeout.',
+    ETIMEDOUT: 'Koneksi ke api.github.com timeout.',
+    ECONNREFUSED: 'Koneksi ke GitHub ditolak (cek firewall/proxy).',
+    ECONNRESET: 'Koneksi ke GitHub terputus di tengah jalan.',
+    EHOSTUNREACH: 'Server GitHub tidak dapat dijangkau (cek routing/gateway).',
+    ENETUNREACH: 'Jaringan internet tidak tersedia (cek gateway/IPv4/IPv6).',
+    CERT_HAS_EXPIRED: 'Sertifikat SSL gagal diverifikasi (cek tanggal & jam sistem server).',
+    CERT_NOT_YET_VALID: 'Sertifikat SSL belum valid (cek tanggal & jam sistem server).',
+    DEPTH_ZERO_SELF_SIGNED_CERT: 'Sertifikat SSL tidak dikenal (kemungkinan terhalang proxy/ISP).',
+    UNABLE_TO_VERIFY_LEAF_SIGNATURE: 'Sertifikat SSL gagal diverifikasi (cek ca-certificates / jam sistem).',
+  };
+
+  const hint = code ? hints[code] : '';
+  const suffix = [code && !detail.includes(code) ? code : '', detail].filter(Boolean).join(': ');
+  if (hint) {
+    return `${hint}${suffix ? ` (${suffix})` : ''}`;
+  }
+  return suffix ? `${baseMsg} (${suffix})` : baseMsg;
+}
+
+function httpsGetTextIPv4(
+  url: string,
+  headers: Record<string, string>,
+  timeoutMs: number,
+  redirectsLeft = 5
+): Promise<{ status: number; body: string }> {
+  return new Promise((resolve, reject) => {
+    const req = https.request(
+      url,
+      {
+        method: 'GET',
+        headers,
+        family: 4,
+        timeout: timeoutMs,
+      },
+      (res) => {
+        const status = res.statusCode || 0;
+        const location = res.headers.location;
+        if (
+          location &&
+          [301, 302, 303, 307, 308].includes(status) &&
+          redirectsLeft > 0
+        ) {
+          res.resume();
+          const nextUrl = new URL(location, url).toString();
+          httpsGetTextIPv4(nextUrl, headers, timeoutMs, redirectsLeft - 1).then(resolve, reject);
+          return;
+        }
+        const chunks: Buffer[] = [];
+        res.on('data', (chunk) => chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)));
+        res.on('end', () => {
+          resolve({ status, body: Buffer.concat(chunks).toString('utf8') });
+        });
+        res.on('error', reject);
+      }
+    );
+    req.on('timeout', () => {
+      req.destroy(Object.assign(new Error('Koneksi ke GitHub timeout'), { code: 'ETIMEDOUT' }));
+    });
+    req.on('error', reject);
+    req.end();
+  });
+}
+
 export async function checkForUpdates(force = false): Promise<UpdateCheckResult> {
   const now = Date.now();
   if (!force && cachedCheck && now - cachedAtMs < CACHE_TTL_MS) {
@@ -218,16 +334,40 @@ export async function checkForUpdates(force = false): Promise<UpdateCheckResult>
   const checkedAt = new Date().toISOString();
 
   try {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 12000);
+    const apiUrl = `https://api.github.com/repos/${repo}/releases?per_page=50`;
+    const headers = githubHeaders();
+    let status = 0;
+    let bodyText = '';
+
     // Fetch recent releases list instead of /releases/latest so android-v* releases
     // cannot mask MyLight Panel releases (vX.Y.Z).
-    const res = await fetch(`https://api.github.com/repos/${repo}/releases?per_page=50`, {
-      headers: githubHeaders(),
-      signal: controller.signal,
-    }).finally(() => clearTimeout(timer));
+    try {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 20000);
+      const res = await fetch(apiUrl, {
+        headers,
+        signal: controller.signal,
+      }).finally(() => clearTimeout(timer));
+      status = res.status;
+      bodyText = await res.text();
+    } catch (fetchErr) {
+      // Fallback to Node https over IPv4 (avoids undici IPv6 / Happy Eyeballs "fetch failed" on Linux/STB)
+      try {
+        const fallback = await httpsGetTextIPv4(apiUrl, headers, 20000);
+        status = fallback.status;
+        bodyText = fallback.body;
+      } catch (fallbackErr) {
+        console.warn(
+          '[MyLight Panel] Update check fetch failed:',
+          describeNetworkError(fetchErr),
+          '| IPv4 fallback:',
+          describeNetworkError(fallbackErr)
+        );
+        throw fallbackErr;
+      }
+    }
 
-    if (res.status === 404) {
+    if (status === 404) {
       const result: UpdateCheckResult = {
         repo,
         currentVersion,
@@ -252,11 +392,11 @@ export async function checkForUpdates(force = false): Promise<UpdateCheckResult>
       return result;
     }
 
-    if (!res.ok) {
-      throw new Error(`GitHub API merespons HTTP ${res.status}`);
+    if (status < 200 || status >= 300) {
+      throw new Error(`GitHub API merespons HTTP ${status}`);
     }
 
-    const rawList = (await res.json()) as unknown;
+    const rawList = JSON.parse(bodyText) as unknown;
     const releases = Array.isArray(rawList) ? (rawList as GitHubRelease[]) : [];
     const data = pickLatestPanelRelease(releases);
 
@@ -332,7 +472,7 @@ export async function checkForUpdates(force = false): Promise<UpdateCheckResult>
       checksumUrl: null,
       hasSha256: false,
       checkedAt,
-      error: err instanceof Error ? err.message : 'Gagal menghubungi GitHub Releases',
+      error: describeNetworkError(err),
     };
     return result;
   }
@@ -371,6 +511,8 @@ async function downloadToFile(url: string, destPath: string): Promise<void> {
     }
     const readable = Readable.fromWeb(res.body as unknown as WebReadableStream<Uint8Array>);
     await pipeline(readable, fs.createWriteStream(destPath));
+  } catch (err) {
+    throw new Error(describeNetworkError(err));
   } finally {
     clearTimeout(timer);
   }
